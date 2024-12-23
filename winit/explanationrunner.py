@@ -26,8 +26,10 @@ from winit.explainer.explainers import (
     MockExplainer,
 )
 from winit.explainer.fitexplainers import FITExplainer
+from winit.explainer.fitcfexplainers import FITCFExplainer
 from winit.explainer.generator.generator import GeneratorTrainingResults
 from winit.explainer.winitexplainers import WinITExplainer
+from winit.explainer.winitcfexplainers import WinITCFExplainer
 from winit.explainer.winitsetexplainers import WinITSetExplainer
 from winit.explainer.winitsetallexplainers import WinITSetAllExplainer
 from winit.modeltrainer import ModelTrainerWithCv
@@ -305,10 +307,43 @@ class ExplanationRunner:
                     **kwargs,
                 )
 
+        elif explainer_name == "winitcf":
+            train_loaders = (
+                self.dataset.train_loaders
+                if explainer_dict.get("usedatadist") is True
+                else None
+            )
+            self.explainers = {}
+            kwargs = explainer_dict.copy()
+            if "usedatadist" in kwargs:
+                kwargs.pop("usedatadist")
+            for cv in self.dataset.cv_to_use():
+                train_loader = train_loaders[cv] if train_loaders is not None else None
+                self.explainers[cv] = WinITCFExplainer(
+                    self.device,
+                    self.dataset.feature_size,
+                    self.dataset.get_name(),
+                    path=self._get_generator_path(cv),
+                    train_loader=train_loader,
+                    args=args,
+                    **kwargs,
+                )
+
         elif explainer_name == "fit":
             self.explainers = {}
             for cv in self.dataset.cv_to_use():
                 self.explainers[cv] = FITExplainer(
+                    self.device,
+                    self.dataset.feature_size,
+                    self.dataset.get_name(),
+                    path=self._get_generator_path(cv),
+                    **explainer_dict,
+                )
+
+        elif explainer_name == "fitcf":
+            self.explainers = {}
+            for cv in self.dataset.cv_to_use():
+                self.explainers[cv] = FITCFExplainer(
                     self.device,
                     self.dataset.feature_size,
                     self.dataset.get_name(),
@@ -577,7 +612,7 @@ class ExplanationRunner:
         df = self._evaluate_importance_with_gt(
             ground_truth_importance, absolutize, aggregate_methods
         )
-        self._plot_boxes(num_to_plot=20, aggregate_methods=aggregate_methods)
+        self._plot_boxes(num_to_plot=5, aggregate_methods=aggregate_methods)
         return df
 
     def evaluate_performance_drop(
@@ -599,10 +634,12 @@ class ExplanationRunner:
             A DataFrame object of shape (num_cv * num_maskers, num_metrics=3)
         """
         testset = list(self.dataset.test_loader.dataset)
-        orig_preds = self.run_inference(self.dataset.test_loader, return_all=False)
         x_test = torch.stack(([x[0] for x in testset])).cpu().numpy()
         y_test = torch.stack(([x[1] for x in testset])).cpu().numpy()
         mask_test = torch.stack(([x[2] for x in testset])).cpu().numpy()
+        orig_preds = self.run_inference(x_test, mask_test, return_all=False)
+
+        print(f"{mask_test.shape=}")
 
         dfs = {}
         for masker in maskers:
@@ -613,13 +650,13 @@ class ExplanationRunner:
                 cv: torch.from_numpy(mask_test) for cv in self.dataset.cv_to_use()
             }
 
-            self._plot_boxes(
-                num_to_plot=20,
-                aggregate_methods=[masker.aggregate_method],
-                x_other=[new_xs],
-                mask_other=[new_masks],
-                mask_name=masker.get_name(),
-            )
+            # self._plot_boxes(
+            #     num_to_plot=5,
+            #     aggregate_methods=[masker.aggregate_method],
+            #     x_other=[new_xs],
+            #     mask_other=[new_masks],
+            #     mask_name=masker.get_name(),
+            # )
             new_preds = self.run_inference(new_xs, new_masks, return_all=False)
             df = pd.DataFrame()
             for cv in self.dataset.cv_to_use():

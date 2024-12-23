@@ -148,6 +148,9 @@ class DeepLiftExplainer(BaseExplainer):
         assert (
             self.base_model.num_states == 1
         ), "TODO: Implement retrospective for > 1 class"
+
+        print(f"{x.shape=}")
+        print(f"{mask.shape=}")
         score = self.explainer.attribute(
             x, baselines=(x * 0), additional_forward_args=(mask, None, False)
         )

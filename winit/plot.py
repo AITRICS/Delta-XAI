@@ -40,8 +40,8 @@ class BoxPlotter:
         self.num_to_plot = num_to_plot
         self.explainer_name = explainer_name
         testset = list(dataset.test_loader.dataset)
-        self.x_test = torch.stack(([x[0] for x_ind, x in enumerate(testset)])).cpu().numpy()
-        self.y_test = torch.stack(([x[1] for x_ind, x in enumerate(testset)])).cpu().numpy()
+        self.x_test = torch.stack(([x[0] for x in testset])).cpu().numpy()
+        self.y_test = torch.stack(([x[1] for x in testset])).cpu().numpy()
         self.plot_path.mkdir(parents=True, exist_ok=True)
 
     def plot_importances(self, importances: Dict[int, np.ndarray], aggregate_method: str) -> None:
@@ -54,10 +54,14 @@ class BoxPlotter:
             aggregate_method:
                 The aggregation method for WinIT.
         """
+        print(f"{self.num_to_plot=}")
+
         for cv, importance_unaggregated in importances.items():
             importance_scores = aggregate_scores(importance_unaggregated, aggregate_method)
             for i in range(self.num_to_plot):
                 prefix = f"{self.explainer_name}_{aggregate_method}_cv_{cv}_attributions"
+                print(f"{self._get_plot_file_name(i, prefix)=}")
+                print(f"{np.abs(importance_scores[i]).shape=}")
                 self._plot_example_box(
                     np.abs(importance_scores[i]), self._get_plot_file_name(i, prefix)
                 )
