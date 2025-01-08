@@ -61,6 +61,7 @@ from winit.explainer.counterfactual_explainers import (
     DeepLiftCoFExplainer,
     IGCoFExplainer,
 )
+from winit.explainer.motifexplainers import MotifExplainer
 from winit.modeltrainer import ModelTrainerWithCv
 from winit.plot import BoxPlotter
 from winit.utils import aggregate_scores
@@ -518,19 +519,17 @@ class ExplanationRunner:
                 for cv in self.dataset.cv_to_use()
             }
 
-        # elif explainer_name == "motif":
-        #     self.explainers = {
-        #         cv: MotifExplainer(
-        #             self.device,
-        #             self.dataset.feature_size,
-        #             self.dataset.get_name(),
-        #             path=self._get_generator_path(cv),
-        #             train_loader=self.dataset.train_loaders[cv],
-        #             args=args,
-        #             **explainer_dict,
-        #         )
-        #         for cv in self.dataset.cv_to_use()
-        #     }
+        elif explainer_name == "motifexplainer":
+            self.explainers = {
+                cv: MotifExplainer(
+                    device=self.device,
+                    num_features=self.dataset.feature_size,
+                    data_name=self.dataset.get_name(),
+                    path=self._get_generator_path(cv),
+                    train_loader=self.dataset.train_loaders[cv],
+                )
+                for cv in self.dataset.cv_to_use()
+            }
 
         elif explainer_name == "mock":
             self.explainers = {cv: MockExplainer() for cv in self.dataset.cv_to_use()}

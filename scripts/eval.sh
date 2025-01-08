@@ -2,17 +2,20 @@ test_all_masking() {
     cv="0"
     explainerseed=2345
 
-    modeltype_list="mtand seft"
+    # modeltype_list="mtand seft"
+    modeltype_list="mtand"
     # modeltype_list="gru"
 
-    # p=valid_f1 # split: valid, test (choice), metric: f1, accuracy, precision, recall (choice)
+    # p=test_f1 # split: valid, test (choice), metric: f1, accuracy, precision, recall (choice)
     p=0.1 # split: valid, test (choice), metric: f1, accuracy, precision, recall (choice)
 
     # explainer_list="gradientshap ig"
     # explainer_list="gradientshapensemble igensemble"
     # explainer_list="motif"
     # explainer_list="ig fo afo fit dynamask winit"
-    explainer_list="gradientshap_carryforward deeplift_carryforward ig_carryforward"
+    # explainer_list="gradientshap_carryforward deeplift_carryforward ig_carryforward"
+
+    explainer_list="motifexplainer"
     for modeltype in ${modeltype_list}; do
         for explainer in ${explainer_list}; do
             CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
@@ -33,6 +36,8 @@ test_all_masking() {
             i=$((i + 1))
         done
     done
+
+    python winit/send_email.py
 
     # explainer_list="winit winitsetzerolong winitsetcf fitsetzero fitsetcf fozero"
     # explainer_list="deeplift fo afo fit dynamask winit winitsetzero winitsetzerolong winitsetcf fitsetzero fitsetcf fozero"

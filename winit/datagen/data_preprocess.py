@@ -238,3 +238,20 @@ samples = [
 ]
 with open("./data/patient_vital_preprocessed_all_carryforward_mask_reversed.pkl", "wb") as f:
     pickle.dump(samples, f)
+
+# %%
+import pickle
+
+# patient_vital_preprocessed_all_carryforward_mask_reversed.pkl 파일을 로드합니다.
+with open("../data/patient_vital_preprocessed_mask_reversed.pkl", "rb") as f:
+    samples = pickle.load(f)
+
+# 작은 데이터셋을 만듭니다.
+small_samples = samples[:10]
+
+# 작은 데이터셋을 저장합니다.
+with open("../data/patient_vital_preprocessed_mask_reversed_debug.pkl", "wb") as f:
+    pickle.dump(small_samples, f)
+
+print("Small datasets created and saved successfully.")
+# %%
