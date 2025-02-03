@@ -39,6 +39,7 @@ from winit.explainer.fitexplainers import (
     FITSetZeroExplainer,
     FITSetCFExplainer,
 )
+from winit.explainer.fitcfexplainers import FITCFExplainer
 from winit.explainer.winitexplainers import (
     WinITExplainer,
     WinITSetZeroExplainer,
@@ -46,6 +47,7 @@ from winit.explainer.winitexplainers import (
     WinITSetCFExplainer,
     WinITHiddenExplainer,
 )
+from winit.explainer.winitcfexplainers import WinITCFExplainer
 from winit.explainer.carryforward_explainers import (
     GradientShapCFExplainer,
     DeepLiftCFExplainer,
@@ -217,6 +219,7 @@ class ExplanationRunner:
         self,
         data: torch.Tensor | Dict[int, torch.Tensor] | None = None,
         mask: torch.Tensor | Dict[int, torch.Tensor] | None = None,
+        static: torch.Tensor | Dict[int, torch.Tensor] | None = None,
         with_activation: bool = True,
         return_all: bool = True,
     ) -> Dict[int, np.ndarray]:
@@ -241,7 +244,7 @@ class ExplanationRunner:
             (num_samples, num_classes).
         """
         return self.model_trainers.run_inference(
-            data, mask, with_activation, return_all
+            data, mask, static, with_activation, return_all
         )
 
     def clean_up(self, clean_importance=True, clean_explainer=True, clean_model=False):
@@ -392,6 +395,28 @@ class ExplanationRunner:
                     **kwargs,
                 )
 
+        elif explainer_name == "winitcf":
+            train_loaders = (
+                self.dataset.train_loaders
+                if explainer_dict.get("usedatadist") is True
+                else None
+            )
+            self.explainers = {}
+            kwargs = explainer_dict.copy()
+            if "usedatadist" in kwargs:
+                kwargs.pop("usedatadist")
+            for cv in self.dataset.cv_to_use():
+                train_loader = train_loaders[cv] if train_loaders is not None else None
+                self.explainers[cv] = WinITCFExplainer(
+                    self.device,
+                    self.dataset.feature_size,
+                    self.dataset.get_name(),
+                    path=self._get_generator_path(cv),
+                    train_loader=train_loader,
+                    args=args,
+                    **kwargs,
+                )
+
         elif explainer_name == "fit":
             self.explainers = {}
             for cv in self.dataset.cv_to_use():
@@ -488,6 +513,20 @@ class ExplanationRunner:
         elif explainer_name == "gradientshap":
             self.explainers = {
                 cv: GradientShapExplainer(self.device, explainer_dict["p"])
+                for cv in self.dataset.cv_to_use()
+            }
+
+        elif explainer_name == "fitcf":
+            from pathlib import Path
+
+            self.explainers = {
+                cv: FITCFExplainer(
+                    self.device,
+                    self.dataset.feature_size,
+                    self.dataset.get_name(),
+                    path=Path('.'),
+                    **explainer_dict,
+                )
                 for cv in self.dataset.cv_to_use()
             }
 
@@ -804,10 +843,11 @@ class ExplanationRunner:
         all_importance_scores = {}
         for cv in self.dataset.cv_to_use():
             importance_scores = []
-            for x, _, mask in dataloader:
+            for x, _, mask, static in dataloader:
                 x = x.to(self.device)
                 mask = mask.to(self.device)
-                score = self.explainers[cv].attribute(x, mask)
+                static = static.to(self.device)
+                score = self.explainers[cv].attribute(x, mask, static)
                 if isinstance(self.explainers[cv].base_model, (mTAND, SeFT)):
                     score[mask.cpu() == 0] = float("-inf")
 
@@ -909,7 +949,8 @@ class ExplanationRunner:
         x_test = torch.stack(([x[0] for x in testset])).cpu().numpy()
         y_test = torch.stack(([x[1] for x in testset])).cpu().numpy()
         mask_test = torch.stack(([x[2] for x in testset])).cpu().numpy()
-        orig_preds = self.run_inference(x_test, mask_test, return_all=False)
+        static_test = torch.stack(([x[3] for x in testset])).cpu().numpy()
+        orig_preds = self.run_inference(x_test, mask_test, static_test, return_all=False)
 
         dfs = {}
         for masker in maskers:
@@ -922,8 +963,9 @@ class ExplanationRunner:
             importance_masks = {
                 k: torch.from_numpy(v) for k, v in importance_masks.items()
             }
+            new_statics = {k: torch.from_numpy(static_test) for k in new_xs.keys()}
 
-            new_preds = self.run_inference(new_xs, new_masks, return_all=False)
+            new_preds = self.run_inference(new_xs, new_masks, new_statics, return_all=False)
 
             # Call _plot_boxes with all required parameters
             self._plot_boxes(
@@ -932,6 +974,7 @@ class ExplanationRunner:
                 x_other=[new_xs],  # Pass as list
                 mask_other=[new_masks],  # Pass as list
                 importance_mask_other=[importance_masks],  # Pass as list
+                static_other=[new_statics],  # Pass as list
                 mask_name=masker.get_name(),
             )
             df = pd.DataFrame()
@@ -1127,6 +1170,7 @@ class ExplanationRunner:
         x_other: List[Dict[int, torch.Tensor]] | None = None,
         mask_other: List[Dict[int, torch.Tensor]] | None = None,
         importance_mask_other: List[Dict[int, torch.Tensor]] | None = None,
+        static_other: List[Dict[int, torch.Tensor]] | None = None,
         mask_name: str = "",
     ) -> None:
         """
@@ -1142,15 +1186,17 @@ class ExplanationRunner:
                 x_test = torch.stack([x[0] for x in testset]).cpu().numpy()
                 y_test = torch.stack([x[1] for x in testset]).cpu().numpy()
                 mask_test = torch.stack([x[2] for x in testset]).cpu().numpy()
+                static_test = torch.stack([x[3] for x in testset]).cpu().numpy()
                 orig_preds = self.run_inference(
                     torch.from_numpy(x_test),
                     torch.from_numpy(mask_test),
+                    torch.from_numpy(static_test),
                     return_all=False,
                 )
 
                 # Get new predictions
                 new_preds = self.run_inference(
-                    x_other[0], mask_other[0], return_all=False
+                    x_other[0], mask_other[0], static_other[0], return_all=False
                 )
 
                 plotter.plot_combined_visualization(

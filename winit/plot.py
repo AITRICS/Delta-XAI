@@ -232,6 +232,8 @@ class BoxPlotter:
             aggregate_method:
                 The aggregation method for WinIT.
         """
+        print(f"{self.num_to_plot=}")
+
         for cv, importance_unaggregated in importances.items():
             importance_scores = aggregate_scores(
                 importance_unaggregated, aggregate_method

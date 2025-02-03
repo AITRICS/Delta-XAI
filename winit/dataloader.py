@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import random
 import abc
 import os
 import pathlib
@@ -71,8 +72,8 @@ class WinITDataset(abc.ABC):
         train_label: np.ndarray,
         test_data: np.ndarray,
         test_label: np.ndarray,
-        train_mask: np.ndarry=None,
-        test_mask: np.ndarry=None,
+        train_mask: np.ndarry = None,
+        test_mask: np.ndarry = None,
     ):
         """
         Get the train loader, valid loader and the test loaders. The "train_data" and "train_label"
@@ -90,14 +91,16 @@ class WinITDataset(abc.ABC):
         """
         feature_size = train_data.shape[1]
         num_timesteps = train_data.shape[2]
-        if train_mask is not None:
-            train_tensor_dataset = TensorDataset(torch.Tensor(train_data), torch.Tensor(train_label), torch.Tensor(train_mask))
-        else:
-            train_tensor_dataset = TensorDataset(torch.Tensor(train_data), torch.Tensor(train_label))
-        if test_mask is not None:
-            test_tensor_dataset = TensorDataset(torch.Tensor(test_data), torch.Tensor(test_label), torch.Tensor(test_mask))
-        else:
-            test_tensor_dataset = TensorDataset(torch.Tensor(test_data), torch.Tensor(test_label))
+        train_tensor_dataset = TensorDataset(
+            torch.Tensor(train_data),
+            torch.Tensor(train_label),
+            torch.Tensor(train_mask),
+        )
+        test_tensor_dataset = TensorDataset(
+            torch.Tensor(test_data),
+            torch.Tensor(test_label),
+            torch.Tensor(test_mask),
+        )
 
         kf = KFold(n_splits=5)
         train_loaders = []
@@ -160,7 +163,9 @@ class WinITDataset(abc.ABC):
             return list(range(num_cv))
         if isinstance(self._cv_to_use, int) and 0 <= self._cv_to_use < num_cv:
             return [self._cv_to_use]
-        if isinstance(self._cv_to_use, list) and all(0 <= c < num_cv for c in self._cv_to_use):
+        if isinstance(self._cv_to_use, list) and all(
+            0 <= c < num_cv for c in self._cv_to_use
+        ):
             return self._cv_to_use
         raise ValueError("CV to use range is invalid.")
 
@@ -221,25 +226,42 @@ class Mimic(WinITDataset):
         train_mask = np.array([datum[3] for datum in data[0:n_train]])
         test_mask = np.array([datum[3] for datum in data[n_train:]])
         
+        print(f"{train_mask.shape=}")
+        print(f"{test_mask.shape=}")
+
         train_data, test_data = self.normalize(train_data, test_data, feature_size)
-        self._get_loaders(train_data, train_label, test_data, test_label, train_mask, test_mask)
+        self._get_loaders(
+            train_data, train_label, test_data, test_label, train_mask, test_mask
+        )
 
     @staticmethod
     def normalize(train_data, test_data, feature_size):
         d = np.stack([x.T for x in train_data], axis=0)
         num_timesteps = train_data.shape[-1]
-        feature_means = np.tile(np.mean(d.reshape(-1, feature_size), axis=0), (num_timesteps, 1)).T
-        feature_std = np.tile(np.std(d.reshape(-1, feature_size), axis=0), (num_timesteps, 1)).T
+        feature_means = np.tile(
+            np.mean(d.reshape(-1, feature_size), axis=0), (num_timesteps, 1)
+        ).T
+        feature_std = np.tile(
+            np.std(d.reshape(-1, feature_size), axis=0), (num_timesteps, 1)
+        ).T
         np.seterr(divide="ignore", invalid="ignore")
         train_data = np.array(
             [
-                np.where(feature_std == 0, (x - feature_means), (x - feature_means) / feature_std)
+                np.where(
+                    feature_std == 0,
+                    (x - feature_means),
+                    (x - feature_means) / feature_std,
+                )
                 for x in train_data
             ]
         )
         test_data = np.array(
             [
-                np.where(feature_std == 0, (x - feature_means), (x - feature_means) / feature_std)
+                np.where(
+                    feature_std == 0,
+                    (x - feature_means),
+                    (x - feature_means) / feature_std,
+                )
                 for x in test_data
             ]
         )
@@ -322,7 +344,9 @@ class SimulatedData(WinITDataset, abc.ABC):
         return 1
 
     def load_ground_truth_importance(self) -> np.ndarray:
-        with open(os.path.join(self.data_path, self.ground_truth_prefix + "_test.pkl"), "rb") as f:
+        with open(
+            os.path.join(self.data_path, self.ground_truth_prefix + "_test.pkl"), "rb"
+        ) as f:
             gt = pickle.load(f)
         return gt
 
@@ -442,3 +466,133 @@ class SimulatedSpike(SimulatedData):
     @property
     def data_type(self) -> str:
         return "spike"
+
+
+class VitalCareData(abc.ABC):
+    def __init__(
+        self,
+        data_path: pathlib.Path, 
+        batch_size: int,
+        testbs: int | None,
+        deterministic: bool,
+        cv_to_use: List[int] | int | None,
+        seed: int | None,
+    ):
+        super().__init__()
+        self.data_path = data_path
+        self.train_path = os.path.join(data_path, "maes_svrc_train.pkl")
+        self.test_path = os.path.join(data_path, "maes_sah_test.pkl")
+        
+        import pickle
+        test_dict = pickle.load(open(self.test_path, "rb"))
+        
+        self.train_loaders = None
+        self.valid_loaders = None 
+        self.test_loader = None
+        self.feature_size = None
+        
+        self.seed = seed
+        self.batch_size = batch_size
+        self.testbs = testbs
+        self._cv_to_use = cv_to_use
+
+        # Set random seeds
+        torch.set_printoptions(precision=8)
+        np.random.seed(seed)
+        torch.manual_seed(seed)
+
+        if deterministic:
+            torch.use_deterministic_algorithms(True, warn_only=True)
+            if torch.cuda.is_available():
+                torch.cuda.manual_seed(seed)
+                torch.backends.cudnn.deterministic = True
+
+        self.load_data()
+
+    def load_data(self) -> None:
+        with open(self.train_path, "rb") as f:
+            train_pkl = pickle.load(f)
+        with open(self.test_path, "rb") as f:
+            test_pkl = pickle.load(f)
+
+        print(f"{train_pkl.keys()=}")
+        # print(f"{train_pkl['data'].shape=}")
+
+        # Create train TensorDataset
+        train_dataset = TensorDataset(
+            torch.tensor(train_pkl["data"]).float().permute(0, 2, 1),
+            torch.tensor(train_pkl["label"]).long(),
+            torch.ones_like(torch.tensor(train_pkl["data"])).float().permute(0, 2, 1),
+            torch.tensor(train_pkl["age"]).float(),
+        )
+
+        # Create test TensorDataset
+        test_dataset = TensorDataset(
+            torch.tensor(test_pkl["data"]).float().permute(0, 2, 1),
+            torch.tensor(test_pkl["label"]).long(),
+            torch.ones_like(torch.tensor(test_pkl["data"])).float().permute(0, 2, 1),
+            torch.tensor(test_pkl["age"]).float(),
+        )
+
+        unique_pids = np.unique(train_pkl["pid"])
+        kf = KFold(n_splits=5, shuffle=True, random_state=self.seed)
+        train_loaders = []
+        valid_loaders = []
+
+        for train_pid_idx, val_pid_idx in kf.split(unique_pids):
+            train_pids = unique_pids[train_pid_idx]
+            val_pids = unique_pids[val_pid_idx]
+            
+            train_mask = np.isin(train_pkl["pid"], train_pids)
+            val_mask = np.isin(train_pkl["pid"], val_pids)
+            
+            train_subset = Subset(train_dataset, np.where(train_mask)[0])
+            valid_subset = Subset(train_dataset, np.where(val_mask)[0])
+            
+            train_loaders.append(DataLoader(
+                train_subset,
+                batch_size=self.batch_size,
+                shuffle=True
+            ))
+            valid_loaders.append(DataLoader(
+                valid_subset,
+                batch_size=self.batch_size,
+                shuffle=False 
+            ))
+
+        # Create test loader
+        testbs = self.testbs if self.testbs is not None else len(test_dataset)
+        test_loader = DataLoader(
+            test_dataset,
+            batch_size=testbs,
+            shuffle=False
+        )
+
+        self.train_loaders = train_loaders
+        self.valid_loaders = valid_loaders
+        self.test_loader = test_loader
+        self.feature_size = train_pkl["data"][0].shape[1]  # Original feature dimension
+        self.num_timesteps = train_pkl["data"][0].shape[0]  # Time steps
+
+    def get_name(self) -> str:
+        return "VitalCare"
+
+    @property
+    def data_type(self) -> str:
+        return "time_series"
+
+    @property 
+    def num_classes(self) -> int:
+        return 2
+        
+    def cv_to_use(self) -> List[int]:
+        return self._cv_to_use
+
+    def get_train_loader(self, cv: int) -> DataLoader | None:
+        return super().get_train_loader(cv)
+
+    def get_valid_loader(self, cv: int) -> DataLoader | None:
+        return super().get_valid_loader(cv)
+
+    def get_test_loader(self) -> DataLoader | None:
+        return super().get_test_loader()

@@ -109,7 +109,7 @@ class BaseExplainer(abc.ABC):
         """
 
 
-def gradient_shap(model, inputs, baselines, mask, n_samples=50):
+def gradient_shap(model, inputs, baselines, mask, static, n_samples=50):
     """
     Compute GradientSHAP attributions for a time series model.
 
@@ -139,10 +139,14 @@ def gradient_shap(model, inputs, baselines, mask, n_samples=50):
     ### only last time point prediction
     mask = mask.unsqueeze(0).repeat(n_samples, 1, 1, 1)
     mask = mask.view(-1, inputs.shape[1], inputs.shape[2])
+
+    static = static.unsqueeze(0).repeat(n_samples, 1)
+    static = static.view(-1)
     
     predictions = model.predict(
         noisy_inputs.view(-1, inputs.shape[1], inputs.shape[2]),
-        mask=mask,
+        mask,
+        static,
         return_all=False
     )
     
@@ -179,7 +183,7 @@ class GradientShapCFExplainer(BaseExplainer):
         super().set_model(model, set_eval=set_eval)
         # self.explainer = GradientShap(self.base_model)
 
-    def attribute(self, x, mask=None):
+    def attribute(self, x, mask=None, static=None):
         self.base_model.zero_grad()
         self.base_model.eval()
 
@@ -191,7 +195,7 @@ class GradientShapCFExplainer(BaseExplainer):
         assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
         baselines = torch.zeros_like(x).to(self.device)
         baselines[:, :, 1:] = x[:, :, :-1]
-        score = gradient_shap(self.base_model, x, baselines, mask, n_samples=50)
+        score = gradient_shap(self.base_model, x, baselines, mask, static, n_samples=50)
         # score = self.explainer.attribute(
         #     x, n_samples=50, stdevs=0.0001, baselines=baselines, additional_forward_args=(False)
         # )
@@ -201,7 +205,8 @@ class GradientShapCFExplainer(BaseExplainer):
         else:
             predictions = self.base_model.predict(
                 x.view(-1, x.shape[1], x.shape[2]),
-                mask=mask,
+                mask,
+                static,
                 return_all=False
             ).reshape(-1)
             zero_list = np.where(predictions.detach().cpu().numpy() < self.p)
@@ -232,7 +237,7 @@ class DeepLiftCFExplainer(BaseExplainer):
         super().set_model(model)
         self.explainer = DeepLift(self.base_model)
 
-    def attribute(self, x, mask=None):
+    def attribute(self, x, mask=None, static=None):
         self.base_model.zero_grad()
         self.base_model.eval()
 
@@ -243,13 +248,14 @@ class DeepLiftCFExplainer(BaseExplainer):
         assert self.base_model.num_states == 1, "TODO: Implement retrospective for > 1 class"
         baselines = torch.zeros_like(x).to(self.device)
         baselines[:, :, 1:] = x[:, :, :-1]
-        score = self.explainer.attribute(x, baselines=baselines, additional_forward_args=(mask, None, False))
+        score = self.explainer.attribute(x, baselines=baselines, additional_forward_args=(mask, static, None, False))
         if self.p == -1.0:
             score = np.abs(score.detach().cpu().numpy())
         else:
             predictions = self.base_model.predict(
                 x.view(-1, x.shape[1], x.shape[2]),
-                mask=mask,
+                mask,
+                static,
                 return_all=False
             ).reshape(-1)
             zero_list = np.where(predictions.detach().cpu().numpy() < self.p)
@@ -279,7 +285,7 @@ class IGCFExplainer(BaseExplainer):
         super().set_model(model, set_eval=set_eval)
         self.explainer = IntegratedGradients(self.base_model)
 
-    def attribute(self, x, mask=None):
+    def attribute(self, x, mask=None, static=None):
         self.base_model.zero_grad()
         self.base_model.eval()
 
@@ -290,14 +296,15 @@ class IGCFExplainer(BaseExplainer):
         assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
         baselines = torch.zeros_like(x).to(self.device)
         baselines[:, :, 1:] = x[:, :, :-1]
-        score = self.explainer.attribute(x, baselines=baselines, additional_forward_args=(mask, None, False))
+        score = self.explainer.attribute(x, baselines=baselines, additional_forward_args=(mask, static, None, False))
         
         if self.p == -1.0:
             score = np.abs(score.detach().cpu().numpy())
         else:
             predictions = self.base_model.predict(
                 x.view(-1, x.shape[1], x.shape[2]),
-                mask=mask,
+                mask,
+                static,
                 return_all=False
             ).reshape(-1)
             zero_list = np.where(predictions.detach().cpu().numpy() < self.p)

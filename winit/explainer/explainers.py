@@ -146,7 +146,7 @@ class DeepLiftExplainer(BaseExplainer):
         super().set_model(model)
         self.explainer = DeepLift(self.base_model)
 
-    def attribute(self, x, mask):
+    def attribute(self, x, mask, static):
         self.base_model.zero_grad()
         self.base_model.eval()
 
@@ -157,15 +157,19 @@ class DeepLiftExplainer(BaseExplainer):
         assert (
             self.base_model.num_states == 1
         ), "TODO: Implement retrospective for > 1 class"
+
+        print(f"{x.shape=}")
+        print(f"{mask.shape=}")
         score = self.explainer.attribute(
-            x, baselines=(x * 0), additional_forward_args=(mask, None, False)
+            x, baselines=(x * 0), additional_forward_args=(mask, static, None, False)
         )
         if self.p == -1.0:
             score = np.abs(score.detach().cpu().numpy())
         else:
             predictions = self.base_model(
                 x.view(-1, x.shape[1], x.shape[2]),
-                mask=mask,
+                mask,
+                static,
                 return_all=False
             ).reshape(-1)
             zero_list = np.where(predictions.detach().cpu().numpy() < self.p)
@@ -194,7 +198,7 @@ class IGExplainer(BaseExplainer):
         super().set_model(model, set_eval=set_eval)
         self.explainer = IntegratedGradients(self.base_model)
 
-    def attribute(self, x, mask):
+    def attribute(self, x, mask, static):
         self.base_model.zero_grad()
         self.base_model.eval()
 
@@ -204,14 +208,15 @@ class IGExplainer(BaseExplainer):
 
         assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
         score = self.explainer.attribute(
-            x, baselines=(x * 0), additional_forward_args=(mask, None, False)
+            x, baselines=(x * 0), additional_forward_args=(mask, static, None, False)
         )
         if self.p == -1.0:
             score = np.abs(score.detach().cpu().numpy())
         else:
             predictions = self.base_model(
                 x.view(-1, x.shape[1], x.shape[2]),
-                mask=mask,
+                mask,
+                static,
                 return_all=False
             ).reshape(-1)
             zero_list = np.where(predictions.detach().cpu().numpy() < self.p)
@@ -240,7 +245,7 @@ class GradientShapExplainer(BaseExplainer):
         super().set_model(model, set_eval=set_eval)
         self.explainer = GradientShap(self.base_model)
 
-    def attribute(self, x, mask):
+    def attribute(self, x, mask, static):
         self.base_model.zero_grad()
         self.base_model.eval()
 
@@ -255,14 +260,15 @@ class GradientShapExplainer(BaseExplainer):
             n_samples=50,
             stdevs=0.0001,
             baselines=(torch.cat([x * 0, x * 1])),
-            additional_forward_args=(mask, None, False),
+            additional_forward_args=(mask, static, None, False),
         )
         if self.p == -1.0:
             score = np.abs(score.detach().cpu().numpy())
         else:
             predictions = self.base_model(
                 x.view(-1, x.shape[1], x.shape[2]),
-                mask=mask,
+                mask,
+                static,
                 return_all=False
             ).reshape(-1)
             zero_list = np.where(predictions.detach().cpu().numpy() < self.p)
@@ -289,7 +295,7 @@ class FOExplainer(BaseExplainer):
             log = logging.getLogger(FOExplainer.__name__)
             log.warning(f"kwargs is not empty. Unused kwargs={kwargs}")
 
-    def attribute(self, x, mask):
+    def attribute(self, x, mask, static):
         self.base_model.eval()
         self.base_model.zero_grad()
 
@@ -305,7 +311,8 @@ class FOExplainer(BaseExplainer):
         for t in range(1, t_len):
             p_y_t = self.base_model.predict(
                 x[:, :, : t + 1],
-                mask[:, :, : t + 1],
+                mask,
+                static,
                 timesteps[:, : t + 1],
                 return_all=False,
             )
@@ -320,7 +327,8 @@ class FOExplainer(BaseExplainer):
                     mask_hat[:, i, t] = 1  # Value exists
                     y_hat_t = self.base_model.predict(
                         x_hat,
-                        mask_hat,
+                        mask,
+                        static,
                         timesteps[:, : t + 1],
                         return_all=False,
                     )
@@ -349,7 +357,7 @@ class FOZeroExplainer(BaseExplainer):
             log = logging.getLogger(FOZeroExplainer.__name__)
             log.warning(f"kwargs is not empty. Unused kwargs={kwargs}")
 
-    def attribute(self, x, mask):
+    def attribute(self, x, mask, static):
         self.base_model.eval()
         self.base_model.zero_grad()
 
@@ -378,7 +386,7 @@ class FOZeroExplainer(BaseExplainer):
                     mask_hat[:, i, t] = 0  # Value doesn't exist
                     y_hat_t = self.base_model.predict(
                         x_hat,
-                        mask_hat,
+                        static,
                         timesteps[:, : t + 1],
                         return_all=False,
                     )
@@ -410,7 +418,7 @@ class AFOExplainer(BaseExplainer):
             log = logging.getLogger(AFOExplainer.__name__)
             log.warning(f"kwargs is not empty. Unused kwargs={kwargs}")
 
-    def attribute(self, x, mask):
+    def attribute(self, x, mask, static):
         self.base_model.eval()
         self.base_model.zero_grad()
 
@@ -427,6 +435,7 @@ class AFOExplainer(BaseExplainer):
             p_y_t = self.base_model.predict(
                 x[:, :, : t + 1],
                 mask[:, :, : t + 1],
+                static,
                 timesteps[:, : t + 1],
                 return_all=False,
             )
@@ -442,7 +451,8 @@ class AFOExplainer(BaseExplainer):
                     mask_hat[:, i, t] = 1  # Value exists
                     y_hat_t = self.base_model.predict(
                         x_hat,
-                        mask_hat,
+                        mask_hat[:, :, : t + 1],
+                        static,
                         timesteps[:, : t + 1],
                         return_all=False,
                     )

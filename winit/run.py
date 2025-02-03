@@ -21,6 +21,7 @@ from winit.dataloader import (
     SimulatedSpike,
     WinITDataset,
     SimulatedData,
+    VitalCareData
 )
 from winit.explainer.explainers import BaseExplainer
 from winit.explainer.masker import Masker
@@ -112,6 +113,11 @@ class Params:
         if data == "state":
             kwargs["testbs"] = 300 if testbs == -1 else testbs
             return SimulatedState(**kwargs)
+
+        if data == "vitalcare":
+            kwargs["testbs"] = 300 if testbs == -1 else testbs
+            data_path = self.argdict["datapath"]
+            return VitalCareData(**kwargs)
 
         raise ValueError(f"Unknown data {data}")
 
@@ -337,7 +343,6 @@ if __name__ == "__main__":
         "--data",
         type=str,
         default="spike",
-        choices=["spike", "state", "switch", "mimic"],
         help="Dataset",
     )
     parser.add_argument(
@@ -359,7 +364,6 @@ if __name__ == "__main__":
         nargs="+",
         type=int,
         default=[0, 1, 2, 3, 4],
-        choices=[0, 1, 2, 3, 4],
         help="CV to run",
     )
     parser.add_argument("--testbs", type=int, default=-1, help="test batch size")
@@ -540,7 +544,6 @@ if __name__ == "__main__":
     parser.add_argument(
         "--mask",
         nargs="+",
-        choices=["std", "end", "mam"],
         default=["std", "end", "mam"],
         help="Mask strategy",
     )

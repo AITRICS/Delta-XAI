@@ -12,7 +12,7 @@ from torch.optim import Optimizer
 from torch.utils.data import DataLoader, TensorDataset
 
 from winit.dataloader import WinITDataset
-from winit.models import TorchModel, StateClassifier, ConvClassifier, mTAND, SeFT
+from winit.models import TorchModel, StateClassifier, ConvClassifier, mTAND, SeFT, TransformerGRUD, LSTM_VC
 from winit.utils import resolve_device
 
 
@@ -86,6 +86,8 @@ class ModelTrainer:
         self.model_type = model_type
         self.model: TorchModel | None = None
 
+        print(f"{self.num_classes=}")
+
         if model_type in ["GRU", "LSTM"] or model_type is None:
             self.model = StateClassifier(
                 feature_size=self.feature_size,
@@ -118,9 +120,18 @@ class ModelTrainer:
                 num_states=self.num_classes,
                 device=self.device,
             )
+        elif model_type == "TRANSFORMERGRUD":
+            self.model = TransformerGRUD()
+        elif model_type == "LSTM_VC":
+            self.model = LSTM_VC(
+                feature_size=self.feature_size,
+                num_timesteps=self.num_timesteps,
+                num_states=1,
+                device=self.device,
+            )
         else:
             raise ValueError(
-                f"Invalid model type ({model_type}). Must be ('GRU', 'LSTM', 'CONV')"
+                f"Invalid model type ({model_type})."
             )
 
         self.verbose_eval = verbose_eval
@@ -214,7 +225,7 @@ class ModelTrainer:
         self.model.load_state_dict(
             torch.load(
                 str(self.model_file_name), map_location=torch.device(self.device)
-            )
+            )["model_state"]
         )
 
     def get_test_results(self, test_loader, use_all_times: bool) -> EpochResult:
@@ -258,10 +269,13 @@ class ModelTrainer:
         self.model.to(self.device)
         outputs = []
 
+        print(f"{type(data)=}")
+
         for batch in data:
             input = torch.tensor(batch[0]).to(self.device)
             mask = torch.tensor(batch[2]).to(self.device)
-            output = self.model(input, mask, return_all=return_all)
+            static = torch.tensor(batch[3]).to(self.device)
+            output = self.model(input, mask, static, return_all=return_all)
             if with_activation:
                 output = self.model.activation(output)
             output = output.detach().cpu().numpy()
@@ -307,6 +321,9 @@ class ModelTrainer:
             loss_criterion = torch.nn.CrossEntropyLoss()
         else:
             loss_criterion = torch.nn.BCEWithLogitsLoss()
+
+        print(f"{multiclass=}")
+
         all_labels, all_probs = [], []
         for batch in dataloader:
             signals = torch.Tensor(batch[0].float()).to(self.device)
@@ -318,12 +335,19 @@ class ModelTrainer:
                 if len(batch) > 2
                 else None
             )
+            statics = (
+                torch.Tensor(batch[3].float()).to(self.device)
+                if len(batch) > 3
+                else None
+            )
 
             if run_train:
                 optimizer.zero_grad()
 
-            output = self.model(signals, masks, return_all=use_all_times)
+            output = self.model(signals, masks, statics, return_all=use_all_times)
             prob = self.model.activation(output)
+
+            print(f"{output=}")
 
             if use_all_times and not multiclass:
                 output = output[:, 0, :]
@@ -333,6 +357,9 @@ class ModelTrainer:
                     labels = labels[:, -1:]
                 else:
                     labels = labels[:, None]
+
+            if multiclass and (len(output.shape) == 1 or len(output[0, :]) == 1):
+                output = torch.cat([1 - output, output], dim=-1)
 
             loss = loss_criterion(output, labels)
             epoch_loss += loss.item()
@@ -623,6 +650,7 @@ class ModelTrainerWithCv:
         self,
         data: torch.Tensor | Dict[int, torch.Tensor] | None,
         mask: torch.Tensor | Dict[int, torch.Tensor] | None,
+        static: torch.Tensor | Dict[int, torch.Tensor] | None,
         with_activation=True,
         return_all=True,
     ) -> Dict[int, np.ndarray]:
@@ -653,10 +681,15 @@ class ModelTrainerWithCv:
                 data_cv = torch.tensor(data[cv])
                 fake_label_cv = torch.zeros_like(data_cv)
                 mask_cv = torch.tensor(mask[cv])
+                static_cv = torch.tensor(static[cv])
+                print(f"{data_cv.shape=}")
+                print(f"{fake_label_cv.shape=}")
+                print(f"{mask_cv.shape=}")
+                print(f"{static_cv.shape=}")
                 if isinstance(data_cv, torch.Tensor):
                     data_cv = DataLoader(
                         TensorDataset(
-                            data_cv, fake_label_cv, mask_cv
+                            data_cv, fake_label_cv, mask_cv, static_cv
                         ),  # placeholder for labels
                         batch_size=self.dataset.testbs,
                     )
@@ -665,17 +698,22 @@ class ModelTrainerWithCv:
                 )
             return return_dict
 
+        if isinstance(data, list):
+            print(f"{data[0]=}")
+
         if data is None:
             data = self.dataset.test_loader
         elif isinstance(data, torch.Tensor) or isinstance(data, np.ndarray):
             data = torch.Tensor(data)
             fake_label = torch.zeros_like(data)
             mask = torch.Tensor(mask)
+            static = torch.Tensor(static)
             data = DataLoader(
                 TensorDataset(
                     torch.tensor(data),
                     torch.tensor(fake_label),
                     torch.tensor(mask),
+                    torch.tensor(static),
                 ),
                 batch_size=self.dataset.testbs,
             )
@@ -686,21 +724,5 @@ class ModelTrainerWithCv:
         }
 
     def _model_file_name(self, cv) -> pathlib.Path:
-        return self.model_path / f"{self._model_name()}_{cv}.pt"
-
-    def _model_name(self) -> str:
-        shortened_args = {
-            "bs": self.model_args["batch_size"],
-            "hid": self.model_args["hidden_size"],
-            "drop": self.model_args["dropout"],
-        }
-
-        num_layers = self.model_args.get("num_layers")
-        if num_layers is not None and num_layers != 1:
-            shortened_args["lay"] = num_layers
-        rnn_type = self.model_args.get("rnn_type")
-        str_list = ["model"]
-        if rnn_type is not None and rnn_type != "gru":
-            str_list.append(rnn_type)
-        str_list.extend([f"{key}_{value}" for key, value in shortened_args.items()])
-        return "_".join(str_list)
+        # return self.model_path / f"{self._model_name()}_{cv}.pt"
+        return self.model_path / f"model.0.pth.tar"

@@ -109,6 +109,8 @@ class Masker:
 
             new_x = x_test.copy()
             new_mask = mask_test.copy()
+            print(f"{new_mask.shape=}")
+            print(f"{new_mask=}")
             masked = np.zeros_like(new_x, dtype=bool)
             start_masked = np.zeros_like(new_x, dtype=bool)
             
