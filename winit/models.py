@@ -1,7 +1,9 @@
 import math
 import abc
 
+import pdb
 import numpy as np
+import pandas as pd
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -1075,7 +1077,7 @@ class LSTM_VC(TorchModel):
         # Remove self.softmax as a class attribute
 
     def forward(self, x, mask, age, timesteps=None, ignore_static=False, return_all=False):
-        x = x.permute(0, 2, 1)  # B x T x F
+        #x = x.permute(0, 2, 1)  # B x T x F
 
         last_obs = x[:, -1]
         static = torch.cat(
@@ -1120,3 +1122,62 @@ class LSTM_VC(TorchModel):
             static_output = torch.zeros_like(static_output)
         final_input = torch.cat([static_output, dynamic_output], -1)
         return final_input
+
+
+class ScoreDeltaModel(nn.Module):
+    def __init__(self, ModelA, ModelB, device):
+        super().__init__()
+        self.ModelA = ModelA
+        self.ModelB = ModelB
+        self.median_list = [1., 1., 0.008, 0.035, 0.04, 0.3, 0.52857143,
+                            0.28, 0.28, 0.45, 0.07, 0.24, 0.00166667]
+        self.device = device
+
+    def forward(self, last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty, age, mask):
+        DataA, DataB = self.convert2arr(last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty)
+        ScoreA, ScoreB = self.ModelA(DataA, mask, age), self.ModelB(DataB, mask, age)
+
+        return ScoreB - ScoreA
+
+    def convert2arr(self, last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty):
+        data_a, data_b = [], []
+        all_types = np.arange(18)
+        for idx, lv in enumerate(last_v):
+            lv, lti, lty = last_v[idx], last_ti[idx], last_ty[idx]
+            lv, lti, lty = lv[lty!=-1], lti[lty!=-1], lty[lty!=-1]
+            rv, rti, rty = rest_v[idx], rest_ti[idx], rest_ty[idx]
+            rv, rti, rty = rv[rty!=-1], rti[rty!=-1], rty[rty!=-1]
+            pre_df = pd.DataFrame(np.nan, index=np.arange(max(rti)), columns=all_types)
+            post_df = pd.DataFrame(np.nan, index=np.arange(max(lti)), columns=all_types)
+            for v, ti, ty in zip(rv, rti, rty):
+                v, ti, ty = v.cpu().data.numpy(), ti.cpu().data.numpy(), ty.cpu().data.numpy()
+                pre_df.loc[int(ti), int(ty)] = v
+                post_df.loc[int(ti), int(ty)] = v
+            for v, ti, ty in zip(lv, lti, lty):
+                v, ti, ty = v.cpu().data.numpy(), ti.cpu().data.numpy(), ty.cpu().data.numpy()
+                post_df.loc[int(ti), int(ty)] = v
+
+            if len(pre_df) < 49:
+                pad = pd.DataFrame(np.nan, index=np.arange(49-len(pre_df)), columns=all_types)
+                pre_df = pd.concat([pre_df, pad], ignore_index=True)
+            if len(post_df) < 49:
+                pad = pd.DataFrame(np.nan, index=np.arange(49-len(post_df)), columns=all_types)
+                post_df = pd.concat([post_df, pad], ignore_index=True)
+
+            pre_df = pre_df.fillna(method='ffill')
+            pre_df = pre_df.fillna(method='bfill')
+            post_df = post_df.fillna(method='ffill')
+            post_df = post_df.fillna(method='bfill')
+            for idx, v in enumerate(self.median_list):
+                pre_df[idx+5] = pre_df[idx+5].fillna(value=v)
+                post_df[idx+5] = post_df[idx+5].fillna(value=v)
+            pre_arr = pre_df.loc[-49:].to_numpy()
+            post_arr = post_df.loc[-49:].to_numpy()
+
+            data_a.append(pre_arr)
+            data_b.append(post_arr)
+
+        data_a = torch.tensor(data_a).type_as(torch.FloatTensor()).to(self.device)
+        data_b = torch.tensor(data_b).type_as(torch.FloatTensor()).to(self.device)
+
+        return data_a, data_b
