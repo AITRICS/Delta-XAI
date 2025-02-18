@@ -1100,7 +1100,7 @@ class LSTM_VC(TorchModel):
         output = self.bn(output)
         output = self.dropout(output)
         output = self.final_fc2(output)
-        return output
+        return torch.sigmoid(output)
 
     def encoding(self, x, mask, age, timesteps=None, ignore_static=False, return_all=False):
         x = x.permute(0, 2, 1)  # B x T x F

@@ -3,6 +3,7 @@ from __future__ import annotations
 import abc
 import logging
 import pathlib
+import pdb
 
 import numpy as np
 import torch
@@ -17,7 +18,7 @@ from winit.explainer.generator.generator import (
     BaseFeatureGenerator,
     GeneratorTrainingResults,
 )
-from winit.explainer.generator.jointgenerator import JointFeatureGenerator
+from explainer.generator.jointgenerator import JointFeatureGenerator
 
 
 class BaseExplainer(abc.ABC):
@@ -1243,3 +1244,83 @@ class GradientShapEnsembleExplainer(BaseExplainer):
 
     def get_name(self):
         return "gradientshapensemble"
+
+
+class ShapleyValueSamplingExplainer(BaseExplainer):
+    """
+    The explainer for Shapley Values with sampling. The implementation is simplified from
+    the FIT repository.
+    https://github.com/sanatonek/time_series_explainability/blob/master/TSX/explainers.py
+    """
+
+    def __init__(self, device, base, n_samples=1000, **kwargs):
+        super().__init__(device)
+        self.data_base = torch.tensor(base['data']).type_as(torch.FloatTensor()).to(device)
+        self.static_base = torch.tensor(base['age']).type_as(torch.FloatTensor()).to(device)
+        self.n_samples = n_samples
+        if len(kwargs) > 0:
+            log = logging.getLogger(ShapleyValueSamplingExplainer.__name__)
+            log.warning(f"kwargs is not empty. Unused kwargs={kwargs}")
+
+    def attribute(self, last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty, static):
+        self.base_model.eval()
+        self.base_model.zero_grad()
+
+        last_v, last_ti, last_ty = last_v.to(self.device), last_ti.to(self.device), last_ty.to(self.device)
+        rest_v, rest_ti, rest_ty = rest_v.to(self.device), rest_ti.to(self.device), rest_ty.to(self.device)
+
+        batch_size, feature_size = last_v.shape
+        _, static_size = static.shape
+        total_attrib = [torch.zeros(last_v.shape), torch.zeros(static.shape)]
+
+        with torch.no_grad():
+            data = [last_v, static]
+            base = [self.data_base.repeat(batch_size, 1),
+                    self.static_base.repeat(batch_size, 1)]
+            mask = [torch.arange(feature_size).to(self.device).repeat(batch_size, 1),
+                    (feature_size+torch.arange(static_size)).to(self.device).repeat(batch_size, 1)]
+            iter_c = 0
+
+            init_score = self.base_model(base[0], last_ti, last_ty,
+                                         rest_v, rest_ti, rest_ty,
+                                         base[1], torch.zeros(1))
+            for perm_list in self._perm_gen(feature_size+static_size, self.n_samples):
+                pre_score = init_score
+                iter_c += 1
+                for perm_data, perm_mask in self._perm_data_mask_gen(data, base, mask,
+                                                                     perm_list):
+                    cur_score = self.base_model(perm_data[0], last_ti, last_ty,
+                                                rest_v, rest_ti, rest_ty,
+                                                perm_data[1], torch.zeros(1))
+                    diff = cur_score - pre_score
+                    if len(diff.shape) == 1:
+                        diff = diff.unsqueeze(1)
+                    cur_attrib = [diff * temp_mask for temp_mask in perm_mask]
+                    total_attrib = [total_attrib[idx] + cur_attrib[idx] for idx
+                                    in range(len(cur_attrib))]
+                    pre_score = cur_score
+
+            total_attrib = [attrib/iter_c for attrib in total_attrib]
+
+        return total_attrib
+
+    def get_name(self):
+        if self.n_samples != 10:
+            return f"afo_sample_{self.n_samples}"
+        return "afo"
+
+    def _perm_gen(self, num_features: int, num_samples: int):
+        for _ in range(num_samples):
+            yield torch.randperm(num_features).tolist()
+
+    def _perm_data_mask_gen(self, data, base, mask, perm_list):
+        cur_data = base
+        for i in range(len(perm_list)):
+            cur_data = [
+                cur * (~(m == perm_list[i])).to(cur.dtype)
+                + d * (m == perm_list[i]).to(d.dtype)
+                for d, cur, m in zip(data, cur_data, mask)
+            ]
+            cur_mask = [m == perm_list[i] for m in mask]
+
+            yield (cur_data, cur_mask)
