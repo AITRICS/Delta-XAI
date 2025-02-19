@@ -469,3 +469,158 @@ class FITSetZeroExplainer(BaseExplainer):
             return "fit"
 
         return f"fit_sample_{self.n_samples}"
+
+
+class FITCFExplainer(BaseExplainer):
+    def __init__(self, device, feature_size: int, data_name: str, path: pathlib.Path, num_samples: int = 1, **kwargs):
+        super().__init__(device)
+        self.generator: JointFeatureGenerator | None = None
+        self.feature_size = feature_size
+        self.n_samples = num_samples
+        self.data_name = data_name
+        self.path = path
+        self.log = logging.getLogger(FITCFExplainer.__name__)
+        if len(kwargs) > 0:
+            self.log.warning(f"kwargs is not empty. Unused kwargs={kwargs}")
+
+    def _model_predict(self, x, mask=None, delta=None, static=None):
+        """
+        Run predict on base model. If the output is binary, i.e. num_class = 1, we will make it
+        into a probability distribution by append (p, 1-p) to it.
+        """
+        p = self.base_model.predict(x, mask, delta, static, return_all=False)
+        p = p.to(dtype=torch.float32)  # Explicitly convert to float32
+        
+        if self.base_model.num_states in [1, 2]:
+            # Create a binary probability distribution
+            prob_distribution = torch.cat((1 - p, p), dim=-1)
+            return prob_distribution.to(dtype=torch.float32)  # Ensure float32
+        return p.to(dtype=torch.float32)  # Ensure float32
+
+    def attribute(self, x, mask=None, delta=None, static=None, *args):
+        """
+        FIT attribution using counterfactual generation similar to other explainers.
+        
+        Args:
+            x: Input tensor of shape (batch_size, n_features, seq_len)
+            mask: Optional mask tensor of same shape as x
+            delta: Optional time delta tensor of same shape as x
+            static: Optional static features tensor
+            *args: Additional arguments (for compatibility with base class)
+        """
+        x = x.to(self.device)
+        batch_size, n_features, t_len = x.shape
+
+        score = np.zeros(list(x.shape))
+        for t in range(1, t_len):
+            # Get predictions and ensure they have the right shape
+            p_y_t = self._model_predict(
+                x[:, :, : t + 1],
+                mask=mask[:, :, : t + 1] if mask is not None else None,
+                delta=delta[:, :, : t + 1] if delta is not None else None,
+                static=static,
+            )
+            p_tm1 = self._model_predict(
+                x[:, :, 0:t],
+                mask=mask[:, :, :t] if mask is not None else None,
+                delta=delta[:, :, :t] if delta is not None else None,
+                static=static,
+            )
+            
+            # Add assertion to check shapes
+            assert len(p_y_t.shape) == 2, f"Expected p_y_t shape (batch_size, num_classes), got {p_y_t.shape}"
+            
+            for i in range(n_features):
+                # Generate counterfactuals
+                x_hat = x[:, :, : t + 1].clone()
+                x_hat[:, i, t] = x_hat[:, i, t - 1]
+                
+                # Expand for samples
+                x_hat = x_hat.unsqueeze(0).repeat(self.n_samples, 1, 1, 1)
+                x_hat = x_hat.reshape(self.n_samples * batch_size, n_features, t + 1)
+
+                # Handle mask, delta, static as before...
+                if mask is not None:
+                    mask_hat = mask[:, :, : t + 1].clone()
+                    mask_hat[:, i, t] = 1
+                    mask_hat = mask_hat.unsqueeze(0).repeat(self.n_samples, 1, 1, 1)
+                    mask_hat = mask_hat.reshape(-1, n_features, t + 1)
+                else:
+                    mask_hat = None
+
+                if delta is not None:
+                    delta_hat = delta[:, :, : t + 1].clone()
+                    delta_hat = delta_hat.unsqueeze(0).repeat(self.n_samples, 1, 1, 1)
+                    delta_hat = delta_hat.reshape(-1, n_features, t + 1)
+                else:
+                    delta_hat = None
+
+                if static is not None:
+                    static_hat = static.repeat_interleave(self.n_samples, dim=0)
+                else:
+                    static_hat = None
+
+                # Get counterfactual predictions
+                y_hat_t = self._model_predict(x_hat, mask_hat, delta_hat, static_hat)
+                y_hat_t = y_hat_t.reshape(self.n_samples, batch_size, -1)  # Shape: (n_samples, batch_size, num_classes)
+
+                # Expand original predictions for KL div calculation
+                p_y_t_expanded = p_y_t.unsqueeze(0)  # Shape: (1, batch_size, num_classes)
+                p_tm1_expanded = p_tm1.unsqueeze(0)  # Shape: (1, batch_size, num_classes)
+
+                # Calculate KL divergence terms
+                first_term = torch.sum(
+                    torch.nn.KLDivLoss(reduction="none")(
+                        torch.log(p_tm1_expanded + 1e-10), p_y_t_expanded
+                    ),
+                    dim=-1,
+                )  # Shape: (1, batch_size)
+                
+                second_term = torch.sum(
+                    torch.nn.KLDivLoss(reduction="none")(
+                        torch.log(y_hat_t + 1e-10), p_y_t_expanded
+                    ),
+                    dim=-1,
+                )  # Shape: (n_samples, batch_size)
+
+                div = first_term - second_term
+                E_div = torch.mean(div, dim=0).detach().cpu().numpy()
+
+                score[:, i, t] = 2.0 / (1 + np.exp(-5 * E_div)) - 1
+
+        self.log.info("attribute done")
+        return score
+
+    def _init_generators(self):
+        pass
+        # gen_path = self.path / "joint_generator"
+        # gen_path.mkdir(parents=True, exist_ok=True)
+        # self.generator = JointFeatureGenerator(
+        #     self.feature_size,
+        #     self.device,
+        #     gen_path,
+        #     hidden_size=self.feature_size * 3,
+        #     data=self.data_name,
+        # )
+
+    def train_generators(
+        self, train_loader, valid_loader, num_epochs=300
+    ) -> GeneratorTrainingResults:
+        self._init_generators()
+        return self.generator.train_generator(
+            train_loader, valid_loader, num_epochs, lr=0.001, weight_decay=0
+        )
+
+    def test_generators(self, test_loader) -> float:
+        test_loss = self.generator.test_generator(test_loader)
+        self.log.info(f"Joint Generator Test MSE Loss: {test_loss}")
+        return test_loss
+
+    def load_generators(self):
+        self._init_generators()
+        # self.generator.load_generator()
+
+    def get_name(self):
+        if self.n_samples == 10:
+            return "fit_cf"
+        return f"fit_cf_sample_{self.n_samples}"

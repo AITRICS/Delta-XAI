@@ -41,7 +41,7 @@ class TorchModel(nn.Module, abc.ABC):
         self.device = device
 
     @abc.abstractmethod
-    def forward(self, input, mask=None, static=None, timesteps=None, return_all=True):
+    def forward(self, input, mask=None, static=None, delta=None, timesteps=None, return_all=True):
         """
         Specify the forward function for this torch.nn.Module. The forward function should not
         include the activation function at the end. i.e. the output should be in logit space.
@@ -58,7 +58,7 @@ class TorchModel(nn.Module, abc.ABC):
         """
 
     @abc.abstractmethod
-    def encoding(self, input, mask=None, static=None, timesteps=None, return_all=True):
+    def encoding(self, input, mask=None, static=None, delta=None, timesteps=None, return_all=True):
         """
         Only get encoding of time series. (Different for each model without CNN)
 
@@ -73,7 +73,7 @@ class TorchModel(nn.Module, abc.ABC):
             a tensor of shape (num_samples, hidden_size) is returned.
         """
 
-    def predict(self, input, mask=None, static=None, timesteps=None, return_all=True):
+    def predict(self, input, mask=None, static=None, delta=None, timesteps=None, return_all=True):
         """
         Apply the activation after the forward function.
 
@@ -86,7 +86,7 @@ class TorchModel(nn.Module, abc.ABC):
             A tensor of shape (num_samples, num_states, num_times) if return_all is True. Otherwise,
             a tensor of shape (num_samples, num_states) is returned.
         """
-        return self.activation(self.forward(input, mask, static, timesteps, return_all))
+        return self.activation(self.forward(input, mask, static, delta, timesteps, return_all))
 
 
 class ConvClassifier(TorchModel):
@@ -434,19 +434,14 @@ class mTAND(TorchModel):
         out = self.classifier(out)
         return out
 
-    def encoding(self, input, mask=None, timesteps=None, return_all=True):
-        input = input.permute(0, 2, 1)  # B x F x T -> B x T x F
-        mask = mask.permute(0, 2, 1)  # B x F x T -> B x T x F
+    def encoding(self, x, mask, age, timesteps=None, ignore_static=False, return_all=True):
+        x = x.permute(0, 2, 1)  # B x T x F
+        mask = mask.permute(0, 2, 1)  # B x T x F
         if timesteps is None:
-            timesteps = (
-                torch.linspace(0, 1, input.shape[1])
-                .unsqueeze(0)
-                .repeat(input.size(0), 1)
-                .to(input.device)
-            )
+            timesteps = torch.linspace(0, 1, x.shape[1]).unsqueeze(0).repeat(x.size(0), 1).to(x.device)
         timesteps = timesteps.unsqueeze(-1)
 
-        input = input * (mask > 0).float()  # Zeroize masked values
+        input = x * (mask > 0).float()  # Zeroize masked values
 
         x = torch.cat((input, mask), 2)
         mask = x[:, :, self.feature_size :]
@@ -1027,30 +1022,55 @@ class TransformerGRUD(nn.Module):
         return output
 
 
-class EnsembleModel(nn.Module):
-    def __init__(self, model_list):
-        super().__init__()
+class EnsembleModel(TorchModel):
+    def __init__(self, model_list, feature_size, num_timesteps, num_states, device):
+        super().__init__(feature_size, num_states, 64, device)
 
         self.model_list = model_list
 
-    def forward(self, *args, return_std=False):
+    def forward(self, x, mask, delta, age, timesteps=None, ignore_static=False, return_all=False):
         temp_list = []
         for model in self.model_list:
-            temp = model(*args)
+            temp = model(x, mask, delta, age, timesteps, ignore_static, return_all)
             if len(temp.shape) > 1:
                 temp = temp.squeeze(1)
             temp_list.append(temp)
 
-        output = torch.mean(torch.stack(temp_list, 1), 1)
-        if return_std:
-            std = torch.std(torch.stack(temp_list, 1), 1)
-            return output, std
+        output = torch.mean(self.activation(torch.stack(temp_list, 1)), 1, keepdim=True)
+        output = torch.logit(output)
+        return output
+
+    def encoding(self, x, mask, delta, age, timesteps=None, ignore_static=False, return_all=False):
+        """
+        Get encoding from ensemble model by averaging encodings from individual models.
+        
+        Args:
+            x: Input tensor
+            mask: Mask tensor 
+            delta: Delta tensor
+            age: Age tensor
+            timesteps: Optional timesteps
+            ignore_static: Whether to ignore static features
+            return_all: Whether to return all timesteps
+            
+        Returns:
+            Averaged encoding from all models
+        """
+        encoding_list = []
+        for model in self.model_list:
+            encoding = model.encoding(x, mask, age, timesteps, ignore_static, return_all)
+            encoding_list.append(encoding)
+
+        # Average encodings from all models
+        output = torch.mean(torch.stack(encoding_list, 1), 1, keepdim=True)
         return output
 
 
 class LSTM_VC(TorchModel):
     def __init__(self, feature_size, num_timesteps, num_states, device):
         super().__init__(feature_size, num_states, 64, device)
+
+        self.num_timesteps = num_timesteps
 
         self.lstm = nn.LSTM(feature_size, 10, 1, batch_first=True, bidirectional=True)
 
@@ -1074,8 +1094,17 @@ class LSTM_VC(TorchModel):
         self.dropout = nn.Dropout(0.5)
         # Remove self.softmax as a class attribute
 
-    def forward(self, x, mask, age, timesteps=None, ignore_static=False, return_all=False):
+    def forward(self, x, mask, delta, age, timesteps=None, ignore_static=False, return_all=False):
+        x = x.nan_to_num()
+
         x = x.permute(0, 2, 1)  # B x T x F
+        # print(f"before padding x shape: {x.shape}")
+        if x.shape[1] < self.num_timesteps:  # x shape is B x T x F
+            last_timestep = x[:,-1:,:]  # Get last timestep, keeping dims
+            num_repeats = self.num_timesteps - x.shape[1]
+            padding = last_timestep.repeat(1, num_repeats, 1)
+            x = torch.cat([x, padding], dim=1)
+        # print(f"after padding x shape: {x.shape}")[]
 
         last_obs = x[:, -1]
         static = torch.cat(

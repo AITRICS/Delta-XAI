@@ -50,12 +50,12 @@ class FITCFExplainer(BaseExplainer):
         if len(kwargs) > 0:
             self.log.warning(f"kwargs is not empty. Unused kwargs={kwargs}")
 
-    def _model_predict(self, x, mask=None, static=None):
+    def _model_predict(self, x, mask=None, delta=None, static=None):
         """
         Run predict on base model. If the output is binary, i.e. num_class = 1, we will make it
         into a probability distribution by append (p, 1-p) to it.
         """
-        p = self.base_model.predict(x, mask, static, return_all=False)
+        p = self.base_model.predict(x, mask, delta, static, return_all=False)
         if self.base_model.num_states == 1:
             # Create a 'probability distribution' (p, 1 - p)
             prob_distribution = torch.cat((p, 1 - p), dim=1)

@@ -11,7 +11,6 @@ import torch
 from torch.utils.data import DataLoader
 
 from winit.explainer.explainers import BaseExplainer
-from winit.explainer.explainers import GradientShapEnsembleExplainer
 
 
 class DTWCalculator:

@@ -7,12 +7,12 @@ from typing import Dict
 
 import numpy as np
 import torch
-from sklearn.metrics import roc_auc_score, recall_score, precision_score
+from sklearn.metrics import roc_auc_score, recall_score, precision_score, f1_score, average_precision_score
 from torch.optim import Optimizer
 from torch.utils.data import DataLoader, TensorDataset
 
 from winit.dataloader import WinITDataset
-from winit.models import TorchModel, StateClassifier, ConvClassifier, mTAND, SeFT, TransformerGRUD, LSTM_VC
+from winit.models import TorchModel, StateClassifier, ConvClassifier, mTAND, SeFT, TransformerGRUD, LSTM_VC, EnsembleModel
 from winit.utils import resolve_device
 
 
@@ -21,6 +21,8 @@ class EpochResult:
     epoch_loss: float
     accuracy: float
     auc: float
+    auprc: float
+    f1: float
     precision: float
     recall: float
 
@@ -47,6 +49,7 @@ class ModelTrainer:
         device: str | torch.device | None = None,
         verbose_eval: int = 10,
         early_stopping: bool = True,
+        num_ensemble: int = 10,
     ):
         """
         Constructor
@@ -85,8 +88,9 @@ class ModelTrainer:
         self.num_layers = num_layers
         self.model_type = model_type
         self.model: TorchModel | None = None
-
+        self.num_ensemble = num_ensemble
         print(f"{self.num_classes=}")
+        print(f"{self.num_ensemble=}")
 
         if model_type in ["GRU", "LSTM"] or model_type is None:
             self.model = StateClassifier(
@@ -123,7 +127,19 @@ class ModelTrainer:
         elif model_type == "TRANSFORMERGRUD":
             self.model = TransformerGRUD()
         elif model_type == "LSTM_VC":
-            self.model = LSTM_VC(
+            model_list = []
+            num_ensemble = getattr(self, 'num_ensemble', 10)  # Default number of ensemble models
+            print(f"{num_ensemble=}")
+            for _ in range(num_ensemble):
+                model = LSTM_VC(
+                    feature_size=self.feature_size,
+                    num_timesteps=self.num_timesteps,
+                    num_states=1,
+                    device=self.device,
+                )
+                model_list.append(model)
+            self.model = EnsembleModel(
+                model_list,
                 feature_size=self.feature_size,
                 num_timesteps=self.num_timesteps,
                 num_states=1,
@@ -222,11 +238,16 @@ class ModelTrainer:
         """
         Load the model for the file.
         """
-        self.model.load_state_dict(
-            torch.load(
-                str(self.model_file_name), map_location=torch.device(self.device)
-            )["model_state"]
-        )
+        for i in range(len(self.model.model_list)):
+            checkpoint = torch.load(f"ckpt/LSTM_VC/VitalCare/model.dtr.{i}.pth.tar", map_location=self.device)
+            self.model.model_list[i].load_state_dict(checkpoint["model_state"])
+            self.model.model_list[i].to(self.device)
+            self.model.model_list[i].eval()
+        # self.model.load_state_dict(
+        #     torch.load(
+        #         str(self.model_file_name), map_location=torch.device(self.device)
+        #     )["model_state"]
+        # )
 
     def get_test_results(self, test_loader, use_all_times: bool) -> EpochResult:
         """
@@ -261,25 +282,37 @@ class ModelTrainer:
                 Whether return all the timesteps or the last one.
 
         Returns:
-            A numpy array of shape (num_samples, num_classes, num_times) if return_all is True.
-            Otherwise, returns a numpy array of shape (num_samples, num_classes)
-
+            For binary classification (num_classes <= 2):
+                A numpy array of shape (num_samples,) containing probabilities of positive class if with_activation=True,
+                or logits if with_activation=False
+            For multiclass (num_classes > 2):
+                A numpy array of shape (num_samples, num_classes) containing class probabilities if with_activation=True,
+                or logits if with_activation=False
         """
         self.model.eval()
         self.model.to(self.device)
         outputs = []
 
-        print(f"{type(data)=}")
-
         for batch in data:
             input = torch.tensor(batch[0]).to(self.device)
             mask = torch.tensor(batch[2]).to(self.device)
             static = torch.tensor(batch[3]).to(self.device)
-            output = self.model(input, mask, static, return_all=return_all)
-            if with_activation:
-                output = self.model.activation(output)
+            delta = torch.tensor(batch[4]).to(self.device)
+            output = self.model(input, mask, static, delta, return_all=return_all)
+            
+            # For binary classification, output is shape [B, 1]
+            if self.num_classes <= 2:
+                output = output.squeeze(-1)  # Convert to shape [B]
+                if with_activation:
+                    output = torch.sigmoid(output)
+            # For multiclass, output is shape [B, num_classes]
+            else:
+                if with_activation:
+                    output = torch.softmax(output, dim=1)
+                
             output = output.detach().cpu().numpy()
             outputs.append(output)
+        
         return np.concatenate(outputs, axis=0)
 
     def _run_one_epoch(
@@ -291,24 +324,9 @@ class ModelTrainer:
     ) -> EpochResult:
         """
         Run one epoch of forward pass. Run backward and update if run_train is true.
-        Return the average epoch loss, and other metrics after the epoch.
-
-        Args:
-            dataloader:
-                DataLoader for the data.
-            run_train:
-                Indicates whether training mode is on. If True, optimizer must not be None.
-            optimizer:
-                The optimizer for running train. Note that this will be ignored if run_train
-                is False.
-            use_all_times:
-                Indicates whether using all timesteps for training or testing.
-
-        Returns:
-            An EpochResult object containing the epoch loss and other metrics.
-
         """
-        multiclass = self.num_classes > 1
+        # Treat num_classes=2 as binary classification
+        multiclass = self.num_classes > 2
         self.model = self.model.to(self.device)
         if run_train:
             self.model.train()
@@ -317,89 +335,117 @@ class ModelTrainer:
         else:
             self.model.eval()
         epoch_loss = 0
+        
+        # Choose loss function based on classification type
         if multiclass:
             loss_criterion = torch.nn.CrossEntropyLoss()
         else:
             loss_criterion = torch.nn.BCEWithLogitsLoss()
 
-        print(f"{multiclass=}")
-
         all_labels, all_probs = [], []
         for batch in dataloader:
             signals = torch.Tensor(batch[0].float()).to(self.device)
-            labels = torch.Tensor(
-                batch[1].long() if multiclass else batch[1].float()
-            ).to(self.device)
-            masks = (
-                torch.Tensor(batch[2].float()).to(self.device)
-                if len(batch) > 2
-                else None
-            )
-            statics = (
-                torch.Tensor(batch[3].float()).to(self.device)
-                if len(batch) > 3
-                else None
-            )
+            labels = torch.Tensor(batch[1].float() if not multiclass else batch[1].long()).to(self.device)
+            masks = torch.Tensor(batch[2].float()).to(self.device)
+            deltas = torch.Tensor(batch[3].float()).to(self.device)
+            statics = torch.Tensor(batch[4].float()).to(self.device)
 
             if run_train:
                 optimizer.zero_grad()
 
-            output = self.model(signals, masks, statics, return_all=use_all_times)
-            prob = self.model.activation(output)
-
-            print(f"{output=}")
-
-            if use_all_times and not multiclass:
-                output = output[:, 0, :]
-                prob = prob[:, 0, :]
-            if not use_all_times:
-                if labels.ndim > 1:
-                    labels = labels[:, -1:]
-                else:
-                    labels = labels[:, None]
-
-            if multiclass and (len(output.shape) == 1 or len(output[0, :]) == 1):
-                output = torch.cat([1 - output, output], dim=-1)
-
-            loss = loss_criterion(output, labels)
+            prob = self.model(signals, masks, deltas, statics, return_all=use_all_times)
+            
+            # Debug information
+            print(f"Prob shape: {prob.shape}")
+            print(f"Labels shape: {labels.shape}")
+            print(f"Labels unique values: {torch.unique(labels)}")
+            print(f"Multiclass: {multiclass}")
+            print(f"Num classes: {self.num_classes}")
+            
+            if not multiclass:
+                # Binary classification case (including num_classes=2)
+                prob = prob.squeeze(-1)  # Remove last dimension if present
+                loss = loss_criterion(prob, labels)
+                # Store sigmoid of logits for metrics calculation
+                probs_numpy = torch.sigmoid(prob).detach().cpu().numpy()
+            else:
+                # Multiclass case (num_classes > 2)
+                # Ensure prob has shape [batch_size, num_classes]
+                if prob.dim() == 3:  # If shape is [batch_size, 1, num_classes]
+                    prob = prob.squeeze(1)
+                elif prob.dim() == 1:  # If shape is [batch_size]
+                    prob = prob.unsqueeze(1)  # Make it [batch_size, 1]
+                    
+                # Ensure labels are proper indices
+                labels = labels.long().clamp(0, self.num_classes - 1)
+                
+                loss = loss_criterion(prob, labels)
+                # Apply softmax with numerical stability
+                probs_numpy = torch.nn.functional.softmax(prob, dim=1).detach().cpu().numpy()
+                
+                # Verify probabilities sum to 1
+                prob_sums = np.sum(probs_numpy, axis=1)
+                if not np.allclose(prob_sums, 1.0):
+                    print(f"Warning: Probabilities don't sum to 1! Range: {prob_sums.min():.4f} to {prob_sums.max():.4f}")
+                    # Normalize probabilities
+                    probs_numpy = probs_numpy / prob_sums[:, np.newaxis]
+            
+            # Check for NaN values
+            if np.any(np.isnan(probs_numpy)):
+                print(f"Warning: NaN detected in probabilities!")
+                print(f"Probability shape: {probs_numpy.shape}")
+                print(f"Non-finite values: {np.sum(~np.isfinite(probs_numpy))}")
+                # Replace NaN values with 0
+                probs_numpy = np.nan_to_num(probs_numpy, nan=0.0)
+            
             epoch_loss += loss.item()
+
             if run_train:
                 loss.backward()
                 optimizer.step()
 
-            all_probs.append(prob.detach().cpu().numpy())
+            all_probs.append(probs_numpy)
             all_labels.append(labels.detach().cpu().numpy())
 
         # compile results
         all_labels = np.concatenate(all_labels).astype(int)
         all_probs = np.concatenate(all_probs)
-        epoch_loss = epoch_loss / len(dataloader)
 
-        auc = (
-            0
-            if len(np.unique(all_labels)) < 2 or multiclass
-            else roc_auc_score(all_labels.reshape(-1), all_probs.reshape(-1))
-        )
-        all_preds = (all_probs > 0.5).astype(int)
-        recall = (
-            0
-            if multiclass
-            else recall_score(
-                all_labels.reshape(-1), all_preds.reshape(-1), zero_division=0
-            )
-        )
-        precision = (
-            0
-            if multiclass
-            else precision_score(
-                all_labels.reshape(-1), all_preds.reshape(-1), zero_division=0
-            )
-        )
-        accuracy = 0 if multiclass else float(np.mean(all_labels == all_preds))
+        if multiclass:
+            # Multiclass metrics (num_classes > 2)
+            auroc = roc_auc_score(all_labels, all_probs, multi_class='ovr')
+            auprc = average_precision_score(all_labels, all_probs, average='macro')
+            all_preds = np.argmax(all_probs, axis=1)
+            f1 = f1_score(all_labels, all_preds, average='macro')
+            recall = recall_score(all_labels, all_preds, average='macro')
+            precision = precision_score(all_labels, all_preds, average='macro')
+            accuracy = float(np.mean(all_labels == all_preds))
+        else:
+            # Binary classification metrics (including num_classes=2)
+            auroc = roc_auc_score(all_labels.reshape(-1), all_probs.reshape(-1))
+            auprc = average_precision_score(all_labels.reshape(-1), all_probs.reshape(-1))
+
+            # Find optimal cutoff for F1 score
+            thresholds = np.arange(0.1, 1.0, 0.1)
+            f1_scores = []
+            for threshold in thresholds:
+                preds = (all_probs.reshape(-1) >= threshold).astype(int)
+                f1_scores.append(f1_score(all_labels.reshape(-1), preds, zero_division=0))
+            optimal_cutoff = thresholds[np.argmax(f1_scores)]
+            
+            # Use optimal cutoff for all metrics
+            all_preds = (all_probs.reshape(-1) >= optimal_cutoff).astype(int)
+            f1 = f1_score(all_labels.reshape(-1), all_preds, zero_division=0)
+            recall = recall_score(all_labels.reshape(-1), all_preds, zero_division=0)
+            precision = precision_score(all_labels.reshape(-1), all_preds, zero_division=0)
+            accuracy = float(np.mean(all_labels.reshape(-1) == all_preds))
+
         return EpochResult(
             epoch_loss=epoch_loss,
             accuracy=accuracy,
-            auc=auc,
+            auc=auroc,
+            auprc=auprc,
+            f1=f1,
             precision=precision,
             recall=recall,
         )
@@ -522,6 +568,7 @@ class ModelTrainerWithCv:
         device: str | torch.device | None = None,
         verbose_eval: int = 10,
         early_stopping: bool = True,
+        num_ensemble: int = 10,
     ):
         """
         Constructor
@@ -573,6 +620,7 @@ class ModelTrainerWithCv:
                 device,
                 verbose_eval,
                 early_stopping,
+                num_ensemble,
             )
 
     def train_models(
@@ -651,6 +699,7 @@ class ModelTrainerWithCv:
         data: torch.Tensor | Dict[int, torch.Tensor] | None,
         mask: torch.Tensor | Dict[int, torch.Tensor] | None,
         static: torch.Tensor | Dict[int, torch.Tensor] | None,
+        delta: torch.Tensor | Dict[int, torch.Tensor] | None,
         with_activation=True,
         return_all=True,
     ) -> Dict[int, np.ndarray]:
@@ -682,14 +731,11 @@ class ModelTrainerWithCv:
                 fake_label_cv = torch.zeros_like(data_cv)
                 mask_cv = torch.tensor(mask[cv])
                 static_cv = torch.tensor(static[cv])
-                print(f"{data_cv.shape=}")
-                print(f"{fake_label_cv.shape=}")
-                print(f"{mask_cv.shape=}")
-                print(f"{static_cv.shape=}")
+                delta_cv = torch.tensor(delta[cv])
                 if isinstance(data_cv, torch.Tensor):
                     data_cv = DataLoader(
                         TensorDataset(
-                            data_cv, fake_label_cv, mask_cv, static_cv
+                            data_cv, fake_label_cv, mask_cv, static_cv, delta_cv
                         ),  # placeholder for labels
                         batch_size=self.dataset.testbs,
                     )
@@ -708,12 +754,14 @@ class ModelTrainerWithCv:
             fake_label = torch.zeros_like(data)
             mask = torch.Tensor(mask)
             static = torch.Tensor(static)
+            delta = torch.Tensor(delta)
             data = DataLoader(
                 TensorDataset(
                     torch.tensor(data),
                     torch.tensor(fake_label),
                     torch.tensor(mask),
                     torch.tensor(static),
+                    torch.tensor(delta),
                 ),
                 batch_size=self.dataset.testbs,
             )

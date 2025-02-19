@@ -8,6 +8,7 @@ import time
 from datetime import datetime
 from typing import Dict, Any, List
 import warnings
+import numpy as np
 
 warnings.filterwarnings(action="ignore")
 
@@ -21,7 +22,7 @@ from winit.dataloader import (
     SimulatedSpike,
     WinITDataset,
     SimulatedData,
-    VitalCareData
+    VitalCareData,
 )
 from winit.explainer.explainers import BaseExplainer
 from winit.explainer.masker import Masker
@@ -166,6 +167,9 @@ class Params:
                     "ig" in explainer
                     or "deeplift" in explainer
                     or "gradientshap" in explainer
+                    or "shapley" in explainer
+                    or "kernelshap" in explainer
+                    or "kernelshap_time" in explainer
                 ):
                     explainer_dict["p"] = self.argdict["p"]
                 all_explainer_dict[explainer] = [explainer_dict]
@@ -215,12 +219,14 @@ class Params:
         dropout = self.argdict["dropout"]
         num_layers = self.argdict["numlayers"]
         model_type = self.argdict["modeltype"].upper()
-        lr = argdict["lr"]
+        num_ensemble = self.argdict["numensemble"]
+        lr = self.argdict["lr"]
         self._model_args = {
             "hidden_size": hidden_size,
             "dropout": dropout,
             "num_layers": num_layers,
             "model_type": model_type,
+            "num_ensemble": num_ensemble,
         }
 
         if lr is None:
@@ -231,7 +237,6 @@ class Params:
                     lr = 1e-3
             else:
                 lr = 1e-3
-            # lr = 1e-4 if isinstance(self._datasets, Mimic) else 1e-3
 
         if isinstance(self._datasets, Mimic):
             if model_type == "GRU":
@@ -257,13 +262,13 @@ class Params:
         format = "%(asctime)s %(levelname)8s %(name)25s: %(message)s"
         log_formatter = logging.Formatter(format)
 
-        if argdict["logfile"] is None:
+        if self.argdict["logfile"] is None:
             time_str = datetime.now().strftime("%Y%m%d-%H%M")
             log_file_name = f"log_{time_str}.log"
         else:
-            log_file_name = argdict["logfile"]
+            log_file_name = self.argdict["logfile"]
 
-        log_path = pathlib.Path(argdict["logpath"])
+        log_path = pathlib.Path(self.argdict["logpath"])
         log_path.mkdir(parents=True, exist_ok=True)
         log_file_name = log_path / log_file_name
         logging.basicConfig(
@@ -285,11 +290,10 @@ class Params:
             return base_path / "conv"
         else:
             return base_path / f"{model_type}"
-            # raise Exception("Unknown model type ({})".format(model_type))
 
     def get_maskers(self, explainer: BaseExplainer) -> List[Masker]:
         maskers = []
-        seed = argdict["maskseed"]
+        seed = self.argdict["maskseed"]
         absolutize = False
         for drop, aggregate_method in itertools.product(
             self.argdict["drop"], self.argdict["aggregate"]
@@ -319,7 +323,7 @@ class Params:
 def parse_p(value):
     """
     Parse the p argument to handle float, int, or str.
-    
+
     Args:
         value: Input string from command line
     Returns:
@@ -337,8 +341,8 @@ def parse_p(value):
         return value
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Run simulated experiments")
+def get_args():
+    parser = argparse.ArgumentParser()
     parser.add_argument(
         "--data",
         type=str,
@@ -409,7 +413,8 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--cum",
-        action="store_true",
+        type=eval,
+        default=True,
         help="run feature importance evalation in cumulative setting (only for int k)",
     )
     parser.add_argument(
@@ -527,12 +532,7 @@ if __name__ == "__main__":
         help="WinIT metrics for divergence of distributions",
     )
 
-    parser.add_argument(
-        "--p",
-        type=parse_p,
-        default=-1.0,
-        help="p for pseudo label"
-    )
+    parser.add_argument("--p", type=parse_p, default=-1.0, help="p for pseudo label")
 
     # eval args
     parser.add_argument(
@@ -544,7 +544,8 @@ if __name__ == "__main__":
     parser.add_argument(
         "--mask",
         nargs="+",
-        default=["std", "end", "mam"],
+        # default=["point"],
+        default=["mam"],
         help="Mask strategy",
     )
     parser.add_argument(
@@ -563,8 +564,7 @@ if __name__ == "__main__":
         "--drop",
         nargs="+",
         type=str,
-        choices=["local", "global", "bal"],
-        default=["local", "global", "bal"],
+        default=["local"],
         help="Masking strategy",
     )
     parser.add_argument(
@@ -575,25 +575,41 @@ if __name__ == "__main__":
         default=["mean"],
         help="Aggregating methods for observations over windows.",
     )
+    parser.add_argument(
+        "--numensemble",
+        type=int,
+        default=1,
+        help="Number of ensemble models",
+    )
+    # Add explainer arguments
+    parser.add_argument(
+        "--use_carryforward",
+        type=eval,
+        default=True,
+        help="Use carry-forward baseline for supported explainers",
+    )
+    return parser.parse_args()
 
-    argdict = vars(parser.parse_args())
-    data = argdict["data"]
-    explainers = argdict["explainer"]
-    skip_explain = argdict["skipexplain"]
-    eval_explain = argdict["eval"]
-    train_models = argdict["train"]
-    train_gen = argdict["traingen"]
-    result_file = argdict["resultfile"]
-    explainer_seed = argdict["explainerseed"]
+
+if __name__ == "__main__":
+    parser = get_args()
+    data = parser.data
+    explainers = parser.explainer
+    skip_explain = parser.skipexplain
+    eval_explain = parser.eval
+    train_models = parser.train
+    train_gen = parser.traingen
+    result_file = parser.resultfile
+    explainer_seed = parser.explainerseed
     ### cumulative setting
-    cum = argdict["cum"]
-    if cum:
-        argdict["drop"].remove("global")
+    cum = parser.cum
+    if cum and "global" in parser.drop:
+        parser.drop.remove("global")
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
     # parse the arg
-    params = Params(argdict)
+    params = Params(parser.__dict__)
     dataset = params.datasets
     model_args = params.model_args
     model_train_args = params.model_train_args
@@ -601,9 +617,11 @@ if __name__ == "__main__":
     out_path = params.outpath
     ckpt_path = params.ckptpath
     plot_path = params.plotpath
+    print(f"{plot_path=}")
+
     start_time = time.time()
     log = logging.getLogger("Base")
-    for k, v in argdict.items():
+    for k, v in parser.__dict__.items():
         log.info(f"{k:15}: {v}")
     first = True
     save_failed = False
@@ -613,7 +631,7 @@ if __name__ == "__main__":
         # load data and train model
         dataset.load_data()
         runner = ExplanationRunner(
-            argdict, dataset, device, out_path, ckpt_path, plot_path
+            parser.__dict__, dataset, device, out_path, ckpt_path, plot_path
         )
         runner.init_model(**model_args)
         use_all_times = not isinstance(dataset, Mimic)
@@ -629,7 +647,7 @@ if __name__ == "__main__":
             for explainer_name, explainer_dict_list in generators_to_train.items():
                 for i, explainer_dict in enumerate(explainer_dict_list):
                     runner.get_explainers(
-                        argdict, explainer_name, explainer_dict=explainer_dict
+                        parser.__dict__, explainer_name, explainer_dict=explainer_dict
                     )
                     if (
                         "forecast" in explainer_name
@@ -645,13 +663,16 @@ if __name__ == "__main__":
 
         for explainer_name, explainer_dict_list in all_explainer_dict.items():
             for explainer_dict in explainer_dict_list:
+                # Start timing for this explainer
+                explainer_start_time = time.time()
+
                 # generate feature importance
                 set_seed(explainer_seed)
                 runner.clean_up(
                     clean_importance=True, clean_explainer=True, clean_model=False
                 )
                 runner.get_explainers(
-                    argdict, explainer_name, explainer_dict=explainer_dict
+                    parser.__dict__, explainer_name, explainer_dict=explainer_dict
                 )
                 runner.set_model_for_explainer(set_eval=explainer_name != "fit")
 
@@ -662,9 +683,10 @@ if __name__ == "__main__":
                     )
 
                     runner.load_generators()
-                    runner.run_attributes()
+                    runner.run_attributes()  # This now sets both importances and elapsed_times
                     runner.save_importance()
                     importances = runner.importances
+                    elapsed_times = runner.elapsed_times  # Get elapsed times
                     log.info("Explanations done.")
 
                 # evaluate importances
@@ -674,7 +696,7 @@ if __name__ == "__main__":
                     if runner.importances is None:
                         runner.load_importance()
                     if isinstance(dataset, SimulatedData):
-                        df = runner.evaluate_simulated_importance(argdict["aggregate"])
+                        df = runner.evaluate_simulated_importance(parser["aggregate"])
                     else:
                         maskers = params.get_maskers(
                             next(iter(runner.explainers.values()))
@@ -697,7 +719,18 @@ if __name__ == "__main__":
                     df["date"] = timestr
                     df["dataset"] = dataset.get_name()
                     df["explainer"] = next(iter(runner.explainers.values())).get_name()
-                    df = df[["dataset", "explainer", "date"] + list(original_columns)]
+
+                    # Add average elapsed time across CVs
+                    if elapsed_times is not None:
+                        avg_elapsed_time = np.mean(list(elapsed_times.values()))
+                        df["elapsed_time"] = avg_elapsed_time
+                    else:
+                        df["elapsed_time"] = None
+
+                    df = df[
+                        ["dataset", "explainer", "date", "elapsed_time"]
+                        + list(original_columns)
+                    ]
                     all_df.append(df)
                     result_path = out_path / dataset.get_name()
                     result_path.mkdir(parents=True, exist_ok=True)
@@ -706,8 +739,26 @@ if __name__ == "__main__":
                         first = False
                     else:
                         if error_code != 0:
-                            save_failed = False
+                            save_failed = True
         log.info(f"All done! Time elapsed: {time.time() - start_time}")
+
+        # Pretty print the results dataframe
+        pd.set_option('display.max_columns', None)  # Show all columns
+        pd.set_option('display.width', None)        # Auto-detect terminal width
+        pd.set_option('display.max_rows', 20)       # Show reasonable number of rows
+        pd.set_option('display.float_format', lambda x: '%.3f' % x)  # Format floats to 3 decimal places
+        
+        print("\nResults Summary:")
+        print("=" * 80)
+        print(df)
+        print("=" * 80)
+        
+        # Reset display options to default
+        pd.reset_option('display.max_columns')
+        pd.reset_option('display.width')
+        pd.reset_option('display.max_rows')
+        pd.reset_option('display.float_format')
+
     except (Exception, KeyboardInterrupt) as e:
         if save_failed and len(all_df) > 0:
             result_file_bak = result_file + ".bak"

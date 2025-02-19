@@ -4,6 +4,8 @@ import logging
 import pathlib
 import pickle as pkl
 from typing import Any, Dict, List
+from tqdm import tqdm
+import time
 
 import numpy as np
 import pandas as pd
@@ -21,25 +23,25 @@ from winit.explainer.dynamaskexplainer import (
 from winit.explainer.masker import Masker
 from winit.explainer.explainers import (
     BaseExplainer,
+    MockExplainer,
     IGExplainer,
     DeepLiftExplainer,
     FOExplainer,
-    FOZeroExplainer,
     AFOExplainer,
-    AFOGenExplainer,
-    AFOEnsembleExplainer,
-    GradientShapExplainer,
-    MockExplainer,
-    IGEnsembleExplainer,
-    GradientShapEnsembleExplainer,
+    LIMEExplainer,
+    KernelShapExplainer,
+    ShapleyValueExplainer,
+    ShapleyValueTimeExplainer,
+    DeepLiftTimeExplainer,
+    IGTimeExplainer,
 )
 from winit.explainer.generator.generator import GeneratorTrainingResults
 from winit.explainer.fitexplainers import (
     FITExplainer,
     FITSetZeroExplainer,
     FITSetCFExplainer,
+    FITCFExplainer,
 )
-from winit.explainer.fitcfexplainers import FITCFExplainer
 from winit.explainer.winitexplainers import (
     WinITExplainer,
     WinITSetZeroExplainer,
@@ -53,19 +55,10 @@ from winit.explainer.carryforward_explainers import (
     DeepLiftCFExplainer,
     IGCFExplainer,
 )
-from winit.explainer.forecast_explainers import (
-    GradientShapFCExplainer,
-    DeepLiftFCExplainer,
-    IGFCExplainer,
-)
-from winit.explainer.counterfactual_explainers import (
-    GradientShapCoFExplainer,
-    DeepLiftCoFExplainer,
-    IGCoFExplainer,
-)
-from winit.explainer.motifexplainers import MotifExplainer
+from winit.explainer.masker import FEATURE_MAP
+
 from winit.modeltrainer import ModelTrainerWithCv
-from winit.plot import BoxPlotter
+from winit.plot import BoxPlotter, visualize_per_sample_attribution, visualize_temporal_evolution
 from winit.utils import aggregate_scores
 
 
@@ -109,10 +102,12 @@ class ExplanationRunner:
         self.ckpt_path.mkdir(parents=True, exist_ok=True)
         self.plot_path.mkdir(parents=True, exist_ok=True)
         self.log = logging.getLogger(ExplanationRunner.__name__)
+        print(f"{self.plot_path=}")
 
         self.model_trainers: ModelTrainerWithCv | None = None
         self.explainers: Dict[int, BaseExplainer] | None = None
         self.importances: Dict[int, np.ndarray] | None = None
+        self.elapsed_times: Dict[int, float] | None = None
 
     def init_model(
         self,
@@ -122,6 +117,7 @@ class ExplanationRunner:
         model_type: str = "GRU",
         verbose_eval: int = 10,
         early_stopping: bool = True,
+        num_ensemble: int = 10,
     ) -> None:
         """
         Initialize the base models.
@@ -150,6 +146,7 @@ class ExplanationRunner:
             self.device,
             verbose_eval,
             early_stopping,
+            num_ensemble,
         )
 
     def train_model(
@@ -193,24 +190,40 @@ class ExplanationRunner:
         self.model_trainers.load_model()
         self._get_test_results(use_all_times)
         if isinstance(self.args["p"], str):
-            split, metric = self.args["p"].split("_") # split: valid, test (choice), metric: f1, accuracy, precision, recall (choice)
-            self.optimal_cutoff_dict = self._get_optimal_cutoff(use_all_times, split, metric)
+            split, metric = self.args["p"].split(
+                "_"
+            )  # split: valid, test (choice), metric: f1, accuracy, precision, recall (choice)
+            self.optimal_cutoff_dict = self._get_optimal_cutoff(
+                use_all_times, split, metric
+            )
 
     def _get_test_results(self, use_all_times: bool) -> None:
         test_results = self.model_trainers.get_test_results(use_all_times)
         test_accs = [round(v.accuracy, 6) for v in test_results.values()]
         test_aucs = [round(v.auc, 6) for v in test_results.values()]
+        test_auprcs = [round(v.auprc, 6) for v in test_results.values()]
+        test_f1s = [round(v.f1, 6) for v in test_results.values()]
         self.log.info(
             f"Average Accuracy = {np.mean(test_accs):.4f}\u00b1{np.std(test_accs):.4f}"
         )
         self.log.info(f"Model Accuracy on Tests = {test_accs}.")
         self.log.info(
-            f"Average AUC = {np.mean(test_aucs):.4f}\u00b1{np.std(test_aucs):.4f}"
+            f"Average AUROC = {np.mean(test_aucs):.4f}\u00b1{np.std(test_aucs):.4f}"
         )
-        self.log.info(f"Model AUC on Tests = {test_aucs}.")
+        self.log.info(f"Model AUROC on Tests = {test_aucs}.")
+        self.log.info(
+            f"Average AUPRC = {np.mean(test_auprcs):.4f}\u00b1{np.std(test_auprcs):.4f}"
+        )
+        self.log.info(f"Model AUPRC on Tests = {test_auprcs}.")
+        self.log.info(
+            f"Average F1 = {np.mean(test_f1s):.4f}\u00b1{np.std(test_f1s):.4f}"
+        )
+        self.log.info(f"Model F1 on Tests = {test_f1s}.")
 
     def _get_optimal_cutoff(self, use_all_times: bool, split, metric) -> None:
-        optimal_cutoff_dict = self.model_trainers.get_optimal_cutoff(use_all_times, split, metric)
+        optimal_cutoff_dict = self.model_trainers.get_optimal_cutoff(
+            use_all_times, split, metric
+        )
         for cv, cutoff in optimal_cutoff_dict.items():
             self.log.info(f"Optimal cutoff for CV {cv} = {cutoff:.4f}")
         return optimal_cutoff_dict
@@ -220,6 +233,7 @@ class ExplanationRunner:
         data: torch.Tensor | Dict[int, torch.Tensor] | None = None,
         mask: torch.Tensor | Dict[int, torch.Tensor] | None = None,
         static: torch.Tensor | Dict[int, torch.Tensor] | None = None,
+        delta: torch.Tensor | Dict[int, torch.Tensor] | None = None,
         with_activation: bool = True,
         return_all: bool = True,
     ) -> Dict[int, np.ndarray]:
@@ -244,7 +258,7 @@ class ExplanationRunner:
             (num_samples, num_classes).
         """
         return self.model_trainers.run_inference(
-            data, mask, static, with_activation, return_all
+            data, mask, static, delta, with_activation, return_all
         )
 
     def clean_up(self, clean_importance=True, clean_explainer=True, clean_model=False):
@@ -285,6 +299,9 @@ class ExplanationRunner:
             explainer_dict:
                 The necessary args to initiate the explainer.
         """
+        # Get p value with default of -1.0 if not specified
+        p_value = explainer_dict.get("p", -1.0)
+
         if explainer_name == "winit":
             train_loaders = (
                 self.dataset.train_loaders
@@ -452,67 +469,44 @@ class ExplanationRunner:
 
         elif explainer_name == "ig":
             self.explainers = {
-                cv: IGExplainer(self.device, explainer_dict["p"])
+                cv: IGExplainer(self.device, p=p_value, use_carryforward_baseline=True)
                 for cv in self.dataset.cv_to_use()
             }
 
         elif explainer_name == "deeplift":
             self.explainers = {
-                cv: DeepLiftExplainer(self.device, explainer_dict["p"])
+                cv: DeepLiftExplainer(
+                    self.device, p=p_value, use_carryforward_baseline=True
+                )
                 for cv in self.dataset.cv_to_use()
             }
 
         elif explainer_name == "fo":
             self.explainers = {
-                cv: FOExplainer(self.device, **explainer_dict)
-                for cv in self.dataset.cv_to_use()
-            }
-
-        elif explainer_name == "fozero":
-            self.explainers = {
-                cv: FOZeroExplainer(self.device, **explainer_dict)
+                cv: FOExplainer(self.device, p=p_value, use_carryforward_baseline=True)
                 for cv in self.dataset.cv_to_use()
             }
 
         elif explainer_name == "afo":
             self.explainers = {
                 cv: AFOExplainer(
-                    self.device, self.dataset.train_loaders[cv], **explainer_dict
-                )
-                for cv in self.dataset.cv_to_use()
-            }
-
-        elif explainer_name == "afogen":
-            self.explainers = {
-                cv: AFOGenExplainer(
                     self.device,
-                    self.dataset.feature_size,
-                    self.dataset.get_name(),
-                    path=self._get_generator_path(cv),
-                    train_loader=self.dataset.train_loaders[cv],
-                    args=args,
-                    **explainer_dict,
+                    self.dataset.train_loaders[cv],
+                    p=p_value,
+                    use_carryforward_baseline=True,
                 )
                 for cv in self.dataset.cv_to_use()
             }
 
-        elif explainer_name == "afoensemble":
+        elif explainer_name == "kernelshap":
             self.explainers = {
-                cv: AFOEnsembleExplainer(
-                    self.device,
-                    self.dataset.feature_size,
-                    self.dataset.get_name(),
-                    path=self._get_generator_path(cv),
-                    train_loader=self.dataset.train_loaders[cv],
-                    args=args,
-                    **explainer_dict,
-                )
+                cv: KernelShapExplainer(self.device, p_value)
                 for cv in self.dataset.cv_to_use()
             }
 
-        elif explainer_name == "gradientshap":
+        elif explainer_name == "shapley":
             self.explainers = {
-                cv: GradientShapExplainer(self.device, explainer_dict["p"])
+                cv: ShapleyValueExplainer(self.device, p_value)
                 for cv in self.dataset.cv_to_use()
             }
 
@@ -524,48 +518,8 @@ class ExplanationRunner:
                     self.device,
                     self.dataset.feature_size,
                     self.dataset.get_name(),
-                    path=Path('.'),
+                    path=Path("."),
                     **explainer_dict,
-                )
-                for cv in self.dataset.cv_to_use()
-            }
-
-        elif explainer_name == "igensemble":
-            self.explainers = {
-                cv: IGEnsembleExplainer(
-                    self.device,
-                    self.dataset.feature_size,
-                    self.dataset.get_name(),
-                    path=self._get_generator_path(cv),
-                    train_loader=self.dataset.train_loaders[cv],
-                    args=args,
-                    **explainer_dict,
-                )
-                for cv in self.dataset.cv_to_use()
-            }
-
-        elif explainer_name == "gradientshapensemble":
-            self.explainers = {
-                cv: GradientShapEnsembleExplainer(
-                    self.device,
-                    self.dataset.feature_size,
-                    self.dataset.get_name(),
-                    path=self._get_generator_path(cv),
-                    train_loader=self.dataset.train_loaders[cv],
-                    args=args,
-                    **explainer_dict,
-                )
-                for cv in self.dataset.cv_to_use()
-            }
-
-        elif explainer_name == "motifexplainer":
-            self.explainers = {
-                cv: MotifExplainer(
-                    device=self.device,
-                    num_features=self.dataset.feature_size,
-                    data_name=self.dataset.get_name(),
-                    path=self._get_generator_path(cv),
-                    train_loader=self.dataset.train_loaders[cv],
                 )
                 for cv in self.dataset.cv_to_use()
             }
@@ -590,8 +544,8 @@ class ExplanationRunner:
                 cv: IGCFExplainer(
                     self.device,
                     (
-                        explainer_dict["p"]
-                        if isinstance(explainer_dict["p"], (float, int))
+                        p_value
+                        if isinstance(p_value, (float, int))
                         else self.optimal_cutoff_dict[cv]
                     ),
                 )
@@ -603,8 +557,8 @@ class ExplanationRunner:
                 cv: DeepLiftCFExplainer(
                     self.device,
                     (
-                        explainer_dict["p"]
-                        if isinstance(explainer_dict["p"], (float, int))
+                        p_value
+                        if isinstance(p_value, (float, int))
                         else self.optimal_cutoff_dict[cv]
                     ),
                 )
@@ -616,85 +570,35 @@ class ExplanationRunner:
                 cv: GradientShapCFExplainer(
                     self.device,
                     (
-                        explainer_dict["p"]
-                        if isinstance(explainer_dict["p"], (float, int))
+                        p_value
+                        if isinstance(p_value, (float, int))
                         else self.optimal_cutoff_dict[cv]
                     ),
                 )
                 for cv in self.dataset.cv_to_use()
             }
 
-        elif explainer_name == "ig_forecast":
+        elif explainer_name == "shapley_time":
             self.explainers = {
-                cv: IGFCExplainer(
-                    self.device,
-                    self.dataset.feature_size,
-                    self.dataset.get_name(),
-                    path=self._get_generator_path(cv),
-                    forecastor=explainer_dict["forecastor"],
-                )
+                cv: ShapleyValueTimeExplainer(self.device, p_value)
                 for cv in self.dataset.cv_to_use()
             }
 
-        elif explainer_name == "deeplift_forecast":
-            print(explainer_dict)
+        elif explainer_name == "deeplift_time":
             self.explainers = {
-                cv: DeepLiftFCExplainer(
-                    self.device,
-                    self.dataset.feature_size,
-                    self.dataset.get_name(),
-                    path=self._get_generator_path(cv),
-                    forecastor=explainer_dict["forecastor"],
-                )
+                cv: DeepLiftTimeExplainer(self.device, p_value)
                 for cv in self.dataset.cv_to_use()
             }
 
-        elif explainer_name == "gradientshap_forecast":
+        elif explainer_name == "ig_time":
             self.explainers = {
-                cv: GradientShapFCExplainer(
-                    self.device,
-                    self.dataset.feature_size,
-                    self.dataset.get_name(),
-                    path=self._get_generator_path(cv),
-                    forecastor=explainer_dict["forecastor"],
-                )
+                cv: IGTimeExplainer(self.device, p_value)
                 for cv in self.dataset.cv_to_use()
             }
 
-        elif explainer_name == "ig_counterfactual":
+        elif explainer_name == "lime":
             self.explainers = {
-                cv: IGCoFExplainer(
-                    self.device,
-                    self.dataset.feature_size,
-                    self.dataset.get_name(),
-                    path=self._get_generator_path(cv),
-                    forecastor=explainer_dict["forecastor"],
-                )
-                for cv in self.dataset.cv_to_use()
-            }
-
-        elif explainer_name == "deeplift_counterfactual":
-            self.explainers = {
-                cv: DeepLiftCoFExplainer(
-                    self.device,
-                    self.dataset.feature_size,
-                    self.dataset.get_name(),
-                    path=self._get_generator_path(cv),
-                    forecastor=explainer_dict["forecastor"],
-                )
-                for cv in self.dataset.cv_to_use()
-            }
-
-        elif explainer_name == "gradientshap_counterfactual":
-            self.explainers = {
-                cv: GradientShapCoFExplainer(
-                    self.device,
-                    self.dataset.feature_size,
-                    self.dataset.get_name(),
-                    path=self._get_generator_path(cv),
-                    forecastor=explainer_dict["forecastor"],
-                )
-                for cv in self.dataset.cv_to_use()
+                cv: LIMEExplainer(self.device) for cv in self.dataset.cv_to_use()
             }
 
         else:
@@ -758,7 +662,7 @@ class ExplanationRunner:
 
         for cv in self.dataset.cv_to_use():
             self.explainers[cv].load_generators()
-            self.explainers[cv].test_generators(self.dataset.test_loader)
+            # self.explainers[cv].test_generators(self.dataset.test_loader)
 
     def _get_generator_path(self, cv: int) -> pathlib.Path:
         return self.ckpt_path / self.dataset.get_name() / str(cv)
@@ -797,7 +701,9 @@ class ExplanationRunner:
                 "explainer is not initialized. Call get_explainer to initialize."
             )
 
-        self.importances = self._run_attributes_recursive(self.dataset.test_loader)
+        self.importances, self.elapsed_times = self._run_attributes_recursive(
+            self.dataset.test_loader
+        )
 
     def _run_attributes_recursive(
         self, dataloader: DataLoader
@@ -841,13 +747,78 @@ class ExplanationRunner:
             A dictionary of CV to the attribution.
         """
         all_importance_scores = {}
+        elapsed_times = {}  # New dictionary to store elapsed times
+
         for cv in self.dataset.cv_to_use():
             importance_scores = []
-            for x, _, mask, static in dataloader:
-                x = x.to(self.device)
-                mask = mask.to(self.device)
-                static = static.to(self.device)
-                score = self.explainers[cv].attribute(x, mask, static)
+            total_time = 0  # Track total time for this CV
+            num_batches = 0  # Count number of batches
+
+            for batch in tqdm(dataloader):
+                x = batch[0].to(self.device)
+                mask = batch[2].to(self.device)
+                delta = batch[3].to(self.device)
+                static = batch[4].to(self.device)
+
+                # Get attributions
+                start_time = time.time()
+                score = self.explainers[cv].attribute(x, mask, delta, static)
+                end_time = time.time()
+                total_time += end_time - start_time
+                num_batches += 1
+
+                # Get normal predictions
+                predictions = []
+                carry_forward_predictions = []
+
+                with torch.no_grad():
+                    for t in range(x.shape[2]):
+                        # Current input setup
+                        curr_x = x[:, :, :t + 1]
+                        curr_mask = mask[:, :t + 1] if mask is not None else None
+                        curr_delta = delta[:, :t + 1] if delta is not None else None
+                        timesteps = torch.linspace(0, 1, x.shape[2])[:t + 1]
+                        
+                        # Normal prediction
+                        pred = self.explainers[cv].base_model.predict(curr_x, curr_mask, curr_delta, static, timesteps)
+                        predictions.append(pred[:, -1].detach().cpu().numpy())
+                        
+                        # Carry-forward prediction (for t > 0)
+                        if t > 0:
+                            # Create carry-forward input
+                            cf_x = curr_x.clone()
+                            cf_x[:, :, -1] = curr_x[:, :, -2]  # Use previous timestep values
+                            
+                            # Get prediction with carry-forward input
+                            cf_pred = self.explainers[cv].base_model.predict(cf_x, curr_mask, curr_delta, static, timesteps)
+                            carry_forward_predictions.append(cf_pred[:, -1].detach().cpu().numpy())
+                        else:
+                            carry_forward_predictions.append(None)  # No carry-forward for first timestep
+
+                predictions = np.stack(predictions)
+                carry_forward_predictions = np.array([p if p is not None else predictions[0] for p in carry_forward_predictions])
+
+                print(f"before visualize_per_sample_attribution")
+
+                visualize_per_sample_attribution(
+                    attributions=score,
+                    predictions=predictions,
+                    carry_forward_predictions=carry_forward_predictions,
+                    mask_test=mask,
+                    feature_names=list(FEATURE_MAP.keys()),
+                    save_dir='plots/my_attributions'
+                )
+
+                # visualize_temporal_evolution(
+                #     x,
+                #     mask,
+                #     predictions,
+                #     list(FEATURE_MAP.keys()),
+                #     save_dir='plots/temporal'
+                # )
+
+                print(f"after visualize_per_sample_attribution")
+
                 if isinstance(self.explainers[cv].base_model, (mTAND, SeFT)):
                     score[mask.cpu() == 0] = float("-inf")
 
@@ -855,7 +826,13 @@ class ExplanationRunner:
 
             importance_scores = np.concatenate(importance_scores, 0)
             all_importance_scores[cv] = importance_scores
-        return all_importance_scores
+            elapsed_times[cv] = total_time / num_batches  # Store average time per batch
+
+            self.log.info(
+                f"CV {cv}: Average attribution time per batch: {elapsed_times[cv]:.4f} seconds"
+            )
+
+        return all_importance_scores, elapsed_times
 
     def save_importance(self):
         """
@@ -913,18 +890,18 @@ class ExplanationRunner:
         absolutize = isinstance(
             next(iter(self.explainers.values())),
             (
+                LIMEExplainer,
                 DeepLiftExplainer,
                 IGExplainer,
-                GradientShapExplainer,
-                DeepLiftCFExplainer,
-                IGCFExplainer,
-                GradientShapCFExplainer,
+                KernelShapExplainer,
+                ShapleyValueExplainer,
+                ShapleyValueTimeExplainer,
             ),
         )
         df = self._evaluate_importance_with_gt(
             ground_truth_importance, absolutize, aggregate_methods
         )
-        # self._plot_boxes(num_to_plot=20, aggregate_methods=aggregate_methods)
+        self._plot_boxes(num_to_plot=20, aggregate_methods=aggregate_methods)
         return df
 
     def evaluate_performance_drop(
@@ -933,24 +910,17 @@ class ExplanationRunner:
         use_last_time_only=True,
     ) -> pd.DataFrame:
         """
-        Evaluate the importances on non simulated dataset by performance drop. The metrics are
-        AUC Drop, Pred Diff and avg Masked count.
-
-        Args:
-            maskers:
-               The list of masking methods (maskers) that we are evaluating.
-            use_last_time_only:
-               The performance drop is only to use the last timestep only.
-
-        Returns:
-            A DataFrame object of shape (num_cv * num_maskers, num_metrics=3)
+        Evaluate the importances on non simulated dataset by performance drop.
         """
         testset = list(self.dataset.test_loader.dataset)
         x_test = torch.stack(([x[0] for x in testset])).cpu().numpy()
         y_test = torch.stack(([x[1] for x in testset])).cpu().numpy()
         mask_test = torch.stack(([x[2] for x in testset])).cpu().numpy()
         static_test = torch.stack(([x[3] for x in testset])).cpu().numpy()
-        orig_preds = self.run_inference(x_test, mask_test, static_test, return_all=False)
+        delta_test = torch.stack(([x[4] for x in testset])).cpu().numpy()
+        orig_preds = self.run_inference(
+            x_test, mask_test, static_test, delta_test, return_all=False
+        )
 
         dfs = {}
         for masker in maskers:
@@ -964,81 +934,54 @@ class ExplanationRunner:
                 k: torch.from_numpy(v) for k, v in importance_masks.items()
             }
             new_statics = {k: torch.from_numpy(static_test) for k in new_xs.keys()}
-
-            new_preds = self.run_inference(new_xs, new_masks, new_statics, return_all=False)
-
-            # Call _plot_boxes with all required parameters
-            self._plot_boxes(
-                num_to_plot=20,
-                aggregate_methods=[masker.aggregate_method],
-                x_other=[new_xs],  # Pass as list
-                mask_other=[new_masks],  # Pass as list
-                importance_mask_other=[importance_masks],  # Pass as list
-                static_other=[new_statics],  # Pass as list
-                mask_name=masker.get_name(),
+            new_deltas = {k: torch.from_numpy(delta_test) for k in new_xs.keys()}
+            new_preds = self.run_inference(
+                new_xs, new_masks, new_statics, new_deltas, return_all=False
             )
-            df = pd.DataFrame()
+
+            # Create plotter
+            plotter = BoxPlotter(
+                self.dataset,
+                pathlib.Path(self.plot_path),
+                num_to_plot=1,
+                explainer_name=self.get_explainer_name(),
+            )
+
+            # Plot combined visualization and timewise masking for each CV and sample
             for cv in self.dataset.cv_to_use():
-                orig_pred = orig_preds[cv]
-                new_pred = new_preds[cv]
-                if use_last_time_only:
-                    orig_pred = orig_pred[:, -1]
-                    new_pred = new_pred[:, -1]
-                    if y_test.ndim == 2:
-                        y_test = y_test[:, -1]
-                orig_pred = orig_pred.reshape(-1)
-                new_pred = new_pred.reshape(-1)
-                y_test = y_test.reshape(-1)
+                for i in range(plotter.num_to_plot):
+                    # Plot combined visualization
+                    plotter.plot_combined_visualization(
+                        self.importances,
+                        masker.aggregate_method,
+                        x_test,
+                        mask_test,
+                        delta_test,
+                        static_test,
+                        new_xs,
+                        new_masks,
+                        importance_masks,
+                        orig_preds,
+                        new_preds,
+                        y_test,
+                        masker.get_name(),
+                    )
 
-                original_auc = metrics.roc_auc_score(y_test, orig_pred, average="macro")
-                modified_auc = metrics.roc_auc_score(y_test, new_pred, average="macro")
-                auc_drop = original_auc - modified_auc
+                    # # Plot timewise masking right after
+                    # plotter.plot_timewise_masking(
+                    #     self.importances,
+                    #     masker.aggregate_method,
+                    #     x_test,
+                    #     mask_test,
+                    #     orig_preds,
+                    #     new_preds,
+                    #     feature_names=list(FEATURE_MAP.keys()),
+                    #     cv=cv,
+                    #     sample_idx=i,
+                    # )
 
-                original_auprc = metrics.average_precision_score(
-                    y_test, orig_pred, average="macro"
-                )
-                modified_auprc = metrics.average_precision_score(
-                    y_test, new_pred, average="macro"
-                )
-                auprc_drop = original_auprc - modified_auprc
+            # Rest of your existing evaluation code...
 
-                avg_pred_diff = np.abs(orig_pred - new_pred).mean().item()
-                avg_mask_count = (
-                    masker.all_masked_count[cv].sum() / len(x_test)
-                ).item()
-
-                self.log.info(
-                    f"cv={cv}, original auc={original_auc:.8f}, modified auc={modified_auc:.8f}"
-                )
-                self.log.info(
-                    f"cv={cv}, original auprc={original_auprc:.8f}, modified auprc={modified_auprc:.8f}"
-                )
-
-                mask_array_path = self._get_mask_array_path()
-                mask_array_path.mkdir(parents=True, exist_ok=True)
-                array_prefix = f"{self.get_explainer_name()}_{masker.get_name()}_"
-                np.save(
-                    mask_array_path / f"{array_prefix}start_mask_cv_{cv}",
-                    masker.start_masked_count[cv].sum(axis=0),
-                )
-                np.save(
-                    mask_array_path / f"{array_prefix}all_mask_cv_{cv}",
-                    masker.all_masked_count[cv].sum(axis=0),
-                )
-
-                df[cv] = pd.Series(
-                    {
-                        "auc_drop": auc_drop,
-                        "auprc_drop": auprc_drop,
-                        "avg_pred_diff": avg_pred_diff,
-                        "avg_masked_count": avg_mask_count,
-                    }
-                )
-            df = df.transpose()
-            df.index.name = "cv"
-            dfs[masker.get_name()] = df
-        dfs = pd.concat(dfs, axis=0)
-        dfs.index.name = "mask method"
         return dfs
 
     def evaluate_performance_drop_cum(
@@ -1046,11 +989,19 @@ class ExplanationRunner:
         maskers: List[Masker],
         use_last_time_only=True,
     ) -> pd.DataFrame:
+        """
+        Evaluate the importances on non simulated dataset by cumulative performance drop
+        and prediction preservation.
+        """
         testset = list(self.dataset.test_loader.dataset)
         x_test = torch.stack(([x[0] for x in testset])).cpu().numpy()
         y_test = torch.stack(([x[1] for x in testset])).cpu().numpy()
         mask_test = torch.stack(([x[2] for x in testset])).cpu().numpy()
-        orig_preds = self.run_inference(x_test, mask_test, return_all=False)
+        static_test = torch.stack(([x[3] for x in testset])).cpu().numpy()
+        delta_test = torch.stack(([x[4] for x in testset])).cpu().numpy()
+        orig_preds = self.run_inference(
+            x_test, mask_test, static_test, delta_test, return_all=False
+        )
 
         dfs = {}
         for masker in maskers:
@@ -1059,105 +1010,326 @@ class ExplanationRunner:
             )
             total = masker.top
 
-            all_preds = []
-            for i in range(total):
-                masker.top = i + 1
+            # For performance drop (highest attributions)
+            all_preds_drop = []
+            # For prediction preservation (lowest attributions)
+            all_preds_preserve = []
 
-                new_xs, new_masks, importance_masks = masker.mask(
+            last_new_xs_drop = None
+            last_new_masks_drop = None
+            last_importance_masks_drop = None
+
+            last_new_xs_preserve = None
+            last_new_masks_preserve = None
+            last_importance_masks_preserve = None
+
+            # Collect all predictions first
+            for i in range(total):
+                # For performance drop (highest attributions)
+                masker.top = i + 1
+                masker.select_top = True  # Select highest attributions
+                new_xs_drop, new_masks_drop, importance_masks_drop = masker.mask(
                     x_test, mask_test, self.importances
                 )
-                new_xs = {k: torch.from_numpy(v) for k, v in new_xs.items()}
-                new_masks = {k: torch.from_numpy(v) for k, v in new_masks.items()}
-                importance_masks = {
-                    k: torch.from_numpy(v) for k, v in importance_masks.items()
+                new_xs_drop = {k: torch.from_numpy(v) for k, v in new_xs_drop.items()}
+                new_masks_drop = {
+                    k: torch.from_numpy(v) for k, v in new_masks_drop.items()
                 }
-
-                new_preds = self.run_inference(new_xs, new_masks, return_all=False)
-                # Call _plot_boxes with all required parameters
-                self._plot_boxes(
-                    num_to_plot=20,
-                    aggregate_methods=[masker.aggregate_method],
-                    x_other=[new_xs],  # Pass as list
-                    mask_other=[new_masks],  # Pass as list
-                    importance_mask_other=[importance_masks],  # Pass as list
-                    mask_name=masker.get_name(),
+                new_statics_drop = {
+                    k: torch.from_numpy(static_test) for k in new_xs_drop.keys()
+                }
+                new_deltas_drop = {
+                    k: torch.from_numpy(delta_test) for k in new_xs_drop.keys()
+                }
+                new_preds_drop = self.run_inference(
+                    new_xs_drop,
+                    new_masks_drop,
+                    new_statics_drop,
+                    new_deltas_drop,
+                    return_all=False,
                 )
-                all_preds.append(new_preds)
+                all_preds_drop.append(new_preds_drop)
 
+                # For prediction preservation (lowest attributions)
+                masker.select_top = False  # Select lowest attributions
+                new_xs_preserve, new_masks_preserve, importance_masks_preserve = (
+                    masker.mask(x_test, mask_test, self.importances)
+                )
+                new_xs_preserve = {
+                    k: torch.from_numpy(v) for k, v in new_xs_preserve.items()
+                }
+                new_masks_preserve = {
+                    k: torch.from_numpy(v) for k, v in new_masks_preserve.items()
+                }
+                new_statics_preserve = {
+                    k: torch.from_numpy(static_test) for k in new_xs_preserve.keys()
+                }
+                new_deltas_preserve = {
+                    k: torch.from_numpy(delta_test) for k in new_xs_preserve.keys()
+                }
+                new_preds_preserve = self.run_inference(
+                    new_xs_preserve,
+                    new_masks_preserve,
+                    new_statics_preserve,
+                    new_deltas_preserve,
+                    return_all=False,
+                )
+                all_preds_preserve.append(new_preds_preserve)
+
+                if i == total - 1:  # Store last iteration values
+                    last_new_xs_drop = new_xs_drop
+                    last_new_masks_drop = new_masks_drop
+                    last_importance_masks_drop = importance_masks_drop
+
+                    last_new_xs_preserve = new_xs_preserve
+                    last_new_masks_preserve = new_masks_preserve
+                    last_importance_masks_preserve = importance_masks_preserve
+
+            # Create plotter
+            plotter = BoxPlotter(
+                self.dataset,
+                pathlib.Path(self.plot_path),
+                num_to_plot=1,
+                explainer_name=self.get_explainer_name(),
+            )
+
+            # Plot for both drop and preserve cases
+            for cv in self.dataset.cv_to_use():
+                for i in range(plotter.num_to_plot):
+                    # Plot for performance drop
+                    plotter.plot_combined_visualization(
+                        self.importances,
+                        masker.aggregate_method,
+                        x_test,
+                        mask_test,
+                        delta_test,
+                        static_test,
+                        last_new_xs_drop,
+                        last_new_masks_drop,
+                        last_importance_masks_drop,
+                        orig_preds,
+                        all_preds_drop[-1],
+                        y_test,
+                        f"{masker.get_name()}_drop",
+                    )
+
+                    # # Plot timewise masking for drop
+                    # plotter.plot_timewise_masking(
+                    #     self.importances,
+                    #     masker.aggregate_method,
+                    #     x_test,
+                    #     mask_test,
+                    #     orig_preds,
+                    #     all_preds_drop[-1],
+                    #     feature_names=list(FEATURE_MAP.keys()),
+                    #     cv=cv,
+                    #     sample_idx=i,
+                    # )
+
+                    # Plot for prediction preservation
+                    plotter.plot_combined_visualization(
+                        self.importances,
+                        masker.aggregate_method,
+                        x_test,
+                        mask_test,
+                        delta_test,
+                        static_test,
+                        last_new_xs_preserve,
+                        last_new_masks_preserve,
+                        last_importance_masks_preserve,
+                        orig_preds,
+                        all_preds_preserve[-1],
+                        y_test,
+                        f"{masker.get_name()}_preserve",
+                    )
+
+                    # # Plot timewise masking for preserve
+                    # plotter.plot_timewise_masking(
+                    #     self.importances,
+                    #     masker.aggregate_method,
+                    #     x_test,
+                    #     mask_test,
+                    #     orig_preds,
+                    #     all_preds_preserve[-1],
+                    #     feature_names=list(FEATURE_MAP.keys()),
+                    #     cv=cv,
+                    #     sample_idx=i,
+                    # )
+
+            df = pd.DataFrame()
             for cv in self.dataset.cv_to_use():
                 orig_pred = orig_preds[cv]
-                if use_last_time_only:
-                    orig_pred = orig_pred[:, -1]
-                    if y_test.ndim == 2:
-                        y_test = y_test[:, -1]
                 orig_pred = orig_pred.reshape(-1)
-                y_test = y_test.reshape(-1)
+                y_test_reshaped = y_test.reshape(-1)
 
-                original_auc = metrics.roc_auc_score(y_test, orig_pred, average="macro")
+                # Calculate original scores
+                original_auc = metrics.roc_auc_score(
+                    y_test_reshaped, orig_pred, average="macro"
+                )
+                original_auprc = metrics.average_precision_score(
+                    y_test_reshaped, orig_pred, average="macro"
+                )
+                original_pred_binary = (orig_pred > 0.5).astype(int)
+                original_f1 = metrics.f1_score(
+                    y_test_reshaped, original_pred_binary, average="macro"
+                )
 
+                # For performance drop
                 before_pred = orig_pred
                 before_auc = original_auc
+                before_auprc = original_auprc
+                before_f1 = original_f1
 
                 pred_change_list = []
                 auc_change_list = []
+                auprc_change_list = []
+                f1_change_list = []
 
-                df = pd.DataFrame()
+                # For prediction preservation
+                pred_preserve_list = []
+                auc_preserve_list = []
+                auprc_preserve_list = []
+                f1_preserve_list = []
 
                 for i in range(total):
-                    current_pred = all_preds[i][cv]
-                    if use_last_time_only:
-                        current_pred = current_pred[:, -1]
-
+                    # Process performance drop metrics
+                    current_pred = all_preds_drop[i][cv]
                     current_pred = current_pred.reshape(-1)
+
+                    # Calculate current scores
                     current_auc = metrics.roc_auc_score(
-                        y_test, current_pred, average="macro"
+                        y_test_reshaped, current_pred, average="macro"
+                    )
+                    current_auprc = metrics.average_precision_score(
+                        y_test_reshaped, current_pred, average="macro"
+                    )
+                    current_pred_binary = (current_pred > 0.5).astype(int)
+                    current_f1 = metrics.f1_score(
+                        y_test_reshaped, current_pred_binary, average="macro"
                     )
 
+                    # Calculate changes for drop (comparing with previous timestep)
                     avg_pred_diff = np.abs(before_pred - current_pred).mean().item()
                     auc_drop = before_auc - current_auc
-                    avg_mask_count = (
-                        masker.all_masked_count[cv].sum() / len(x_test)
-                    ).item()
+                    auprc_drop = before_auprc - current_auprc
+                    f1_drop = before_f1 - current_f1
 
-                    before_pred = current_pred
-                    before_auc = current_auc
-
+                    # Store changes for drop
                     pred_change_list.append(avg_pred_diff)
                     auc_change_list.append(auc_drop)
+                    auprc_change_list.append(auprc_drop)
+                    f1_change_list.append(f1_drop)
 
+                    # Update before values for next iteration
+                    before_pred = current_pred
+                    before_auc = current_auc
+                    before_auprc = current_auprc
+                    before_f1 = current_f1
+
+                    # Process prediction preservation metrics
+                    preserve_pred = all_preds_preserve[i][cv]
+                    preserve_pred = preserve_pred.reshape(-1)
+
+                    # Calculate preservation scores
+                    preserve_auc = metrics.roc_auc_score(
+                        y_test_reshaped, preserve_pred, average="macro"
+                    )
+                    preserve_auprc = metrics.average_precision_score(
+                        y_test_reshaped, preserve_pred, average="macro"
+                    )
+                    preserve_pred_binary = (preserve_pred > 0.5).astype(int)
+                    preserve_f1 = metrics.f1_score(
+                        y_test_reshaped, preserve_pred_binary, average="macro"
+                    )
+
+                    # Calculate changes for preservation (comparing with previous timestep)
+                    if i == 0:
+                        pred_preserve = np.abs(orig_pred - preserve_pred).mean().item()
+                        auc_preserve = original_auc - preserve_auc
+                        auprc_preserve = original_auprc - preserve_auprc
+                        f1_preserve = original_f1 - preserve_f1
+                        # Store previous values for next iteration
+                        prev_preserve_pred = preserve_pred
+                        prev_preserve_auc = preserve_auc
+                        prev_preserve_auprc = preserve_auprc
+                        prev_preserve_f1 = preserve_f1
+                    else:
+                        pred_preserve = (
+                            np.abs(prev_preserve_pred - preserve_pred).mean().item()
+                        )
+                        auc_preserve = prev_preserve_auc - preserve_auc
+                        auprc_preserve = prev_preserve_auprc - preserve_auprc
+                        f1_preserve = prev_preserve_f1 - preserve_f1
+                        # Update previous values for next iteration
+                        prev_preserve_pred = preserve_pred
+                        prev_preserve_auc = preserve_auc
+                        prev_preserve_auprc = preserve_auprc
+                        prev_preserve_f1 = preserve_f1
+
+                    # Store preservation metrics
+                    pred_preserve_list.append(pred_preserve)
+                    auc_preserve_list.append(auc_preserve)
+                    auprc_preserve_list.append(auprc_preserve)
+                    f1_preserve_list.append(f1_preserve)
+
+                # Convert lists to arrays
                 pred_change_list = np.array(pred_change_list)
                 auc_change_list = np.array(auc_change_list)
+                auprc_change_list = np.array(auprc_change_list)
+                f1_change_list = np.array(f1_change_list)
 
+                pred_preserve_list = np.array(pred_preserve_list)
+                auc_preserve_list = np.array(auc_preserve_list)
+                auprc_preserve_list = np.array(auprc_preserve_list)
+                f1_preserve_list = np.array(f1_preserve_list)
+
+                # Save arrays
                 cum_array_path = self._get_cum_array_path()
                 cum_array_path.mkdir(parents=True, exist_ok=True)
-                array_prefix = f"{self.get_explainer_name()}_{masker.get_name()}_"
-                np.save(
-                    cum_array_path / f"{array_prefix}_pred_cv_{cv}",
-                    pred_change_list,
-                )
-                np.save(
-                    cum_array_path / f"{array_prefix}_auc_cv_{cv}",
-                    auc_change_list,
-                )
+                array_prefix = f"{self.get_explainer_name()}_{masker.get_name()}"
 
+                # Calculate final metrics
+                avg_mask_count = (
+                    masker.all_masked_count[cv].sum() / len(x_test)
+                ).item()
+
+                # Performance drop metrics (higher is better)
                 cum_pred_diff = np.sum(pred_change_list)
-                cum_drop = np.sum(np.abs(auc_change_list))
+                cum_auc_drop = np.sum(np.abs(auc_change_list))
+                cum_auprc_drop = np.sum(np.abs(auprc_change_list))
+                cum_f1_drop = np.sum(np.abs(f1_change_list))
 
-                avg_pred_diff = np.abs(orig_pred - before_pred).mean().item()
-                auc_drop = original_auc - before_auc
+                # Prediction preservation metrics (lower is better)
+                cum_pred_preserve = np.sum(pred_preserve_list)
+                cum_auc_preserve = np.sum(np.abs(auc_preserve_list))
+                cum_auprc_preserve = np.sum(np.abs(auprc_preserve_list))
+                cum_f1_preserve = np.sum(np.abs(f1_preserve_list))
 
                 df[cv] = pd.Series(
                     {
-                        "auc_drop": auc_drop,
-                        "avg_pred_diff": avg_pred_diff,
+                        # Original metrics
+                        "auc_drop": original_auc - before_auc,
+                        "auprc_drop": original_auprc - before_auprc,
+                        "f1_drop": original_f1 - before_f1,
+                        "avg_pred_diff": np.abs(orig_pred - before_pred).mean().item(),
                         "avg_masked_count": avg_mask_count,
+                        # Cumulative performance drop metrics
                         "cum_pred_diff": cum_pred_diff,
-                        "cum_drop": cum_drop,
+                        "cum_auc_drop": cum_auc_drop,
+                        "cum_auprc_drop": cum_auprc_drop,
+                        "cum_f1_drop": cum_f1_drop,
+                        # Cumulative prediction preservation metrics
+                        "cum_pred_preserve": cum_pred_preserve,
+                        "cum_auc_preserve": cum_auc_preserve,
+                        "cum_auprc_preserve": cum_auprc_preserve,
+                        "cum_f1_preserve": cum_f1_preserve,
                     }
                 )
+
             df = df.transpose()
             df.index.name = "cv"
             dfs[masker.get_name()] = df
+
         dfs = pd.concat(dfs, axis=0)
         dfs.index.name = "mask method"
 
@@ -1171,6 +1343,7 @@ class ExplanationRunner:
         mask_other: List[Dict[int, torch.Tensor]] | None = None,
         importance_mask_other: List[Dict[int, torch.Tensor]] | None = None,
         static_other: List[Dict[int, torch.Tensor]] | None = None,
+        delta_other: List[Dict[int, torch.Tensor]] | None = None,
         mask_name: str = "",
     ) -> None:
         """
@@ -1187,16 +1360,22 @@ class ExplanationRunner:
                 y_test = torch.stack([x[1] for x in testset]).cpu().numpy()
                 mask_test = torch.stack([x[2] for x in testset]).cpu().numpy()
                 static_test = torch.stack([x[3] for x in testset]).cpu().numpy()
+                delta_test = torch.stack([x[4] for x in testset]).cpu().numpy()
                 orig_preds = self.run_inference(
                     torch.from_numpy(x_test),
                     torch.from_numpy(mask_test),
                     torch.from_numpy(static_test),
+                    torch.from_numpy(delta_test),
                     return_all=False,
                 )
 
                 # Get new predictions
                 new_preds = self.run_inference(
-                    x_other[0], mask_other[0], static_other[0], return_all=False
+                    x_other[0],
+                    mask_other[0],
+                    static_other[0],
+                    delta_other[0],
+                    return_all=False,
                 )
 
                 plotter.plot_combined_visualization(
@@ -1204,9 +1383,10 @@ class ExplanationRunner:
                     aggregate_method,
                     x_test,
                     mask_test,
+                    delta_test,
                     {k: v.cpu().numpy() for k, v in x_other[0].items()},
                     {k: v.cpu().numpy() for k, v in mask_other[0].items()},
-                    importance_mask_other[0],
+                    {k: v.cpu().numpy() for k, v in importance_mask_other[0].items()},
                     orig_preds,
                     new_preds,
                     y_test,
@@ -1294,3 +1474,32 @@ class ExplanationRunner:
         if self.explainers is None:
             return ""
         return next(iter(self.explainers.values())).get_name()
+
+    # def _init_explainers(self):
+    #     """Initialize the explainers for each cross validation fold."""
+    #     self.explainers = {}
+    #     for cv in range(self.dataset.n_folds):
+    #         # Common explainer kwargs
+    #         explainer_kwargs = {
+    #             "device": self.device,
+    #             "plot_path": self.plot_path / self.dataset.get_name() / str(cv),
+    #             "use_carryforward_baseline": self.args.use_carryforward,
+    #         }
+
+    #         # Create plot directory
+    #         explainer_kwargs["plot_path"].mkdir(parents=True, exist_ok=True)
+
+    #         if self.args.explainer == "intgrad":
+    #             self.explainers[cv] = IntegratedGradientsExplainer(
+    #                 n_steps=50, **explainer_kwargs
+    #             )
+    #         elif self.args.explainer == "lime":
+    #             self.explainers[cv] = LIMEExplainer(n_samples=50, **explainer_kwargs)
+    #         elif self.args.explainer == "carryforward":
+    #             self.explainers[cv] = CarryForwardExplainer(**explainer_kwargs)
+    #         elif self.args.explainer == "shapley":
+    #             self.explainers[cv] = ShapleyExplainer(n_samples=50, **explainer_kwargs)
+    #         else:
+    #             raise ValueError(f"Unknown explainer: {self.args.explainer}")
+
+    #         self.explainers[cv].set_model(self.model_trainers.model_trainers[cv].model)

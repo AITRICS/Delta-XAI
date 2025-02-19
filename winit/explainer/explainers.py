@@ -1,23 +1,21 @@
 from __future__ import annotations
 
 import abc
-import logging
-import pathlib
+import time
 
 import numpy as np
 import torch
-from torch.utils.data import DataLoader
-from captum.attr import IntegratedGradients, DeepLift, GradientShap
+from captum.attr import (
+    IntegratedGradients,
+    DeepLift,
+    KernelShap,
+    ShapleyValueSampling,
+)
 
-from winit.explainer.generator.generator import GeneratorTrainingResults
 from winit.models import TorchModel
 from winit.utils import resolve_device
-from winit.explainer.generator.generator import (
-    FeatureGenerator,
-    BaseFeatureGenerator,
-    GeneratorTrainingResults,
-)
-from winit.explainer.generator.jointgenerator import JointFeatureGenerator
+from winit.explainer.generator.generator import GeneratorTrainingResults
+from winit.explainer.masker import NORMAL_VALUE, FEATURE_MAP
 
 
 class BaseExplainer(abc.ABC):
@@ -26,19 +24,12 @@ class BaseExplainer(abc.ABC):
     """
 
     def __init__(self, device=None, args=None):
-        """
-        Constructor.
-
-        Args:
-            device:
-               The torch device.
-        """
         self.base_model: TorchModel | None = None
         self.device = resolve_device(device)
         self.args = args
 
     @abc.abstractmethod
-    def attribute(self, x, mask):
+    def attribute(self, x, mask, delta, static):
         """
         The attribution method that the explainer will give.
         Args:
@@ -124,162 +115,11 @@ class MockExplainer(BaseExplainer):
     def __init__(self):
         super().__init__()
 
-    def attribute(self, x, mask, **kwargs):
+    def attribute(self, x, mask, delta, static):
         return np.zeros(x.shape)
 
     def get_name(self):
         return "mock"
-
-
-class DeepLiftExplainer(BaseExplainer):
-    """
-    The explainer for the DeepLIFT method using zeros as the baseline and captum for the
-    implementation.
-    """
-
-    def __init__(self, device, p):
-        super().__init__(device)
-        self.explainer = None
-        self.p = p
-
-    def set_model(self, model, set_eval=True):
-        super().set_model(model)
-        self.explainer = DeepLift(self.base_model)
-
-    def attribute(self, x, mask, static):
-        self.base_model.zero_grad()
-        self.base_model.eval()
-
-        # Save and restore cudnn enabled
-        orig_cudnn_setting = torch.backends.cudnn.enabled
-        torch.backends.cudnn.enabled = False
-
-        assert (
-            self.base_model.num_states == 1
-        ), "TODO: Implement retrospective for > 1 class"
-
-        print(f"{x.shape=}")
-        print(f"{mask.shape=}")
-        score = self.explainer.attribute(
-            x, baselines=(x * 0), additional_forward_args=(mask, static, None, False)
-        )
-        if self.p == -1.0:
-            score = np.abs(score.detach().cpu().numpy())
-        else:
-            predictions = self.base_model(
-                x.view(-1, x.shape[1], x.shape[2]),
-                mask,
-                static,
-                return_all=False
-            ).reshape(-1)
-            zero_list = np.where(predictions.detach().cpu().numpy() < self.p)
-            score[zero_list] = -1 * score[zero_list]
-            score = score.detach().cpu().numpy()
-
-        torch.backends.cudnn.enabled = orig_cudnn_setting
-        return score
-
-    def get_name(self):
-        return "deeplift"
-
-
-class IGExplainer(BaseExplainer):
-    """
-    The explainer for integrated gradients using zeros as the baseline and the captum
-    implementation. Multiclass case is not implemented.
-    """
-
-    def __init__(self, device, p):
-        super().__init__(device)
-        self.explainer = None
-        self.p = p
-
-    def set_model(self, model, set_eval=True):
-        super().set_model(model, set_eval=set_eval)
-        self.explainer = IntegratedGradients(self.base_model)
-
-    def attribute(self, x, mask, static):
-        self.base_model.zero_grad()
-        self.base_model.eval()
-
-        # Save and restore cudnn enabled
-        orig_cudnn_setting = torch.backends.cudnn.enabled
-        torch.backends.cudnn.enabled = False
-
-        assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
-        score = self.explainer.attribute(
-            x, baselines=(x * 0), additional_forward_args=(mask, static, None, False)
-        )
-        if self.p == -1.0:
-            score = np.abs(score.detach().cpu().numpy())
-        else:
-            predictions = self.base_model(
-                x.view(-1, x.shape[1], x.shape[2]),
-                mask,
-                static,
-                return_all=False
-            ).reshape(-1)
-            zero_list = np.where(predictions.detach().cpu().numpy() < self.p)
-            score[zero_list] = -1 * score[zero_list]
-            score = score.detach().cpu().numpy()
-
-        torch.backends.cudnn.enabled = orig_cudnn_setting
-        return score
-
-    def get_name(self):
-        return "ig"
-
-
-class GradientShapExplainer(BaseExplainer):
-    """
-    The explainer for gradient shap using zeros as the baseline and the captum
-    implementation. Multiclass case is not implemented.
-    """
-
-    def __init__(self, device, p):
-        super().__init__(device)
-        self.explainer = None
-        self.p = p
-
-    def set_model(self, model, set_eval=True):
-        super().set_model(model, set_eval=set_eval)
-        self.explainer = GradientShap(self.base_model)
-
-    def attribute(self, x, mask, static):
-        self.base_model.zero_grad()
-        self.base_model.eval()
-
-        # Save and restore cudnn enabled
-        orig_cudnn_setting = torch.backends.cudnn.enabled
-        torch.backends.cudnn.enabled = False
-
-        x = x.to(self.device)
-        assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
-        score = self.explainer.attribute(
-            x,
-            n_samples=50,
-            stdevs=0.0001,
-            baselines=(torch.cat([x * 0, x * 1])),
-            additional_forward_args=(mask, static, None, False),
-        )
-        if self.p == -1.0:
-            score = np.abs(score.detach().cpu().numpy())
-        else:
-            predictions = self.base_model(
-                x.view(-1, x.shape[1], x.shape[2]),
-                mask,
-                static,
-                return_all=False
-            ).reshape(-1)
-            zero_list = np.where(predictions.detach().cpu().numpy() < self.p)
-            score[zero_list] = -1 * score[zero_list]
-            score = score.detach().cpu().numpy()
-
-        torch.backends.cudnn.enabled = orig_cudnn_setting
-        return score
-
-    def get_name(self):
-        return "gradientshap"
 
 
 class FOExplainer(BaseExplainer):
@@ -288,14 +128,12 @@ class FOExplainer(BaseExplainer):
     https://github.com/sanatonek/time_series_explainability/blob/master/TSX/explainers.py
     """
 
-    def __init__(self, device, n_samples=10, **kwargs):
+    def __init__(self, device, p, use_carryforward_baseline=True):
         super().__init__(device)
-        self.n_samples = n_samples
-        if len(kwargs) > 0:
-            log = logging.getLogger(FOExplainer.__name__)
-            log.warning(f"kwargs is not empty. Unused kwargs={kwargs}")
+        self.p = p
+        self.use_carryforward_baseline = use_carryforward_baseline
 
-    def attribute(self, x, mask, static):
+    def attribute(self, x, mask, delta, static):
         self.base_model.eval()
         self.base_model.zero_grad()
 
@@ -309,9 +147,11 @@ class FOExplainer(BaseExplainer):
             .repeat(batch_size, 1)
         )
         for t in range(1, t_len):
+            # Fixed order of arguments: x, mask, delta, static, timesteps
             p_y_t = self.base_model.predict(
                 x[:, :, : t + 1],
-                mask,
+                mask[:, :, : t + 1],
+                delta[:, : t + 1],
                 static,
                 timesteps[:, : t + 1],
                 return_all=False,
@@ -320,14 +160,25 @@ class FOExplainer(BaseExplainer):
                 x_hat = x[:, :, 0 : t + 1].clone()
                 mask_hat = mask[:, :, 0 : t + 1].clone()
                 kl_all = []
-                for _ in range(self.n_samples):
-                    x_hat[:, i, t] = torch.Tensor(
-                        np.random.uniform(-3, +3, size=(len(x),))
-                    )
-                    mask_hat[:, i, t] = 1  # Value exists
+                for _ in range(10):
+                    if self.use_carryforward_baseline:
+                        if t == 0:
+                            # Set first timestep to normal/median value for this feature
+                            feature_name = [
+                                k for k, v in FEATURE_MAP.items() if v == i
+                            ][0]
+                            x_hat[:, i, t] = NORMAL_VALUE[feature_name]
+                            mask_hat[:, i, t] = 1  # Value exists
+                        else:
+                            x_hat[:, i, t] = x_hat[:, i, t - 1]
+                            mask_hat[:, i, t] = mask_hat[:, i, t - 1]
+                    else:
+                        x_hat[:, i, t] = torch.zeros_like(x_hat[:, i, t])
+                        mask_hat[:, i, t] = 0  # Value doesn't exist
                     y_hat_t = self.base_model.predict(
                         x_hat,
-                        mask,
+                        mask_hat,
+                        delta[:, : t + 1],
                         static,
                         timesteps[:, : t + 1],
                         return_all=False,
@@ -339,67 +190,8 @@ class FOExplainer(BaseExplainer):
         return score
 
     def get_name(self):
-        if self.n_samples != 10:
-            return f"fo_sample_{self.n_samples}"
-        return "fo"
-
-
-class FOZeroExplainer(BaseExplainer):
-    """
-    The explainer for feature occlusion. The implementation is simplified from the FIT repository.
-    https://github.com/sanatonek/time_series_explainability/blob/master/TSX/explainers.py
-    """
-
-    def __init__(self, device, n_samples=1, **kwargs):
-        super().__init__(device)
-        self.n_samples = n_samples
-        if len(kwargs) > 0:
-            log = logging.getLogger(FOZeroExplainer.__name__)
-            log.warning(f"kwargs is not empty. Unused kwargs={kwargs}")
-
-    def attribute(self, x, mask, static):
-        self.base_model.eval()
-        self.base_model.zero_grad()
-
-        x = x.to(self.device)
-        batch_size, n_features, t_len = x.shape
-        score = np.zeros(x.shape)
-
-        timesteps = (
-            torch.linspace(0, 1, t_len, device=x.device)
-            .unsqueeze(0)
-            .repeat(batch_size, 1)
-        )
-        for t in range(1, t_len):
-            p_y_t = self.base_model.predict(
-                x[:, :, : t + 1],
-                mask[:, :, : t + 1],
-                timesteps[:, : t + 1],
-                return_all=False,
-            )
-            for i in range(n_features):
-                x_hat = x[:, :, 0 : t + 1].clone()
-                mask_hat = mask[:, :, 0 : t + 1].clone()
-                kl_all = []
-                for _ in range(self.n_samples):
-                    x_hat[:, i, t] = torch.zeros_like(x_hat[:, i, t])
-                    mask_hat[:, i, t] = 0  # Value doesn't exist
-                    y_hat_t = self.base_model.predict(
-                        x_hat,
-                        static,
-                        timesteps[:, : t + 1],
-                        return_all=False,
-                    )
-                    kl = torch.abs(y_hat_t - p_y_t)
-                    kl_all.append(np.mean(kl.detach().cpu().numpy(), -1))
-                E_kl = np.mean(np.array(kl_all), axis=0)
-                score[:, i, t] = E_kl
-        return score
-
-    def get_name(self):
-        if self.n_samples != 10:
-            return f"fozero_sample_{self.n_samples}"
-        return "fozero"
+        baseline_str = "_carryforward" if self.use_carryforward_baseline else ""
+        return f"fo{baseline_str}"
 
 
 class AFOExplainer(BaseExplainer):
@@ -409,16 +201,14 @@ class AFOExplainer(BaseExplainer):
     https://github.com/sanatonek/time_series_explainability/blob/master/TSX/explainers.py
     """
 
-    def __init__(self, device, train_loader, n_samples=10, **kwargs):
+    def __init__(self, device, train_loader, p, use_carryforward_baseline=True):
         super().__init__(device)
         trainset = list(train_loader.dataset)
         self.data_distribution = torch.stack([x[0] for x in trainset])
-        self.n_samples = n_samples
-        if len(kwargs) > 0:
-            log = logging.getLogger(AFOExplainer.__name__)
-            log.warning(f"kwargs is not empty. Unused kwargs={kwargs}")
+        self.p = p
+        self.use_carryforward_baseline = use_carryforward_baseline
 
-    def attribute(self, x, mask, static):
+    def attribute(self, x, mask, delta, static):
         self.base_model.eval()
         self.base_model.zero_grad()
 
@@ -435,6 +225,7 @@ class AFOExplainer(BaseExplainer):
             p_y_t = self.base_model.predict(
                 x[:, :, : t + 1],
                 mask[:, :, : t + 1],
+                delta,
                 static,
                 timesteps[:, : t + 1],
                 return_all=False,
@@ -444,802 +235,570 @@ class AFOExplainer(BaseExplainer):
                 x_hat = x[:, :, 0 : t + 1].clone()
                 mask_hat = mask[:, :, 0 : t + 1].clone()
                 kl_all = []
-                for _ in range(self.n_samples):
-                    x_hat[:, i, t] = torch.Tensor(
-                        np.random.choice(feature_dist, size=(len(x),))
-                    ).to(self.device)
-                    mask_hat[:, i, t] = 1  # Value exists
+                for _ in range(10):
+                    if self.use_carryforward_baseline:
+                        if t == 0:
+                            # Set first timestep to normal/median value for this feature
+                            feature_name = [
+                                k for k, v in FEATURE_MAP.items() if v == i
+                            ][0]
+                            x_hat[:, i, t] = NORMAL_VALUE[feature_name]
+                            mask_hat[:, i, t] = 1  # Value exists
+                        else:
+                            # Carry forward the previous value
+                            x_hat[:, i, t] = x_hat[:, i, t - 1]
+                            mask_hat[:, i, t] = mask_hat[:, i, t - 1]
+                    else:
+                        feature_dist = np.array(
+                            self.data_distribution[:, i, :]
+                        ).reshape(-1)
+                        x_hat[:, i, t] = torch.Tensor(
+                            np.random.choice(feature_dist, size=(len(x),))
+                        ).to(self.device)
+                        mask_hat[:, i, t] = 1  # Value exists
                     y_hat_t = self.base_model.predict(
                         x_hat,
                         mask_hat[:, :, : t + 1],
+                        delta,
                         static,
                         timesteps[:, : t + 1],
                         return_all=False,
                     )
-                    kl = torch.abs((y_hat_t[:, :]) - (p_y_t[:, :]))
-                    kl_all.append(np.mean(kl.detach().cpu().numpy(), -1))
+                    kl = torch.abs(y_hat_t - p_y_t)
+                    kl_all.append(kl.detach().cpu().numpy())
                 E_kl = np.mean(np.array(kl_all), axis=0)
-                score[:, i, t] = E_kl
+                # Fix broadcasting issue by squeezing extra dimensions
+                score[:, i, t] = E_kl.squeeze()
         return score
 
     def get_name(self):
-        if self.n_samples != 10:
-            return f"afo_sample_{self.n_samples}"
-        return "afo"
+        baseline_str = "_carryforward" if self.use_carryforward_baseline else ""
+        return f"afo{baseline_str}"
 
 
-class AFOGenExplainer(BaseExplainer):
+class LIMEExplainer(BaseExplainer):
     """
-    The explainer for augmented feature occlusion. The implementation is simplified from
-    the FIT repository.
-    https://github.com/sanatonek/time_series_explainability/blob/master/TSX/explainers.py
+    The explainer for LIME (Local Interpretable Model-agnostic Explanations).
+    Uses Captum's implementation with a linear interpretable model.
     """
 
-    def __init__(
-        self,
-        device,
-        num_features: int,
-        data_name: str,
-        path: pathlib.Path,
-        train_loader: DataLoader | None = None,
-        num_samples: int = 10,
-        conditional: bool = False,
-        joint: bool = False,
-        metric: str = "pd",
-        random_state: int | None = None,
-        args=None,
-        **kwargs,
-    ):
+    def __init__(self, device, n_samples=50, use_carryforward_baseline=False):
         super().__init__(device)
+        self.n_samples = n_samples
+        self.use_carryforward_baseline = use_carryforward_baseline
+        self.explainer = None
 
-        self.n_samples = num_samples
-        self.num_features = num_features
-        self.data_name = data_name
-        self.joint = joint
-        self.conditional = conditional
-        self.metric = metric
-        self.args = args
+    def set_model(self, model, set_eval=True):
+        super().set_model(model, set_eval=set_eval)
+        from captum.attr import Lime
+        from captum._utils.models.linear_model import SkLearnLinearModel
 
-        self.generators: BaseFeatureGenerator | None = None
-        self.path = path
-        if train_loader is not None:
-            self.data_distribution = (
-                torch.stack([x[0] for x in train_loader.dataset]).detach().cpu().numpy()
-            )
-        else:
-            self.data_distribution = None
-        self.rng = np.random.default_rng(random_state)
+        # Wrap the model to ensure output is in the expected format for LIME
+        def wrapper_fn(*args, **kwargs):
+            output = self.base_model(*args, **kwargs)
+            # Add an extra dimension to match Captum's expectations
+            return output.unsqueeze(-1)
 
-        trainset = list(train_loader.dataset)
-        self.data_distribution = torch.stack([x[0] for x in trainset])
-        if len(kwargs) > 0:
-            log = logging.getLogger(AFOGenExplainer.__name__)
-            log.warning(f"kwargs is not empty. Unused kwargs={kwargs}")
+        self.explainer = Lime(
+            forward_func=wrapper_fn,
+            interpretable_model=SkLearnLinearModel("linear_model.Ridge", alpha=1.0),
+        )
 
-    def attribute(self, x, mask):
-        self.base_model.eval()
+    def attribute(self, x, mask, delta, static):
         self.base_model.zero_grad()
+        self.base_model.eval()
+
+        # Save and restore cudnn enabled
+        orig_cudnn_setting = torch.backends.cudnn.enabled
+        torch.backends.cudnn.enabled = False
+
+        x = x.to(self.device)
+        feature_mask = (
+            torch.arange(x.shape[1] * x.shape[2])
+            .reshape(1, x.shape[1], x.shape[2])
+            .to(self.device)
+        )
+
+        if self.use_carryforward_baseline:
+            baseline = x.clone()
+            # Set first timestep to normal values
+            for feature, idx in FEATURE_MAP.items():
+                baseline[:, idx, 0] = NORMAL_VALUE[feature]
+            # Carry forward for remaining timesteps
+            for t in range(1, x.shape[2]):
+                baseline[:, :, t] = x[:, :, t - 1]
+        else:
+            baseline = None
+
+        score = self.explainer.attribute(
+            x,
+            n_samples=self.n_samples,
+            feature_mask=feature_mask,
+            perturbations_per_eval=1,
+            show_progress=False,
+            baselines=baseline,
+            additional_forward_args=(mask, delta, static, None, False),
+        )
+        torch.backends.cudnn.enabled = orig_cudnn_setting
+        return score.detach().cpu().numpy()
+
+    def get_name(self):
+        baseline_str = "_carryforward" if self.use_carryforward_baseline else ""
+        return f"lime_samples_{self.n_samples}{baseline_str}"
+
+
+class DeepLiftExplainer(BaseExplainer):
+    """
+    The explainer for the DeepLIFT method using zeros as the baseline and captum for the
+    implementation.
+    """
+
+    def __init__(self, device, p, use_carryforward_baseline=True):
+        super().__init__(device)
+        self.explainer = None
+        self.p = p
+        self.use_carryforward_baseline = use_carryforward_baseline
+
+    def set_model(self, model, set_eval=True):
+        super().set_model(model)
+        self.explainer = DeepLift(self.base_model.predict)
+
+    def attribute(self, x, mask, delta, static):
+        self.base_model.zero_grad()
+        self.base_model.eval()
+
+        orig_cudnn_setting = torch.backends.cudnn.enabled
+        torch.backends.cudnn.enabled = False
+
+        assert (
+            self.base_model.num_states == 1
+        ), "TODO: Implement retrospective for > 1 class"
+
+        # Create baseline
+        if self.use_carryforward_baseline:
+            baseline = x.clone()
+            # Set first timestep to normal values
+            for feature, idx in FEATURE_MAP.items():
+                baseline[:, idx, 0] = NORMAL_VALUE[feature]
+            # Carry forward for remaining timesteps
+            for t in range(1, x.shape[2]):
+                baseline[:, :, t] = x[:, :, t - 1]
+        else:
+            baseline = torch.zeros_like(x)
+
+        # Get model prediction for baseline
+        with torch.no_grad():
+            base_pred = self.base_model(baseline, mask, delta, static, None, False)
+            base_value = base_pred[
+                0, -1
+            ].item()  # Get last timestep prediction for first instance
+
+        # Get attributions
+        score = self.explainer.attribute(
+            x,
+            baselines=baseline,
+            additional_forward_args=(mask, delta, static, None, False),
+        )
+
+        # Create directory
+        import os
+        os.makedirs('plots/waterfall', exist_ok=True)
+        
+        # Set up matplotlib with minimal settings
+        import matplotlib.pyplot as plt
+        plt.switch_backend('agg')
+        
+        # Create SHAP explanation object
+        import shap
+        explanation = shap.Explanation(
+            values=score[0, :, -1].detach().cpu().numpy(),
+            base_values=base_value,
+            data=x[0, :, -1].detach().cpu().numpy(),
+            feature_names=[f"Feature {i}" for i in range(score.shape[1])]
+        )
+        
+        # Close any existing plots and create new one with fixed size
+        plt.close('all')
+        plt.figure(figsize=(8, 6))
+        
+        # Create and save waterfall plot
+        shap.plots.waterfall(explanation, show=False, max_display=10)
+        plt.savefig('plots/waterfall/feature_contributions.png', dpi=72)
+        plt.close()
+
+        torch.backends.cudnn.enabled = orig_cudnn_setting
+        return score.detach().cpu().numpy()
+
+    def get_name(self):
+        baseline_str = "_carryforward" if self.use_carryforward_baseline else ""
+        return f"deeplift{baseline_str}"
+
+
+class IGExplainer(BaseExplainer):
+    """
+    The explainer for integrated gradients using zeros as the baseline and the captum
+    implementation. Multiclass case is not implemented.
+    """
+
+    def __init__(self, device, p, use_carryforward_baseline=True):
+        super().__init__(device)
+        self.explainer = None
+        self.p = p
+        self.use_carryforward_baseline = use_carryforward_baseline
+
+    def set_model(self, model, set_eval=True):
+        super().set_model(model, set_eval=set_eval)
+        self.explainer = IntegratedGradients(self.base_model.predict)
+
+    def attribute(self, x, mask, delta, static):
+        self.base_model.zero_grad()
+        self.base_model.eval()
+
+        orig_cudnn_setting = torch.backends.cudnn.enabled
+        torch.backends.cudnn.enabled = False
+
+        assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
+
+        # Store attributions for each timestep
+        attributions = []
+
+        # For each timestep
+        for t in range(x.shape[2]):
+            # Get input up to current timestep
+            curr_x = x[:, :, :t + 1]
+            curr_mask = mask[:, :t + 1] if mask is not None else None
+            curr_delta = delta[:, :t + 1] if delta is not None else None
+
+            if self.use_carryforward_baseline:
+                baseline = curr_x.clone()
+                # Set first timestep to normal values
+                for feature, idx in FEATURE_MAP.items():
+                    baseline[:, idx, 0] = NORMAL_VALUE[feature]
+                # Carry forward for remaining timesteps
+                for ts in range(1, t + 1):
+                    baseline[:, :, ts] = curr_x[:, :, ts - 1]
+            else:
+                baseline = torch.zeros_like(curr_x)
+
+            # Get attributions for each timestep
+            score = self.explainer.attribute(
+                curr_x,
+                baselines=baseline,
+                additional_forward_args=(curr_mask, curr_delta, static, None, False),
+            )
+            # Store only the last timestep attribution for each feature
+            attributions.append(score[:, :, -1].detach().cpu().numpy())
+
+        torch.backends.cudnn.enabled = orig_cudnn_setting
+        # Stack all timestep attributions
+        return np.stack(attributions, axis=2)  # Shape: (batch_size, n_features, n_timesteps)
+
+    def get_name(self):
+        return "ig"
+
+
+class KernelShapExplainer(BaseExplainer):
+    """
+    The explainer for KernelSHAP using zeros as the baseline and the captum
+    implementation. Multiclass case is not implemented.
+    """
+
+    def __init__(self, device, p, use_carryforward_baseline=True):
+        super().__init__(device)
+        self.explainer = None
+        self.p = p
+        self.use_carryforward_baseline = use_carryforward_baseline
+
+    def set_model(self, model, set_eval=True):
+        super().set_model(model, set_eval=set_eval)
+        self.explainer = KernelShap(self.base_model.predict)
+
+    def attribute(self, x, mask, delta, static):
+        self.base_model.zero_grad()
+        self.base_model.eval()
+
+        # Save and restore cudnn enabled
+        orig_cudnn_setting = torch.backends.cudnn.enabled
+        torch.backends.cudnn.enabled = False
+
+        x = x.to(self.device)
+        assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
+        if self.use_carryforward_baseline:
+            baseline = x.clone()
+            # Set first timestep to normal values
+            for feature, idx in FEATURE_MAP.items():
+                baseline[:, idx, 0] = NORMAL_VALUE[feature]
+            # Carry forward for remaining timesteps
+            for t in range(1, x.shape[2]):
+                baseline[:, :, t] = x[:, :, t - 1]
+        else:
+            baseline = torch.zeros_like(x)
+
+        score = self.explainer.attribute(
+            x,
+            n_samples=10,  # More samples for KernelSHAP
+            baselines=baseline,
+            additional_forward_args=(mask, delta, static, None, False),
+        )
+        torch.backends.cudnn.enabled = orig_cudnn_setting
+        return score.detach().cpu().numpy()
+
+    def get_name(self):
+        baseline_str = "_carryforward" if self.use_carryforward_baseline else ""
+        return f"kernelshap{baseline_str}"
+
+
+class ShapleyValueExplainer(BaseExplainer):
+    """
+    The explainer for Shapley Values using carry-forward as the baseline and the captum
+    implementation. Multiclass case is not implemented.
+    """
+
+    def __init__(self, device, p):
+        super().__init__(device)
+        self.explainer = None
+        self.p = p
+
+    def set_model(self, model, set_eval=True):
+        super().set_model(model, set_eval=set_eval)
+        self.explainer = ShapleyValueSampling(self.base_model.predict)
+
+    def attribute(self, x, mask, delta, static):
+        self.base_model.zero_grad()
+        self.base_model.eval()
+
+        # Save and restore cudnn enabled
+        orig_cudnn_setting = torch.backends.cudnn.enabled
+        torch.backends.cudnn.enabled = False
 
         x = x.to(self.device)
         batch_size, n_features, t_len = x.shape
         score = np.zeros(x.shape)
 
-        timesteps = (
-            torch.linspace(0, 1, t_len, device=x.device)
-            .unsqueeze(0)
-            .repeat(batch_size, 1)
+        assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
+
+        print(f"Input shape: {x.shape}")
+        start_time = time.time()
+
+        # Create carry-forward baseline
+        baseline = x.clone()
+        for t in range(1, x.shape[2]):
+            baseline[:, :, t] = x[:, :, t - 1]
+        # Set first timestep to normal values for each feature
+        for feature, idx in FEATURE_MAP.items():
+            baseline[:, idx, 0] = NORMAL_VALUE[feature]
+
+        # Calculate Shapley values for the entire sequence
+        score = self.explainer.attribute(
+            x,
+            n_samples=10,
+            baselines=baseline,
+            additional_forward_args=(mask, delta, static, None, False),
+            show_progress=False,
         )
-        for t in range(1, t_len):
-            p_y_t = self.base_model.predict(
-                x[:, :, : t + 1],
-                mask[:, :, : t + 1],
-                timesteps[:, : t + 1],
-                return_all=False,
-            )
 
-            # Generate counterfactuals for all features at time t
-            counterfactuals = self._generate_counterfactuals(
-                1,  # time_forward is 1 since we're only replacing current timestep
-                x[:, :, :t],  # past data up to t
-                x[:, :, t : t + 1],  # current timestep data
-            )
+        elapsed = time.time() - start_time
+        print(f"Total Shapley computation time: {elapsed:.4f} seconds")
+        print(f"Average time per timestep: {elapsed/t_len:.4f} seconds")
 
-            for i in range(n_features):
-                x_hat = x[:, :, 0 : t + 1].clone()
-                mask_hat = mask[:, :, 0 : t + 1].clone()
-                kl_all = []
-
-                # Use generated counterfactuals instead of random sampling
-                for s in range(self.n_samples):
-                    x_hat[:, i, t] = counterfactuals[
-                        i, s, :, 0
-                    ]  # Use generated counterfactual
-                    mask_hat[:, i, t] = 1  # Value exists
-
-                    y_hat_t = self.base_model.predict(
-                        x_hat,
-                        mask_hat,
-                        timesteps[:, : t + 1],
-                        return_all=False,
-                    )
-                    kl = torch.abs((y_hat_t[:, :]) - (p_y_t[:, :]))
-                    kl_all.append(np.mean(kl.detach().cpu().numpy(), -1))
-
-                E_kl = np.mean(np.array(kl_all), axis=0)
-                score[:, i, t] = E_kl
-        return score
-
-    def _generate_counterfactuals(
-        self, time_forward: int, x_in: torch.Tensor, x_current: torch.Tensor = None
-    ) -> torch.Tensor:
-        """
-        Generate the counterfactuals.
-
-        Args:
-            time_forward:
-                Number of timesteps of counterfactuals we wish to generate.
-            x_in:
-                The past Tensor. Shape = (batch_size, num_features, num_times)
-            x_current:
-                The current Tensor if a conditional generator is used.
-                Shape = (batch_size, num_features, time_forward). If the generator is not
-                conditional, x_current is None.
-
-        Returns:
-            Counterfactual of shape (num_features, num_samples, batch_size, time_forward)
-
-        """
-        # x_in shape (bs, num_feature, num_time)
-        # x_current shape (bs, num_feature, time_forward)
-        # return counterfactuals shape (num_feature, num_samples, batchsize, time_forward)
-        batch_size, _, num_time = x_in.shape
-        if self.data_distribution is not None:
-            # Random sample instead of using generator
-            counterfactuals = torch.zeros(
-                (self.num_features, self.n_samples, batch_size, time_forward),
-                device=self.device,
-            )
-            for f in range(self.num_features):
-                values = self.data_distribution[:, f, :].reshape(-1)
-                counterfactuals[f, :, :, :] = torch.tensor(
-                    self.rng.choice(
-                        values, size=(self.n_samples, batch_size, time_forward)
-                    ),
-                    device=self.device,
-                )
-            return counterfactuals
-
-        if isinstance(self.generators, FeatureGenerator):
-            mu, std = self.generators.forward(x_current, x_in, deterministic=True)
-            mu = mu[:, :, :time_forward]
-            std = std[:, :, :time_forward]  # (bs, f, time_forward)
-            counterfactuals = mu.unsqueeze(0) + torch.randn(
-                self.n_samples,
-                batch_size,
-                self.num_features,
-                time_forward,
-                device=self.device,
-            ) * std.unsqueeze(0)
-            return counterfactuals.permute(2, 0, 1, 3)
-
-        if isinstance(self.generators, JointFeatureGenerator):
-            counterfactuals = torch.zeros(
-                (self.num_features, self.n_samples, batch_size, time_forward),
-                device=self.device,
-            )
-            for f in range(self.num_features):
-                mu_z, std_z = self.generators.get_z_mu_std(x_in)
-                gen_out, _ = (
-                    self.generators.forward_conditional_multisample_from_z_mu_std(
-                        x_in,
-                        x_current,
-                        list(set(range(self.num_features)) - {f}),
-                        mu_z,
-                        std_z,
-                        self.n_samples,
-                    )
-                )
-                # gen_out shape (ns, bs, num_feature, time_forward)
-                counterfactuals[f, :, :, :] = gen_out[:, :, f, :]
-            return counterfactuals
-
-        raise ValueError("Unknown generator or no data distribution provided.")
+        torch.backends.cudnn.enabled = orig_cudnn_setting
+        return score.detach().cpu().numpy()
 
     def get_name(self):
-        if self.n_samples != 10:
-            return f"afogen_sample_{self.n_samples}"
-        return "afogen"
+        return "shapley_carryforward"  # Updated name to reflect baseline choice
 
 
-class AFOEnsembleExplainer(BaseExplainer):
+class ShapleyValueTimeExplainer(BaseExplainer):
     """
-    The explainer for augmented feature occlusion. The implementation is simplified from
-    the FIT repository.
-    https://github.com/sanatonek/time_series_explainability/blob/master/TSX/explainers.py
+    The explainer for Shapley Value Sampling using carry-forward as the baseline and the captum
+    implementation, calculating attributions timewise. Multiclass case is not implemented.
+    For each timestep t, calculates attribution by comparing prediction with and without features at t,
+    where "without" means using values from t-1.
     """
 
-    def __init__(
-        self,
-        device,
-        num_features: int,
-        data_name: str,
-        path: pathlib.Path,
-        train_loader: DataLoader | None = None,
-        num_samples: int = 10,
-        conditional: bool = False,
-        joint: bool = False,
-        metric: str = "pd",
-        random_state: int | None = None,
-        args=None,
-        **kwargs,
-    ):
+    def __init__(self, device, p):
         super().__init__(device)
+        self.explainer = None
+        self.p = p
 
-        self.n_samples = num_samples
-        self.num_features = num_features
-        self.data_name = data_name
-        self.joint = joint
-        self.conditional = conditional
-        self.metric = metric
-        self.args = args
+    def set_model(self, model, set_eval=True):
+        super().set_model(model, set_eval=set_eval)
+        self.explainer = ShapleyValueSampling(self.base_model.predict)
 
-        self.generators: BaseFeatureGenerator | None = None
-        self.path = path
-        if train_loader is not None:
-            self.data_distribution = (
-                torch.stack([x[0] for x in train_loader.dataset]).detach().cpu().numpy()
-            )
-        else:
-            self.data_distribution = None
-        self.rng = np.random.default_rng(random_state)
-
-        trainset = list(train_loader.dataset)
-        self.data_distribution = torch.stack([x[0] for x in trainset])
-        if len(kwargs) > 0:
-            log = logging.getLogger(AFOGenExplainer.__name__)
-            log.warning(f"kwargs is not empty. Unused kwargs={kwargs}")
-
-    def attribute(self, x, mask):
-        """
-        Compute attributions using ensemble of:
-        1. Zero replacement
-        2. Previous value copying
-        3. Generator-based counterfactuals
-        """
-        self.base_model.eval()
+    def attribute(self, x, mask, delta, static):
         self.base_model.zero_grad()
+        self.base_model.eval()
+
+        # Save and restore cudnn enabled
+        orig_cudnn_setting = torch.backends.cudnn.enabled
+        torch.backends.cudnn.enabled = False
 
         x = x.to(self.device)
         batch_size, n_features, t_len = x.shape
-        scores = np.zeros(
-            (3, batch_size, n_features, t_len)
-        )  # Store scores from each method
+        score = np.zeros(x.shape)
 
-        timesteps = (
-            torch.linspace(0, 1, t_len, device=x.device)
-            .unsqueeze(0)
-            .repeat(batch_size, 1)
-        )
+        assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
 
-        for t in range(1, t_len):
-            # Get original prediction
-            p_y_t = self.base_model.predict(
-                x[:, :, : t + 1],
-                mask[:, :, : t + 1],
-                timesteps[:, : t + 1],
-                return_all=False,
+        print(f"t_len: {t_len}")
+        # Calculate attribution for each timestep
+        for t in range(t_len):
+            if t == 0:
+                continue
+
+            # Create carry-forward baseline for all timesteps up to t
+            baseline = x[:, :, : t + 1].clone()
+            for i in range(1, t + 1):
+                baseline[:, :, i] = x[:, :, i - 1]
+            # Set first timestep to normal values for each feature
+            for feature, idx in FEATURE_MAP.items():
+                baseline[:, idx, 0] = NORMAL_VALUE[feature]
+
+            # Calculate Shapley values comparing sequences up to current timestep
+            timestep_score = self.explainer.attribute(
+                x[:, :, : t + 1],  # Include all timesteps up to t
+                n_samples=10,
+                baselines=baseline,  # Baseline with carry-forward values
+                additional_forward_args=(
+                    mask[:, :, : t + 1],
+                    delta[:, : t + 1],
+                    static,
+                    None,
+                    False,
+                ),
+                show_progress=False,
             )
+            score[:, :, t] = timestep_score.detach().cpu().numpy()[:, :, -1]
 
-            # Generate counterfactuals for generator-based method
-            counterfactuals = self._generate_counterfactuals(
-                1,
-                x[:, :, :t],
-                x[:, :, t : t + 1],
-            )
+            print(f"Timestep {t}: {x[:, :, :t+1].shape}")
 
-            for i in range(n_features):
-                # Method 1: Zero replacement
-                x_hat_zero = x[:, :, : t + 1].clone()
-                mask_hat_zero = mask[:, :, : t + 1].clone()
-                x_hat_zero[:, i, t] = torch.zeros_like(x_hat_zero[:, i, t])
-                mask_hat_zero[:, i, t] = 0
-                y_hat_zero = self.base_model.predict(
-                    x_hat_zero,
-                    mask_hat_zero,
-                    timesteps[:, : t + 1],
-                    return_all=False,
-                )
-                kl_zero = torch.abs(y_hat_zero - p_y_t)
-                scores[0, :, i, t] = np.mean(kl_zero.detach().cpu().numpy(), -1)
-
-                # Method 2: Previous value copying
-                x_hat_prev = (
-                    x[:, :, : t + 1].unsqueeze(0).repeat(self.n_samples, 1, 1, 1)
-                )
-                prev_value = x_hat_prev[:, :, i, t - 1 : t]
-                x_hat_prev[:, :, i, t] = prev_value.squeeze(-1)
-                x_hat_prev = x_hat_prev.reshape(-1, n_features, t + 1)
-
-                mask_hat_prev = (
-                    mask[:, :, : t + 1].unsqueeze(0).repeat(self.n_samples, 1, 1, 1)
-                )
-                mask_hat_prev = mask_hat_prev.reshape(-1, n_features, t + 1)
-
-                timesteps_prev = (
-                    timesteps[:, : t + 1].unsqueeze(0).repeat(self.n_samples, 1, 1)
-                )
-                timesteps_prev = timesteps_prev.reshape(-1, t + 1)
-
-                y_hat_prev = self.base_model.predict(
-                    x_hat_prev, mask_hat_prev, timesteps_prev, return_all=False
-                )
-                y_hat_prev = y_hat_prev.reshape(
-                    self.n_samples, -1, y_hat_prev.shape[-1]
-                )
-                p_y_t_expanded = p_y_t.unsqueeze(0).expand(self.n_samples, -1, -1)
-
-                kl_prev = torch.abs(y_hat_prev - p_y_t_expanded)
-                scores[1, :, i, t] = (
-                    torch.mean(kl_prev, dim=0).detach().cpu().numpy().mean(-1)
-                )
-
-                # Method 3: Generator-based
-                x_hat_gen = x[:, :, : t + 1].clone()
-                mask_hat_gen = mask[:, :, : t + 1].clone()
-                kl_all_gen = []
-
-                for s in range(self.n_samples):
-                    x_hat_gen[:, i, t] = counterfactuals[i, s, :, 0]
-                    mask_hat_gen[:, i, t] = 1
-
-                    y_hat_gen = self.base_model.predict(
-                        x_hat_gen,
-                        mask_hat_gen,
-                        timesteps[:, : t + 1],
-                        return_all=False,
-                    )
-                    kl = torch.abs(y_hat_gen - p_y_t)
-                    kl_all_gen.append(np.mean(kl.detach().cpu().numpy(), -1))
-
-                scores[2, :, i, t] = np.mean(np.array(kl_all_gen), axis=0)
-
-        # Take maximum scores across methods
-        final_scores = np.max(scores, axis=0)
-        return final_scores
-
-    def _generate_counterfactuals(
-        self, time_forward: int, x_in: torch.Tensor, x_current: torch.Tensor = None
-    ) -> torch.Tensor:
-        """
-        Generate the counterfactuals.
-
-        Args:
-            time_forward:
-                Number of timesteps of counterfactuals we wish to generate.
-            x_in:
-                The past Tensor. Shape = (batch_size, num_features, num_times)
-            x_current:
-                The current Tensor if a conditional generator is used.
-                Shape = (batch_size, num_features, time_forward). If the generator is not
-                conditional, x_current is None.
-
-        Returns:
-            Counterfactual of shape (num_features, num_samples, batch_size, time_forward)
-
-        """
-        # x_in shape (bs, num_feature, num_time)
-        # x_current shape (bs, num_feature, time_forward)
-        # return counterfactuals shape (num_feature, num_samples, batchsize, time_forward)
-        batch_size, _, num_time = x_in.shape
-        if self.data_distribution is not None:
-            # Random sample instead of using generator
-            counterfactuals = torch.zeros(
-                (self.num_features, self.n_samples, batch_size, time_forward),
-                device=self.device,
-            )
-            for f in range(self.num_features):
-                values = self.data_distribution[:, f, :].reshape(-1)
-                counterfactuals[f, :, :, :] = torch.tensor(
-                    self.rng.choice(
-                        values, size=(self.n_samples, batch_size, time_forward)
-                    ),
-                    device=self.device,
-                )
-            return counterfactuals
-
-        if isinstance(self.generators, FeatureGenerator):
-            mu, std = self.generators.forward(x_current, x_in, deterministic=True)
-            mu = mu[:, :, :time_forward]
-            std = std[:, :, :time_forward]  # (bs, f, time_forward)
-            counterfactuals = mu.unsqueeze(0) + torch.randn(
-                self.n_samples,
-                batch_size,
-                self.num_features,
-                time_forward,
-                device=self.device,
-            ) * std.unsqueeze(0)
-            return counterfactuals.permute(2, 0, 1, 3)
-
-        if isinstance(self.generators, JointFeatureGenerator):
-            counterfactuals = torch.zeros(
-                (self.num_features, self.n_samples, batch_size, time_forward),
-                device=self.device,
-            )
-            for f in range(self.num_features):
-                mu_z, std_z = self.generators.get_z_mu_std(x_in)
-                gen_out, _ = (
-                    self.generators.forward_conditional_multisample_from_z_mu_std(
-                        x_in,
-                        x_current,
-                        list(set(range(self.num_features)) - {f}),
-                        mu_z,
-                        std_z,
-                        self.n_samples,
-                    )
-                )
-                # gen_out shape (ns, bs, num_feature, time_forward)
-                counterfactuals[f, :, :, :] = gen_out[:, :, f, :]
-            return counterfactuals
-
-        raise ValueError("Unknown generator or no data distribution provided.")
+        torch.backends.cudnn.enabled = orig_cudnn_setting
+        return score.detach().cpu().numpy()
 
     def get_name(self):
-        if self.n_samples != 10:
-            return f"afoensemble_sample_{self.n_samples}"
-        return "afoensemble"
+        return "shapley_time_carryforward"
 
 
-class IGEnsembleExplainer(BaseExplainer):
-    def __init__(
-        self,
-        device,
-        num_features: int,
-        data_name: str,
-        path: pathlib.Path,
-        train_loader: DataLoader | None = None,
-        num_samples: int = 10,
-        conditional: bool = False,
-        random_state: int | None = None,
-        joint: bool = False,
-        **kwargs,
-    ):
+class DeepLiftTimeExplainer(BaseExplainer):
+    """
+    The explainer for DeepLIFT calculating attributions timewise.
+    For each timestep t, calculates attribution by comparing prediction with and without features at t,
+    where "without" means using values from t-1.
+    """
+
+    def __init__(self, device, p):
         super().__init__(device)
         self.explainer = None
-        self.num_samples = num_samples
-        self.num_features = num_features
-        self.data_name = data_name
-        self.joint = joint
-        self.conditional = conditional
-        self.path = path
-
-        if train_loader is not None:
-            self.data_distribution = torch.stack([x[0] for x in train_loader.dataset])
-        else:
-            self.data_distribution = None
-
-        self.generators: BaseFeatureGenerator | None = None
-        self.rng = np.random.default_rng(random_state)
+        self.p = p
 
     def set_model(self, model, set_eval=True):
-        """Initialize the model and set up the IntegratedGradients explainer"""
         super().set_model(model, set_eval=set_eval)
-        self.explainer = IntegratedGradients(self.base_model)
+        self.explainer = DeepLift(self.base_model.predict)
 
-    def attribute(self, x, mask):
+    def attribute(self, x, mask, delta, static):
         self.base_model.zero_grad()
         self.base_model.eval()
 
         orig_cudnn_setting = torch.backends.cudnn.enabled
         torch.backends.cudnn.enabled = False
 
+        x = x.to(self.device)
         batch_size, n_features, t_len = x.shape
-        scores = np.zeros((3, batch_size, n_features, t_len))
+        score = np.zeros(x.shape)
 
-        for t in range(1, t_len):
-            current_input = x[:, :, : t + 1]
-            current_mask = mask[:, :, : t + 1]
-            timesteps_current = None
+        assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
 
-            # Method 1: Zero baseline
-            baseline_zero = torch.zeros_like(current_input)
-            score_zero = self.explainer.attribute(
-                current_input,
-                baselines=baseline_zero,
-                additional_forward_args=(current_mask, timesteps_current, False),
+        # Calculate attribution for each timestep
+        for t in range(t_len):
+            if t == 0:
+                continue
+
+            # Create carry-forward baseline for all timesteps up to t
+            baseline = x[:, :, : t + 1].clone()
+            for i in range(1, t + 1):
+                baseline[:, :, i] = x[:, :, i - 1]
+            # Set first timestep to normal values for each feature
+            for feature, idx in FEATURE_MAP.items():
+                baseline[:, idx, 0] = NORMAL_VALUE[feature]
+
+            # Calculate DeepLIFT values comparing sequences up to current timestep
+            timestep_score = self.explainer.attribute(
+                x[:, :, : t + 1],
+                baselines=baseline,
+                additional_forward_args=(
+                    mask[:, :, : t + 1],
+                    delta[:, : t + 1],
+                    static,
+                    None,
+                    False,
+                ),
             )
-            scores[0, :, :, t] = np.abs(score_zero[:, :, t].detach().cpu().numpy())
-
-            # Method 2: Previous value copying
-            x_prev = current_input.clone()
-            x_prev[:, :, t] = x_prev[:, :, t - 1]
-            score_prev = self.explainer.attribute(
-                current_input,
-                baselines=x_prev,
-                additional_forward_args=(current_mask, timesteps_current, False),
-            )
-            scores[1, :, :, t] = np.abs(score_prev[:, :, t].detach().cpu().numpy())
-
-            # Method 3: Generator-based counterfactuals
-            for feature_idx in range(n_features):
-                counterfactuals = self._generate_counterfactuals(
-                    1,
-                    x[:, :, :t],
-                    x[:, :, t : t + 1],
-                )
-
-                # Create baseline with same shape as input
-                baseline_gen = current_input.clone()
-                # Replace the current timestep value with counterfactual for the current feature
-                baseline_gen[:, feature_idx, t] = counterfactuals[feature_idx, 0, :, 0]
-
-                score_gen = self.explainer.attribute(
-                    current_input,
-                    baselines=baseline_gen,
-                    additional_forward_args=(current_mask, timesteps_current, False),
-                )
-                scores[2, :, feature_idx, t] = np.abs(
-                    score_gen[:, feature_idx, t].detach().cpu().numpy()
-                )
+            score[:, :, t] = timestep_score.detach().cpu().numpy()[:, :, -1]
 
         torch.backends.cudnn.enabled = orig_cudnn_setting
-        return np.max(scores, axis=0)
-
-    def _generate_counterfactuals(
-        self, time_forward: int, x_in: torch.Tensor, x_current: torch.Tensor = None
-    ) -> torch.Tensor:
-        """
-        Generate the counterfactuals.
-
-        Args:
-            time_forward:
-                Number of timesteps of counterfactuals we wish to generate.
-            x_in:
-                The past Tensor. Shape = (batch_size, num_features, num_times)
-            x_current:
-                The current Tensor if a conditional generator is used.
-                Shape = (batch_size, num_features, time_forward). If the generator is not
-                conditional, x_current is None.
-
-        Returns:
-            Counterfactual of shape (num_features, num_samples, batch_size, time_forward)
-
-        """
-        # x_in shape (bs, num_feature, num_time)
-        # x_current shape (bs, num_feature, time_forward)
-        # return counterfactuals shape (num_feature, num_samples, batchsize, time_forward)
-        batch_size, _, num_time = x_in.shape
-        if self.data_distribution is not None:
-            # Random sample instead of using generator
-            counterfactuals = torch.zeros(
-                (self.num_features, self.num_samples, batch_size, time_forward),
-                device=self.device,
-            )
-            for f in range(self.num_features):
-                values = self.data_distribution[:, f, :].reshape(-1)
-                counterfactuals[f, :, :, :] = torch.tensor(
-                    self.rng.choice(
-                        values, size=(self.num_samples, batch_size, time_forward)
-                    ),
-                    device=self.device,
-                )
-            return counterfactuals
-
-        if isinstance(self.generators, FeatureGenerator):
-            mu, std = self.generators.forward(x_current, x_in, deterministic=True)
-            mu = mu[:, :, :time_forward]
-            std = std[:, :, :time_forward]  # (bs, f, time_forward)
-            counterfactuals = mu.unsqueeze(0) + torch.randn(
-                self.num_samples,
-                batch_size,
-                self.num_features,
-                time_forward,
-                device=self.device,
-            ) * std.unsqueeze(0)
-            return counterfactuals.permute(2, 0, 1, 3)
-
-        if isinstance(self.generators, JointFeatureGenerator):
-            counterfactuals = torch.zeros(
-                (self.num_features, self.num_samples, batch_size, time_forward),
-                device=self.device,
-            )
-            for f in range(self.num_features):
-                mu_z, std_z = self.generators.get_z_mu_std(x_in)
-                gen_out, _ = (
-                    self.generators.forward_conditional_multisample_from_z_mu_std(
-                        x_in,
-                        x_current,
-                        list(set(range(self.num_features)) - {f}),
-                        mu_z,
-                        std_z,
-                        self.num_samples,
-                    )
-                )
-                # gen_out shape (ns, bs, num_feature, time_forward)
-                counterfactuals[f, :, :, :] = gen_out[:, :, f, :]
-            return counterfactuals
-
-        raise ValueError("Unknown generator or no data distribution provided.")
+        return score
 
     def get_name(self):
-        return "igensemble"
+        return "deeplift_time_carryforward"
 
 
-class GradientShapEnsembleExplainer(BaseExplainer):
-    def __init__(
-        self,
-        device,
-        num_features: int,
-        data_name: str,
-        path: pathlib.Path,
-        train_loader: DataLoader | None = None,
-        num_samples: int = 10,
-        conditional: bool = False,
-        random_state: int | None = None,
-        joint: bool = False,
-        **kwargs,
-    ):
+class IGTimeExplainer(BaseExplainer):
+    """
+    The explainer for Integrated Gradients calculating attributions timewise.
+    For each timestep t, calculates attribution by comparing prediction with and without features at t,
+    where "without" means using values from t-1.
+    """
+
+    def __init__(self, device, p):
         super().__init__(device)
         self.explainer = None
-        self.num_samples = num_samples
-        self.num_features = num_features
-        self.data_name = data_name
-        self.joint = joint
-        self.conditional = conditional
-        self.path = path
-
-        if train_loader is not None:
-            self.data_distribution = torch.stack([x[0] for x in train_loader.dataset])
-        else:
-            self.data_distribution = None
-
-        self.generators: BaseFeatureGenerator | None = None
-        self.rng = np.random.default_rng(random_state)
+        self.p = p
 
     def set_model(self, model, set_eval=True):
-        """Initialize the model and set up the IntegratedGradients explainer"""
         super().set_model(model, set_eval=set_eval)
-        self.explainer = GradientShap(self.base_model)
+        self.explainer = IntegratedGradients(self.base_model.predict)
 
-    def attribute(self, x, mask):
+    def attribute(self, x, mask, delta, static):
         self.base_model.zero_grad()
         self.base_model.eval()
 
         orig_cudnn_setting = torch.backends.cudnn.enabled
         torch.backends.cudnn.enabled = False
 
+        x = x.to(self.device)
         batch_size, n_features, t_len = x.shape
-        scores = np.zeros((3, batch_size, n_features, t_len))
+        score = np.zeros(x.shape)
 
-        for t in range(1, t_len):
-            # Method 1: Zero and one baselines
-            baselines_zero_one = torch.cat([x[:, :, : t + 1] * 0, x[:, :, : t + 1] * 1])
-            score_zero_one = self.explainer.attribute(
+        assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
+
+        # Calculate attribution for each timestep
+        for t in range(t_len):
+            if t == 0:
+                continue
+
+            # Create carry-forward baseline for all timesteps up to t
+            baseline = x[:, :, : t + 1].clone()
+            for i in range(1, t + 1):
+                baseline[:, :, i] = x[:, :, i - 1]
+            # Set first timestep to normal values for each feature
+            for feature, idx in FEATURE_MAP.items():
+                baseline[:, idx, 0] = NORMAL_VALUE[feature]
+
+            # Calculate IG values comparing sequences up to current timestep
+            timestep_score = self.explainer.attribute(
                 x[:, :, : t + 1],
-                n_samples=self.num_samples,
-                stdevs=0.0001,
-                baselines=baselines_zero_one,
-                additional_forward_args=(mask[:, :, : t + 1], None, False),
+                baselines=baseline,
+                additional_forward_args=(
+                    mask[:, :, : t + 1],
+                    delta[:, : t + 1],
+                    static,
+                    None,
+                    False,
+                ),
             )
-            scores[0, :, :, t] = np.abs(score_zero_one[:, :, t].detach().cpu().numpy())
-
-            # Method 2: Previous value copying
-            x_prev = x[:, :, : t + 1].clone()
-            x_prev[:, :, t] = x_prev[:, :, t - 1]
-            baselines_prev = torch.cat([x_prev, x[:, :, : t + 1]])
-            score_prev = self.explainer.attribute(
-                x[:, :, : t + 1],
-                n_samples=self.num_samples,
-                stdevs=0.0001,
-                baselines=baselines_prev,
-                additional_forward_args=(mask[:, :, : t + 1], None, False),
-            )
-            scores[1, :, :, t] = np.abs(score_prev[:, :, t].detach().cpu().numpy())
-
-            # Method 3: Generator-based counterfactuals
-            counterfactuals = self._generate_counterfactuals(
-                1,
-                x[:, :, :t],
-                x[:, :, t : t + 1],
-            )
-
-            # Create baselines by expanding counterfactuals to match the time dimension
-            baselines = (
-                x[:, :, : t + 1]
-                .clone()
-                .unsqueeze(0)
-                .repeat(self.num_samples * self.num_features, 1, 1, 1)
-            )
-            for i in range(self.num_features):
-                # Replace only the current timestep with counterfactual values
-                start_idx = i * self.num_samples
-                end_idx = (i + 1) * self.num_samples
-                baselines[start_idx:end_idx, :, i, t] = counterfactuals[i, :, :, 0]
-
-            score_gen = self.explainer.attribute(
-                x[:, :, : t + 1],
-                baselines=baselines.reshape(-1, n_features, t + 1),
-                additional_forward_args=(mask[:, :, : t + 1], None, False),
-            )
-            scores[2, :, :, t] = np.abs(score_gen[:, :, t].detach().cpu().numpy())
+            score[:, :, t] = timestep_score.detach().cpu().numpy()[:, :, -1]
 
         torch.backends.cudnn.enabled = orig_cudnn_setting
-        return np.max(scores, axis=0)
-
-    def _generate_counterfactuals(
-        self, time_forward: int, x_in: torch.Tensor, x_current: torch.Tensor = None
-    ) -> torch.Tensor:
-        """
-        Generate the counterfactuals.
-
-        Args:
-            time_forward:
-                Number of timesteps of counterfactuals we wish to generate.
-            x_in:
-                The past Tensor. Shape = (batch_size, num_features, num_times)
-            x_current:
-                The current Tensor if a conditional generator is used.
-                Shape = (batch_size, num_features, time_forward). If the generator is not
-                conditional, x_current is None.
-
-        Returns:
-            Counterfactual of shape (num_features, num_samples, batch_size, time_forward)
-
-        """
-        # x_in shape (bs, num_feature, num_time)
-        # x_current shape (bs, num_feature, time_forward)
-        # return counterfactuals shape (num_feature, num_samples, batchsize, time_forward)
-        batch_size, _, num_time = x_in.shape
-        if self.data_distribution is not None:
-            # Random sample instead of using generator
-            counterfactuals = torch.zeros(
-                (self.num_features, self.num_samples, batch_size, time_forward),
-                device=self.device,
-            )
-            for f in range(self.num_features):
-                values = self.data_distribution[:, f, :].reshape(-1)
-                counterfactuals[f, :, :, :] = torch.tensor(
-                    self.rng.choice(
-                        values, size=(self.num_samples, batch_size, time_forward)
-                    ),
-                    device=self.device,
-                )
-            return counterfactuals
-
-        if isinstance(self.generators, FeatureGenerator):
-            mu, std = self.generators.forward(x_current, x_in, deterministic=True)
-            mu = mu[:, :, :time_forward]
-            std = std[:, :, :time_forward]  # (bs, f, time_forward)
-            counterfactuals = mu.unsqueeze(0) + torch.randn(
-                self.num_samples,
-                batch_size,
-                self.num_features,
-                time_forward,
-                device=self.device,
-            ) * std.unsqueeze(0)
-            return counterfactuals.permute(2, 0, 1, 3)
-
-        if isinstance(self.generators, JointFeatureGenerator):
-            counterfactuals = torch.zeros(
-                (self.num_features, self.num_samples, batch_size, time_forward),
-                device=self.device,
-            )
-            for f in range(self.num_features):
-                mu_z, std_z = self.generators.get_z_mu_std(x_in)
-                gen_out, _ = (
-                    self.generators.forward_conditional_multisample_from_z_mu_std(
-                        x_in,
-                        x_current,
-                        list(set(range(self.num_features)) - {f}),
-                        mu_z,
-                        std_z,
-                        self.num_samples,
-                    )
-                )
-                # gen_out shape (ns, bs, num_feature, time_forward)
-                counterfactuals[f, :, :, :] = gen_out[:, :, f, :]
-            return counterfactuals
-
-        raise ValueError("Unknown generator or no data distribution provided.")
+        return score
 
     def get_name(self):
-        return "gradientshapensemble"
+        return "ig_time_carryforward"

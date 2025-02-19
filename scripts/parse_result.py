@@ -198,4 +198,5 @@ for modeltype, modelformat in zip(modeltype_list, modelformat_list):
 
     print(table)
     print("\n")
+
 # %%

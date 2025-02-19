@@ -6,6 +6,74 @@ import numpy as np
 
 from winit.utils import aggregate_scores
 
+FEATURE_MAP = {
+    "PULSE": 0,
+    "RESP": 1,
+    "SBP": 2,
+    "DBP": 3,
+    "TEMP": 4,
+    "SpO2": 5,
+    "GCS": 6,
+    "BILIRUBIN": 7,
+    "LACTATE": 8,
+    "CREATININE": 9,
+    "PLATELET": 10,
+    "APH": 11,
+    "SODIUM": 12,
+    "POTASSIUM": 13,
+    "HEMATOCRIT": 14,
+    "WBC": 15,
+    "HCO3": 16,
+    "CRP": 17,
+}
+
+FEATURE_RANGE = {
+    "PULSE": (0, 300),
+    "RESP": (0, 120),
+    "SBP": (0, 300),
+    "DBP": (0, 300),
+    "TEMP": (25, 50),
+    "SpO2": (0, 100),  # Changed from SPO2 to SpO2
+    "GCS": (3, 15),
+    "BILIRUBIN": (0, 75),
+    "LACTATE": (0, 20),
+    "CREATININE": (0, 20),
+    "PLATELET": (0, 1000),
+    "APH": (0, 14),  # Changed from PH to APH
+    "SODIUM": (0, 500),
+    "POTASSIUM": (0, 15),
+    "HEMATOCRIT": (0, 100),
+    "WBC": (0, 100),
+    "HCO3": (0, 100),
+    "CRP": (0, 900),
+}
+
+# Normalize the normal values using feature ranges
+NORMAL_VALUE = {
+    feature: (value - FEATURE_RANGE[feature][0])
+    / (FEATURE_RANGE[feature][1] - FEATURE_RANGE[feature][0])
+    for feature, value in {
+        "PULSE": 80,  # Median of 60-100 bpm
+        "RESP": 16,  # Median of 12-20 breaths/min
+        "SBP": 105,  # Median of 90-120 mmHg
+        "DBP": 70,  # Median of 60-80 mmHg
+        "TEMP": 37,  # Median of 36.5-37.5°C
+        "SpO2": 100.0,
+        "GCS": 15,
+        "BILIRUBIN": 0.6,
+        "LACTATE": 0.7,
+        "CREATININE": 0.8,
+        "PLATELET": 300,
+        "APH": 7.4,
+        "SODIUM": 140,
+        "POTASSIUM": 4.2,
+        "HEMATOCRIT": 45,
+        "WBC": 7,
+        "HCO3": 24,
+        "CRP": 1.5,
+    }.items()
+}
+
 
 class Masker:
     """
@@ -46,18 +114,20 @@ class Masker:
                For features that contain a window size, i.e. WinIT, this describes the aggregation
                method. It can be "absmax", "max", "mean".
         """
-        if mask_method not in ["end", "std", "end_fit", "mam"]:
-            raise NotImplementedError(f"Mask method {mask_method} unrecognized")
+        # if mask_method not in ["end", "std", "end_fit", "mam"]:
+        #     raise NotImplementedError(f"Mask method {mask_method} unrecognized")
         self.mask_method = mask_method
         self.top = top
         self.balanced = balanced
         self.seed = seed
         self.local = isinstance(top, int)
-        min_time_dict = {"std": 1, "end": 1, "end_fit": 10, "mam": 1}
+        min_time_dict = {"std": 1, "end": 1, "end_fit": 10, "mam": 1, "point": 1}
         self.min_time = min_time_dict[self.mask_method]
         self.importance_threshold = -1000
         self.absolutize = absolutize
         self.aggregate_method = aggregate_method
+        self.select_top = True  # Default to selecting top features
+        self.mask_value = 0  # Add this line - default mask value is 0
         # assert not balanced or self.local and mask_method in ["std", "end"]
 
         self.start_masked_count = None
@@ -69,146 +139,63 @@ class Masker:
 
     def mask(
         self,
-        x_test: np.ndarray,
-        mask_test: np.ndarray,
-        importance_scores: Dict[int, np.ndarray],
+        x: np.ndarray,
+        mask: np.ndarray,
+        importances: Dict[int, np.ndarray],
     ) -> Tuple[Dict[int, np.ndarray], Dict[int, np.ndarray], Dict[int, np.ndarray]]:
         """
-        Perform masking.
-
-        Args:
-            x_test:
-                The original input of shape (num_samples, num_features, num_times)
-            mask_test:
-                The original mask of shape (num_samples, num_features, num_times)
-            importance_scores:
-                The importance score dictionary from CV to numpy arrays.
-
-        Returns:
-            A tuple of three dictionaries:
-            - new_xs: CV to numpy arrays of masked data
-            - new_masks: CV to numpy arrays of updated masks
-            - maskeds: CV to numpy arrays of boolean masked indicators
+        Mask the input based on importance scores by carrying forward previous values.
         """
-        if self.mask_method == "mam":
-            return self.missing_aware_mask(x_test, mask_test, importance_scores)
-
         new_xs = {}
         new_masks = {}
-        maskeds = {}
-        start_masked_count = {}
-        all_masked_count = {}
-        feature_masked = {}
-        num_samples, num_features, num_times = x_test.shape
-        
-        for cv, importance_score in importance_scores.items():
-            importance_score = aggregate_scores(importance_score, self.aggregate_method)
-            if self.absolutize:
-                importance_score = np.abs(importance_score)
-            coordinate_list = self._generate_arg_sort(importance_score, randomize_ties=True)
+        importance_masks = {}
+        self.start_masked_count = {}
+        self.all_masked_count = {}
 
-            new_x = x_test.copy()
-            new_mask = mask_test.copy()
-            print(f"{new_mask.shape=}")
-            print(f"{new_mask=}")
-            masked = np.zeros_like(new_x, dtype=bool)
-            start_masked = np.zeros_like(new_x, dtype=bool)
-            
-            if self.mask_method in ["std", "end"]:
-                if not self.local:
-                    num_feature_time_drop = int(len(coordinate_list) * self.top)
-                    coordinate_list = coordinate_list[:num_feature_time_drop]
-                    for coordinate in coordinate_list:
-                        sample_id, feature_id, time_id = coordinate
-                        if importance_score[sample_id, feature_id, time_id] <= self.importance_threshold:
-                            break
-                        if masked[sample_id, feature_id, time_id]:
-                            continue
-                        end_time, new_x[sample_id, feature_id, :] = self._carry_forward(
-                            time_id, new_x[sample_id, feature_id, :], self.mask_method
-                        )
-                        masked[sample_id, feature_id, time_id:end_time] = True
-                        start_masked[sample_id, feature_id, time_id] = True
-                        new_mask[sample_id, feature_id, time_id:end_time] = 0
-                else:
-                    num_feature_time = new_x.shape[1] * (new_x.shape[2] - self.min_time)
-                    for sample_id in range(new_x.shape[0]):
-                        start = sample_id * num_feature_time
-                        num_masked_total = 0
-                        num_masked = 0
-                        for cur in range(num_feature_time):
-                            sample_index, feature_id, time_id = coordinate_list[start + cur]
-                            if sample_index != sample_id:
-                                raise RuntimeError("Failed sanity check!")
+        for cv, importance_scores in importances.items():
+            # Get indices of points to mask
+            importance_scores = importance_scores.reshape(len(x), -1)
+            if self.select_top:
+                indices = np.argsort(-importance_scores, axis=1)  # Descending order
+            else:
+                indices = np.argsort(importance_scores, axis=1)  # Ascending order
 
-                            balance_condition = self.balanced and num_masked_total >= self.top
-                            num_drop_condition = num_masked >= self.top
-                            threshold_condition = (
-                                importance_score[sample_id, feature_id, time_id]
-                                <= self.importance_threshold
-                            )
-                            if threshold_condition or balance_condition or num_drop_condition:
-                                break
-                            if masked[sample_index, feature_id, time_id]:
-                                continue
-                            end_ts, new_x[sample_id, feature_id, :] = self._carry_forward(
-                                time_id,
-                                new_x[sample_id, feature_id, :],
-                                self.mask_method,
-                            )
-                            masked[sample_id, feature_id, time_id:end_ts] = True
-                            start_masked[sample_id, feature_id, time_id] = True
-                            new_mask[sample_id, feature_id, time_id:end_ts] = 0
-                            num_masked_total += end_ts - time_id
-                            num_masked += 1
-                            
-            elif self.mask_method == "end_fit":
-                for i, x in enumerate(new_x):
-                    if not self.local:
-                        q = np.percentile(importance_score[:, :, self.min_time:],
-                                        100 - self.top * 100)
-                        min_t_feat = [
-                            np.min(np.where(importance_score[i, f, self.min_time:] >= q)[0]) if
-                            len(np.where(importance_score[i, f, self.min_time:] >= q)[0]) > 0 else
-                            x.shape[-1] - self.min_time - 1 for f in range(num_features)
-                        ]
-                        for f in range(importance_score[i].shape[0]):
-                            x[f, min_t_feat[f] + self.min_time:] = x[f, min_t_feat[f] + self.min_time - 1]
-                            masked[i, f, min_t_feat[f] + self.min_time:] = True
-                            start_masked[i, f, min_t_feat[f] + self.min_time] = True
-                            new_mask[i, f, min_t_feat[f] + self.min_time:] = 0
-                    else:
-                        for _ in range(self.top):
-                            imp = np.unravel_index(importance_score[i, :, self.min_time:].argmax(),
-                                                importance_score[i, :, self.min_time:].shape)
-                            importance_score[i, imp[0], imp[1] + self.min_time:] = -1
-                            x[imp[0], imp[1] + self.min_time:] = x[imp[0], imp[1] + self.min_time - 1]
-                            masked[i, imp[0], imp[1] + self.min_time:] = True
-                            start_masked[i, imp[0], imp[1] + self.min_time] = True
-                            new_mask[i, imp[0], imp[1] + self.min_time:] = 0
+            k = int(importance_scores.shape[1] * self.top / 100)
+            selected_indices = indices[:, :k]
 
-            start_masked_count[cv] = np.sum(start_masked, axis=0)
-            all_masked_count[cv] = np.sum(masked, axis=0)
-            feature_masked[cv] = np.sum(np.sum(start_masked, axis=1) > 0, axis=0)
+            # Create masks
+            importance_mask = np.zeros_like(importance_scores, dtype=bool)
+            np.put_along_axis(importance_mask, selected_indices, True, axis=1)
+            importance_mask = importance_mask.reshape(len(x), x.shape[1], -1)
+
+            # Apply masking with carry forward
+            new_x = x.copy()
+            new_mask = mask.copy()  # Create a copy of the original mask to modify
+
+            for b in range(len(x)):  # For each batch
+                for f in range(x.shape[1]):  # For each feature
+                    feature_name = list(FEATURE_MAP.keys())[f]
+                    for t in range(x.shape[2]):  # For each timestep
+                        if importance_mask[b, f, t]:
+                            if t == 0:
+                                new_x[b, f, t] = NORMAL_VALUE[feature_name]
+                            else:
+                                new_x[b, f, t] = new_x[b, f, t - 1]
+                            new_mask[b, f, t] = 0  # Set mask to 0 for masked values
 
             new_xs[cv] = new_x
-            new_masks[cv] = new_mask
-            maskeds[cv] = masked
+            new_masks[cv] = new_mask  # Store the updated mask
+            importance_masks[cv] = importance_mask
 
-        self.start_masked_count = start_masked_count
-        self.all_masked_count = all_masked_count
-        self.feature_masked = feature_masked
+            self.start_masked_count[cv] = importance_mask
+            self.all_masked_count[cv] = importance_mask
 
-        return new_xs, new_masks, maskeds
+        return new_xs, new_masks, importance_masks
 
-    def missing_aware_mask(
-        self,
-        x_test,
-        mask_test,
-        importance_scores
-    ):
+    def missing_aware_mask(self, x_test, mask_test, importance_scores):
         """
         Missing-aware masking implementation with carry forward.
+        Groups consecutive values and masks them together until the next valid point.
         """
         new_xs = {}
         new_masks = {}
@@ -229,64 +216,53 @@ class Masker:
             start_masked = np.zeros_like(new_x, dtype=bool)
 
             for b in range(batch_size):
-                all_groups = []
-                num_masked_total = 0
-                num_masked = 0
+                # Calculate total number of valid points that can be masked
+                total_valid_points = np.sum(mask_test[b] == 1)
+                max_points_to_mask = (
+                    int(total_valid_points * self.top)
+                    if isinstance(self.top, float)
+                    else self.top
+                )
+                points_masked = 0
 
-                # First, identify all groups and their last real values
+                # For each feature, find valid points and their importance scores
+                feature_scores = []
                 for f in range(num_features):
-                    groups = []
-                    current_group = []
-                    last_real_value = None
+                    valid_indices = np.where(mask_test[b, f] == 1)[0]
+                    if len(valid_indices) > 0:
+                        for idx in valid_indices:
+                            score = importance_score[b, f, idx]
+                            feature_scores.append((score, f, idx))
 
-                    for t in range(num_times):
-                        if mask_test[b, f, t] == 1:  # Real value
-                            if current_group:
-                                if last_real_value is not None:  # Store last real value with group
-                                    groups.append((current_group, last_real_value))
-                                else:
-                                    groups.append((current_group, None))  # For first group
-                            current_group = [t]
-                            last_real_value = t
-                        elif last_real_value is not None:
-                            current_group.append(t)
+                # Sort all points by importance score
+                feature_scores.sort(reverse=True)
 
-                    if current_group:
-                        groups.append((current_group, last_real_value))
+                # Mask points in order of importance
+                for score, f, t in feature_scores:
+                    if points_masked >= max_points_to_mask:
+                        break
 
-                    for group, last_real in groups:
-                        if last_real is not None:  # Only consider groups with a previous real value
-                            group_score = np.max(importance_score[b, f, group])
-                            all_groups.append((group_score, f, group, last_real))
+                    feature_name = list(FEATURE_MAP.keys())[f]
 
-                all_groups.sort(reverse=True)
+                    # Find the next valid point
+                    next_valid = t + 1
+                    while next_valid < num_times and mask_test[b, f, next_valid] == 0:
+                        next_valid += 1
 
-                if isinstance(self.top, float):
-                    num_groups_to_mask = int(len(all_groups) * self.top)
-                else:
-                    num_groups_to_mask = min(
-                        int(self.top * len(all_groups) / (num_features * num_times)),
-                        len(all_groups)
-                    )
+                    # Mask from t until next valid point (or end)
+                    end = next_valid if next_valid < num_times else num_times
 
-                # Mask groups with carry forward
-                for i in range(num_groups_to_mask):
-                    if i < len(all_groups):
-                        _, feature_idx, group, last_real = all_groups[i]
-                        start_time = group[0]
-                        end_time = group[-1] + 1
+                    # Apply masking
+                    if t == 0:
+                        carry_value = NORMAL_VALUE[feature_name]
+                    else:
+                        carry_value = new_x[b, f, t - 1]
 
-                        if start_time > 0:
-                            # Get the value to carry forward
-                            carry_value = new_x[b, feature_idx, last_real]
-                            new_x[b, feature_idx, start_time:end_time] = carry_value
-                            
-                            # Update masks
-                            new_mask[b, feature_idx, start_time:end_time] = 0
-                            masked[b, feature_idx, start_time:end_time] = True
-                            start_masked[b, feature_idx, start_time] = True
-                            num_masked_total += end_time - start_time
-                            num_masked += 1
+                    new_x[b, f, t:end] = carry_value
+                    new_mask[b, f, t:end] = 0
+                    masked[b, f, t:end] = True
+                    start_masked[b, f, t] = True
+                    points_masked += 1  # Only count the valid point we're masking
 
             # Update counters
             start_masked_count[cv] = np.sum(start_masked, axis=0)

@@ -480,12 +480,10 @@ class VitalCareData(abc.ABC):
     ):
         super().__init__()
         self.data_path = data_path
-        self.train_path = os.path.join(data_path, "maes_svrc_train.pkl")
-        self.test_path = os.path.join(data_path, "maes_sah_test.pkl")
-        
-        import pickle
-        test_dict = pickle.load(open(self.test_path, "rb"))
-        
+        # self.train_path = os.path.join(data_path, "..", "svrc_train.pkl")
+        self.test_path = os.path.join(data_path, "pos_samples")
+
+        self.train_loaders = None
         self.train_loaders = None
         self.valid_loaders = None 
         self.test_loader = None
@@ -500,41 +498,98 @@ class VitalCareData(abc.ABC):
         torch.set_printoptions(precision=8)
         np.random.seed(seed)
         torch.manual_seed(seed)
-
-        if deterministic:
-            torch.use_deterministic_algorithms(True, warn_only=True)
-            if torch.cuda.is_available():
-                torch.cuda.manual_seed(seed)
-                torch.backends.cudnn.deterministic = True
+        torch.use_deterministic_algorithms(True, warn_only=True)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed(seed)
+            torch.backends.cudnn.deterministic = True
 
         self.load_data()
 
     def load_data(self) -> None:
-        with open(self.train_path, "rb") as f:
-            train_pkl = pickle.load(f)
-        with open(self.test_path, "rb") as f:
-            test_pkl = pickle.load(f)
+        # with open(self.train_path, "rb") as f:
+        #     train_pkl = pickle.load(f)
 
-        print(f"{train_pkl.keys()=}")
-        # print(f"{train_pkl['data'].shape=}")
+        # Get test data from all test files
+        test_paths = []
+        for file in os.listdir(self.test_path):
+            test_paths.append(os.path.join(self.test_path, file))
 
-        # Create train TensorDataset
-        train_dataset = TensorDataset(
-            torch.tensor(train_pkl["data"]).float().permute(0, 2, 1),
-            torch.tensor(train_pkl["label"]).long(),
-            torch.ones_like(torch.tensor(train_pkl["data"])).float().permute(0, 2, 1),
-            torch.tensor(train_pkl["age"]).float(),
-        )
+        test_dicts = []
+        for test_path in test_paths:
+            with open(test_path, "rb") as f:
+                test_dicts.append(pickle.load(f))
+        
+        # Aggregate data from all test dictionaries into single lists
+        all_pids = []
+        all_data = []
+        all_labels = []
+        all_masks = []
+        all_deltas = []
+        all_ages = []
+        
+        for test_dict in test_dicts:
+            all_pids.extend(test_dict["pid"])
+            all_data.extend(test_dict["data"])
+            all_labels.extend(test_dict["label"])
+            all_masks.extend(test_dict["mask"])
+            all_deltas.extend(np.zeros_like(test_dict["data"]))
+            all_ages.extend(np.array(test_dict["age"]))
 
-        # Create test TensorDataset
+        # Convert to numpy arrays
+        test_pkl = {
+            "pid": np.array(all_pids),
+            "data": np.array(all_data),
+            "label": np.array(all_labels),
+            "mask": np.array(all_masks),
+            "delta": np.array(all_deltas),
+            "age": np.array(all_ages)
+        }
+
+        # # Create train TensorDataset
+        # train_dataset = TensorDataset(
+        #     torch.tensor(train_pkl["data"]).float().permute(0, 2, 1),
+        #     torch.tensor(train_pkl["label"]).long(),
+        #     torch.ones_like(torch.tensor(train_pkl["data"])).float().permute(0, 2, 1),
+        #     torch.tensor(train_pkl["age"]).float(),
+        # )
+
+        # Create test TensorDataset with all features
         test_dataset = TensorDataset(
             torch.tensor(test_pkl["data"]).float().permute(0, 2, 1),
             torch.tensor(test_pkl["label"]).long(),
-            torch.ones_like(torch.tensor(test_pkl["data"])).float().permute(0, 2, 1),
+            torch.tensor(test_pkl["mask"]).float().permute(0, 2, 1),
+            torch.tensor(test_pkl["delta"]).float().permute(0, 2, 1),
             torch.tensor(test_pkl["age"]).float(),
         )
+        # Convert label tuples to numpy arrays if needed
+        # if isinstance(train_pkl["label"], tuple):
+        #     train_pkl["label"] = np.array(train_pkl["label"])
+        if isinstance(test_pkl["label"], tuple):
+            test_pkl["label"] = np.array(test_pkl["label"])
 
-        unique_pids = np.unique(train_pkl["pid"])
+        # Print label distributions
+        # train_label_dist = np.bincount(train_pkl["label"].astype(int)) / len(train_pkl["label"])
+        test_label_dist = np.bincount(test_pkl["label"].astype(int)) / len(test_pkl["label"])
+        # Round to 3 decimal places
+        # train_label_dist = np.round(train_label_dist, decimals=3)
+        test_label_dist = np.round(test_label_dist, decimals=3)
+
+        # # Add patient IDs to test_pkl and get data dimensions
+        # all_pids = []
+        # for test_dict in test_dicts:
+        #     # Handle case where pid is a tuple
+        #     pid = test_dict["pid"]
+        #     if isinstance(pid, tuple):
+        #         pid = pid[0]  # Take first element if tuple
+        #     pid = int(pid)
+        #     all_pids.extend([pid] * len(test_dict["data"]))
+        # test_pkl["pid"] = np.array(all_pids)
+        
+        # Set data dimensions
+        self.feature_size = test_pkl["data"][0].shape[1]  # Original feature dimension
+        self.num_timesteps = test_pkl["data"][0].shape[0]  # Time steps
+        
+        unique_pids = np.unique(test_pkl["pid"])
         kf = KFold(n_splits=5, shuffle=True, random_state=self.seed)
         train_loaders = []
         valid_loaders = []
@@ -543,22 +598,22 @@ class VitalCareData(abc.ABC):
             train_pids = unique_pids[train_pid_idx]
             val_pids = unique_pids[val_pid_idx]
             
-            train_mask = np.isin(train_pkl["pid"], train_pids)
-            val_mask = np.isin(train_pkl["pid"], val_pids)
+            # train_mask = np.isin(train_pkl["pid"], train_pids)
+            # val_mask = np.isin(train_pkl["pid"], val_pids)
             
-            train_subset = Subset(train_dataset, np.where(train_mask)[0])
-            valid_subset = Subset(train_dataset, np.where(val_mask)[0])
+            # train_subset = Subset(train_dataset, np.where(train_mask)[0])
+            # valid_subset = Subset(train_dataset, np.where(val_mask)[0])
             
-            train_loaders.append(DataLoader(
-                train_subset,
-                batch_size=self.batch_size,
-                shuffle=True
-            ))
-            valid_loaders.append(DataLoader(
-                valid_subset,
-                batch_size=self.batch_size,
-                shuffle=False 
-            ))
+            # train_loaders.append(DataLoader(
+            #     train_subset,
+            #     batch_size=self.batch_size,
+            #     shuffle=True
+            # ))
+            # valid_loaders.append(DataLoader(
+            #     valid_subset,
+            #     batch_size=self.batch_size,
+            #     shuffle=False 
+            # ))
 
         # Create test loader
         testbs = self.testbs if self.testbs is not None else len(test_dataset)
@@ -571,8 +626,8 @@ class VitalCareData(abc.ABC):
         self.train_loaders = train_loaders
         self.valid_loaders = valid_loaders
         self.test_loader = test_loader
-        self.feature_size = train_pkl["data"][0].shape[1]  # Original feature dimension
-        self.num_timesteps = train_pkl["data"][0].shape[0]  # Time steps
+        # self.feature_size = train_pkl["data"][0].shape[1]  # Original feature dimension
+        # self.num_timesteps = train_pkl["data"][0].shape[0]  # Time steps
 
     def get_name(self) -> str:
         return "VitalCare"

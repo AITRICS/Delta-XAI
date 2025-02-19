@@ -38,20 +38,25 @@ class WinITCFExplainer(BaseExplainer):
         if len(kwargs):
             self.log.warning(f"kwargs is not empty. Unused kwargs={kwargs}")
 
-    def _model_predict(self, x, mask=None, static=None):
+    def _model_predict(self, x, mask=None, delta=None, static=None):
         """
         Run predict on base model. If the output is binary, i.e. num_class = 1, we will make it
         into a probability distribution by append (p, 1-p) to it.
         """
-        p = self.base_model.predict(x, mask, static, return_all=False)
-        if self.base_model.num_states == 1:
-            prob_distribution = torch.cat((p, 1 - p), dim=1)
-            return prob_distribution
+        p = self.base_model.predict(x, mask, delta, static, return_all=False)
+        # if self.base_model.num_states == 1:
+        #     prob_distribution = torch.cat((p, 1 - p), dim=-1)
+        #     return prob_distribution
         return p
 
-    def attribute(self, x, mask=None, static=None):
+    def attribute(self, x, mask=None, delta=None, static=None):
         """
         Compute the WinIT attribution using carry-forward.
+        Args:
+            x: Input tensor
+            mask: Optional mask tensor
+            delta: Optional delta tensor
+            static: Optional static tensor
         """
         self.base_model.eval()
         self.base_model.zero_grad()
@@ -73,6 +78,7 @@ class WinITCFExplainer(BaseExplainer):
                 p_y = self._model_predict(
                     x[:, :, : t + 1],
                     mask=mask,
+                    delta=delta[:, :, : t + 1] if delta is not None else None,
                     static=static,
                 )
                 iS_array = np.zeros(
@@ -98,17 +104,18 @@ class WinITCFExplainer(BaseExplainer):
 
                         x_hat_in[:, :, f, time_past : t + 1] = repeated_val
 
+                        p_y_exp = (
+                            p_y.unsqueeze(0)
+                            .repeat(self.num_samples, 1, 1)
+                            .reshape(self.num_samples * batch_size, -1)
+                        )
                         p_y_hat = self._model_predict(
                             x_hat_in.reshape(
                                 self.num_samples * batch_size, num_features, t + 1
                             ),
                             mask=mask,
+                            delta=delta[:, :, : t + 1] if delta is not None else None,
                             static=static,
-                        )
-                        p_y_exp = (
-                            p_y.unsqueeze(0)
-                            .repeat(self.num_samples, 1, 1)
-                            .reshape(self.num_samples * batch_size, p_y.shape[-1])
                         )
                         iSab_sample = self._compute_metric(p_y_exp, p_y_hat).reshape(
                             self.num_samples, batch_size
