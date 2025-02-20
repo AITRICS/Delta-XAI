@@ -10,10 +10,10 @@ import torch
 from torch.utils.data import DataLoader
 from captum.attr import IntegratedGradients, DeepLift, GradientShap
 
-from winit.explainer.generator.generator import GeneratorTrainingResults
-from winit.models import TorchModel
-from winit.utils import resolve_device
-from winit.explainer.generator.generator import (
+from explainer.generator.generator import GeneratorTrainingResults
+from models import TorchModel
+from utils import resolve_device
+from explainer.generator.generator import (
     FeatureGenerator,
     BaseFeatureGenerator,
     GeneratorTrainingResults,
@@ -1257,6 +1257,8 @@ class ShapleyValueSamplingExplainer(BaseExplainer):
         super().__init__(device)
         self.data_base = torch.tensor(base['data']).type_as(torch.FloatTensor()).to(device)
         self.static_base = torch.tensor(base['age']).type_as(torch.FloatTensor()).to(device)
+        #self.data_base = torch.ones(18).type_as(torch.FloatTensor()).to(device) * -1
+        #self.static_base = torch.zeros(1).type_as(torch.FloatTensor()).to(device)
         self.n_samples = n_samples
         if len(kwargs) > 0:
             log = logging.getLogger(ShapleyValueSamplingExplainer.__name__)
@@ -1281,7 +1283,7 @@ class ShapleyValueSamplingExplainer(BaseExplainer):
                     (feature_size+torch.arange(static_size)).to(self.device).repeat(batch_size, 1)]
             iter_c = 0
 
-            init_score = self.base_model(base[0], last_ti, last_ty,
+            init_score, _, _ = self.base_model(base[0], last_ti, last_ty,
                                          rest_v, rest_ti, rest_ty,
                                          base[1], torch.zeros(1))
             for perm_list in self._perm_gen(feature_size+static_size, self.n_samples):
@@ -1289,7 +1291,7 @@ class ShapleyValueSamplingExplainer(BaseExplainer):
                 iter_c += 1
                 for perm_data, perm_mask in self._perm_data_mask_gen(data, base, mask,
                                                                      perm_list):
-                    cur_score = self.base_model(perm_data[0], last_ti, last_ty,
+                    cur_score, _, _ = self.base_model(perm_data[0], last_ti, last_ty,
                                                 rest_v, rest_ti, rest_ty,
                                                 perm_data[1], torch.zeros(1))
                     diff = cur_score - pre_score

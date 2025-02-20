@@ -1137,7 +1137,7 @@ class ScoreDeltaModel(nn.Module):
         DataA, DataB = self.convert2arr(last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty)
         ScoreA, ScoreB = self.ModelA(DataA, mask, age), self.ModelB(DataB, mask, age)
 
-        return ScoreB - ScoreA
+        return ScoreB - ScoreA, ScoreA, ScoreB
 
     def convert2arr(self, last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty):
         data_a, data_b = [], []
@@ -1148,7 +1148,10 @@ class ScoreDeltaModel(nn.Module):
             rv, rti, rty = rest_v[idx], rest_ti[idx], rest_ty[idx]
             rv, rti, rty = rv[rty!=-1], rti[rty!=-1], rty[rty!=-1]
             pre_df = pd.DataFrame(np.nan, index=np.arange(max(rti)), columns=all_types)
-            post_df = pd.DataFrame(np.nan, index=np.arange(max(lti)), columns=all_types)
+            if len(lti) == 0:
+                post_df = pd.DataFrame(np.nan, index=np.arange(max(rti)+1), columns=all_types)
+            else:
+                post_df = pd.DataFrame(np.nan, index=np.arange(max(lti)), columns=all_types)
             for v, ti, ty in zip(rv, rti, rty):
                 v, ti, ty = v.cpu().data.numpy(), ti.cpu().data.numpy(), ty.cpu().data.numpy()
                 pre_df.loc[int(ti), int(ty)] = v
@@ -1157,9 +1160,13 @@ class ScoreDeltaModel(nn.Module):
                 v, ti, ty = v.cpu().data.numpy(), ti.cpu().data.numpy(), ty.cpu().data.numpy()
                 post_df.loc[int(ti), int(ty)] = v
 
-            if len(pre_df) < 49:
-                pad = pd.DataFrame(np.nan, index=np.arange(49-len(pre_df)), columns=all_types)
-                pre_df = pd.concat([pre_df, pad], ignore_index=True)
+            if len(pre_df) < 48:
+                pad1 = pd.DataFrame(np.nan, index=np.arange(1), columns=all_types)
+                pad2 = pd.DataFrame(np.nan, index=np.arange(48-len(pre_df)), columns=all_types)
+                pre_df = pd.concat([pad1, pre_df, pad2], ignore_index=True)
+            elif len(pre_df) == 48:
+                pad = pd.DataFrame(np.nan, index=np.arange(1), columns=all_types)
+                pre_df = pd.concat([pad, pre_df], ignore_index=True)
             if len(post_df) < 49:
                 pad = pd.DataFrame(np.nan, index=np.arange(49-len(post_df)), columns=all_types)
                 post_df = pd.concat([post_df, pad], ignore_index=True)

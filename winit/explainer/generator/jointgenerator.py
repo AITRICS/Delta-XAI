@@ -12,7 +12,7 @@ from torch.optim import Optimizer
 from torch.utils.data import DataLoader
 from torch.distributions import constraints
 
-from winit.explainer.generator.generator import (
+from explainer.generator.generator import (
     BaseFeatureGenerator,
     GeneratorTrainingResults,
 )
