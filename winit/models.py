@@ -1076,7 +1076,7 @@ class LSTM_VC(TorchModel):
         self.dropout = nn.Dropout(0.5)
         # Remove self.softmax as a class attribute
 
-    def forward(self, x, mask, age, timesteps=None, ignore_static=False, return_all=False):
+    def forward(self, x, age, timesteps=None, ignore_static=False, return_all=False):
         #x = x.permute(0, 2, 1)  # B x T x F
 
         last_obs = x[:, -1]
@@ -1133,12 +1133,13 @@ class ScoreDeltaModel(nn.Module):
                             0.28, 0.28, 0.45, 0.07, 0.24, 0.00166667]
         self.device = device
 
-    def forward(self, last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty, age, mask):
+    def forward(self, last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty, age):
         DataA, DataB = self.convert2arr(last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty)
-        ScoreA, ScoreB = self.ModelA(DataA, mask, age), self.ModelB(DataB, mask, age)
+        ScoreA, ScoreB = self.ModelA(DataA, age), self.ModelB(DataB, age)
 
         return ScoreB - ScoreA, ScoreA, ScoreB
 
+    """
     def convert2arr(self, last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty):
         data_a, data_b = [], []
         all_types = np.arange(18)
@@ -1186,5 +1187,147 @@ class ScoreDeltaModel(nn.Module):
 
         data_a = torch.tensor(data_a).type_as(torch.FloatTensor()).to(self.device)
         data_b = torch.tensor(data_b).type_as(torch.FloatTensor()).to(self.device)
+
+        return data_a, data_b
+    """
+
+    def convert2arr(self, last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty):
+
+        batch_size = len(last_v)
+        data_a = np.zeros((batch_size, 49, 18))
+        data_b = np.zeros((batch_size, 49, 18))
+
+        for idx in range(batch_size):
+            lv, lti, lty = last_v[idx], last_ti[idx], last_ty[idx]
+            mask = lty != -1
+            lv, lti, lty = lv[mask], lti[mask], lty[mask]
+
+            rv, rti ,rty = rest_v[idx], rest_ti[idx], rest_ty[idx]
+            mask = rty != -1
+            rv, rti, rty = rv[mask], rti[mask], rty[mask]
+
+            np_arr_frame = np.full((73, 18), np.nan)
+
+            rv_np = rv.cpu().numpy()
+            rti_np = rti.cpu().numpy().astype(int)
+            rty_np = rty.cpu().numpy().astype(int)
+
+            valid_indices = (rti_np < 73)
+            np_arr_frame[rti_np[valid_indices], rty_np[valid_indices]] = rv_np[valid_indices]
+            pre_arr = np_arr_frame[:max(rti_np)+1]
+
+            if len(lti) > 0:
+                lv_np = lv.cpu().numpy()
+                lti_np = lti.cpu().numpy().astype(int)
+                lty_np = lty.cpu().numpy().astype(int)
+                valid_indices = (lti_np < 73)
+                np_arr_frame[lti_np[valid_indices], lty_np[valid_indices]] = lv_np[valid_indices]
+            post_arr = np_arr_frame[:max(lti_np)+1]
+
+            if len(pre_arr) < 49:
+                pre_arr = np.concatenate((pre_arr, np.full((49-len(pre_arr), 18), np.nan)))
+            if len(post_arr) < 49:
+                post_arr = np.concatenate((post_arr, np.full((49-len(post_arr), 18), np.nan)))
+
+            pre_arr = pd.DataFrame(pre_arr).fillna(method='ffill').fillna(method='bfill').values[-49:]
+            post_arr = pd.DataFrame(post_arr).fillna(method='ffill').fillna(method='bfill').values[-49:]
+
+            for i, v in enumerate(self.median_list):
+                pre_arr[:, i+5][np.isnan(pre_arr[:, i+5])] = v
+                post_arr[:, i+5][np.isnan(post_arr[:, i+5])] = v
+
+            data_a[idx] = pre_arr
+            data_b[idx] = post_arr
+
+        data_a = torch.tensor(data_a, dtype=torch.float32).to(self.device)
+        data_b = torch.tensor(data_b, dtype=torch.float32).to(self.device)
+
+        return data_a, data_b
+
+
+class ScoreDeltaEnsembleModel(nn.Module):
+    def __init__(self, model_list, device):
+        super().__init__()
+
+        self.model_list = model_list
+        self.median_list = [1., 1., 0.008, 0.035, 0.04, 0.3, 0.52857143,
+                            0.28, 0.28, 0.45, 0.07, 0.24, 0.00166667]
+        self.device = device
+
+    def forward(self, last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty, age, return_std=False):
+        DataA, DataB = self.convert2arr(last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty)
+        delta_list = []
+        ScoreA_list = []
+        ScoreB_list = []
+        for model in self.model_list:
+            ScoreA, ScoreB = model(DataA, age), model(DataB, age)
+            delta = ScoreB - ScoreA
+            if len(delta.shape) > 1:
+                delta = delta.squeeze(1)
+                ScoreA = ScoreA.squeeze(1)
+                ScoreB = ScoreB.squeeze(1)
+            delta_list.append(delta)
+            ScoreA_list.append(ScoreA)
+            ScoreB_list.append(ScoreB)
+
+        output = torch.mean(torch.stack(delta_list, 1), 1)
+        ScoreA = torch.mean(torch.stack(ScoreA_list, 1), 1)
+        ScoreB = torch.mean(torch.stack(ScoreB_list, 1), 1)
+        if return_std:
+            std = torch.std(torch.stack(temp_list, 1), 1)
+            return output, std
+        return output, ScoreA, ScoreB
+
+
+    def convert2arr(self, last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty):
+
+        batch_size = len(last_v)
+        data_a = np.zeros((batch_size, 49, 18))
+        data_b = np.zeros((batch_size, 49, 18))
+
+        for idx in range(batch_size):
+            lv, lti, lty = last_v[idx], last_ti[idx], last_ty[idx]
+            mask = lty != -1
+            lv, lti, lty = lv[mask], lti[mask], lty[mask]
+
+            rv, rti ,rty = rest_v[idx], rest_ti[idx], rest_ty[idx]
+            mask = rty != -1
+            rv, rti, rty = rv[mask], rti[mask], rty[mask]
+
+            np_arr_frame = np.full((73, 18), np.nan)
+
+            rv_np = rv.cpu().numpy()
+            rti_np = rti.cpu().numpy().astype(int)
+            rty_np = rty.cpu().numpy().astype(int)
+
+            valid_indices = (rti_np < 73)
+            np_arr_frame[rti_np[valid_indices], rty_np[valid_indices]] = rv_np[valid_indices]
+            pre_arr = np_arr_frame[:max(rti_np)+1]
+
+            if len(lti) > 0:
+                lv_np = lv.cpu().numpy()
+                lti_np = lti.cpu().numpy().astype(int)
+                lty_np = lty.cpu().numpy().astype(int)
+                valid_indices = (lti_np < 73)
+                np_arr_frame[lti_np[valid_indices], lty_np[valid_indices]] = lv_np[valid_indices]
+            post_arr = np_arr_frame[:max(lti_np)+1]
+
+            if len(pre_arr) < 49:
+                pre_arr = np.concatenate((pre_arr, np.full((49-len(pre_arr), 18), np.nan)))
+            if len(post_arr) < 49:
+                post_arr = np.concatenate((post_arr, np.full((49-len(post_arr), 18), np.nan)))
+
+            pre_arr = pd.DataFrame(pre_arr).fillna(method='ffill').fillna(method='bfill').values[-49:]
+            post_arr = pd.DataFrame(post_arr).fillna(method='ffill').fillna(method='bfill').values[-49:]
+
+            for i, v in enumerate(self.median_list):
+                pre_arr[:, i+5][np.isnan(pre_arr[:, i+5])] = v
+                post_arr[:, i+5][np.isnan(post_arr[:, i+5])] = v
+
+            data_a[idx] = pre_arr
+            data_b[idx] = post_arr
+
+        data_a = torch.tensor(data_a, dtype=torch.float32).to(self.device)
+        data_b = torch.tensor(data_b, dtype=torch.float32).to(self.device)
 
         return data_a, data_b

@@ -1273,7 +1273,8 @@ class ShapleyValueSamplingExplainer(BaseExplainer):
 
         batch_size, feature_size = last_v.shape
         _, static_size = static.shape
-        total_attrib = [torch.zeros(last_v.shape), torch.zeros(static.shape)]
+        total_attrib = [torch.zeros(last_v.shape).to(self.device),
+                        torch.zeros(static.shape).to(self.device)]
 
         with torch.no_grad():
             data = [last_v, static]
@@ -1284,16 +1285,14 @@ class ShapleyValueSamplingExplainer(BaseExplainer):
             iter_c = 0
 
             init_score, _, _ = self.base_model(base[0], last_ti, last_ty,
-                                         rest_v, rest_ti, rest_ty,
-                                         base[1], torch.zeros(1))
+                                         rest_v, rest_ti, rest_ty, base[1])
             for perm_list in self._perm_gen(feature_size+static_size, self.n_samples):
                 pre_score = init_score
                 iter_c += 1
                 for perm_data, perm_mask in self._perm_data_mask_gen(data, base, mask,
                                                                      perm_list):
                     cur_score, _, _ = self.base_model(perm_data[0], last_ti, last_ty,
-                                                rest_v, rest_ti, rest_ty,
-                                                perm_data[1], torch.zeros(1))
+                                                rest_v, rest_ti, rest_ty, perm_data[1])
                     diff = cur_score - pre_score
                     if len(diff.shape) == 1:
                         diff = diff.unsqueeze(1)

@@ -1,8 +1,9 @@
-from models import LSTM_VC, ScoreDeltaModel
+from models import LSTM_VC, ScoreDeltaModel, ScoreDeltaEnsembleModel
 from explainer.explainers import ShapleyValueSamplingExplainer
 import torch
 import pickle
 import pdb
+import time
 
 if __name__=='__main__':
     base = pickle.load(open('base.pkl', 'rb'))
@@ -25,9 +26,14 @@ if __name__=='__main__':
     lv0 = torch.tensor(base['data']).to('cpu').repeat(10, 1)
     age0 = torch.tensor(base['age']).to('cpu').repeat(10).type_as(torch.FloatTensor())
 
-    output, scoreA, scoreB = model(lv, lti, lty, rv, rti, rty, age, torch.zeros(1).to('cpu'))
-    output0, scoreA, scoreB0 = model(lv0, lti, lty, rv, rti, rty, age0, torch.zeros(1).to('cpu'))
+    output, scoreA, scoreB = model(lv, lti, lty, rv, rti, rty, age)
+    output0, scoreA, scoreB0 = model(lv0, lti, lty, rv, rti, rty, age0)
 
     explainer = ShapleyValueSamplingExplainer('cpu', base, 10)
     explainer.set_model(model)
+    init_t = time.time()
     shap = explainer.attribute(lv, lti, lty, rv, rti, rty, age.view(-1, 1))
+    end_t = time.time()
+    pdb.set_trace()
+
+    print(f"{(end_t-init_t)//60}min {(end_t-init_t)%60}sec")
