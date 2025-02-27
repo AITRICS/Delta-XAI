@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import argparse
 import itertools
 import logging
 import pathlib
@@ -28,6 +27,7 @@ from winit.explainer.explainers import BaseExplainer
 from winit.explainer.masker import Masker
 from winit.explanationrunner import ExplanationRunner
 from winit.utils import append_df_to_csv, set_seed
+from winit.config import get_args
 
 
 class Params:
@@ -118,7 +118,7 @@ class Params:
         if data == "vitalcare":
             kwargs["testbs"] = 300 if testbs == -1 else testbs
             data_path = self.argdict["datapath"]
-            return VitalCareData(**kwargs)
+            return VitalCareData(self.argdict, **kwargs)
 
         raise ValueError(f"Unknown data {data}")
 
@@ -163,15 +163,6 @@ class Params:
                 if "forecast" in explainer or "counterfactual" in explainer:
                     explainer_dict["forecastor"] = self.argdict["forecastor"]
                     generator_dict[explainer] = [explainer_dict]
-                if (
-                    "ig" in explainer
-                    or "deeplift" in explainer
-                    or "gradientshap" in explainer
-                    or "shapley" in explainer
-                    or "kernelshap" in explainer
-                    or "kernelshap_time" in explainer
-                ):
-                    explainer_dict["p"] = self.argdict["p"]
                 all_explainer_dict[explainer] = [explainer_dict]
         self._all_explainer_dict = all_explainer_dict
         self._generators_to_train = generator_dict
@@ -320,275 +311,56 @@ class Params:
         return maskers
 
 
-def parse_p(value):
+def display_compact_dataframe(df, max_rows=20, max_colwidth=12, col_truncate=12):
     """
-    Parse the p argument to handle float, int, or str.
+    Display DataFrame in a compact format with truncated columns and formatted numbers.
 
     Args:
-        value: Input string from command line
-    Returns:
-        Parsed value as float, int, or str
+        df: pandas DataFrame to display
+        max_rows: maximum number of rows to display
+        max_colwidth: maximum width for each column
+        col_truncate: number of characters to keep in column names
     """
+    log = logging.getLogger("Base")
+
+    # Save original display settings
+    original_settings = {
+        "max_columns": pd.get_option("display.max_columns"),
+        "width": pd.get_option("display.width"),
+        "max_rows": pd.get_option("display.max_rows"),
+        "float_format": pd.get_option("display.float_format"),
+        "max_colwidth": pd.get_option("display.max_colwidth"),
+    }
+
     try:
-        # Try converting to float first
-        float_val = float(value)
-        # Check if it's actually an integer
-        if float_val.is_integer():
-            return int(float_val)
-        return float_val
-    except ValueError:
-        # If conversion fails, return as string
-        return value
+        # Configure display settings for compact output
+        pd.set_option("display.max_columns", None)
+        pd.set_option("display.width", None)
+        pd.set_option("display.max_rows", max_rows)
+        pd.set_option("display.float_format", "{:.2g}".format)
+        pd.set_option("display.max_colwidth", max_colwidth)
 
+        # Create copy of DataFrame to avoid modifying original
+        df_display = df.copy()
+        df_display.columns = [col[:col_truncate] for col in df_display.columns]
 
-def get_args():
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--data",
-        type=str,
-        default="spike",
-        help="Dataset",
-    )
-    parser.add_argument(
-        "--delay",
-        type=int,
-        default=0,
-        choices=[0, 1, 2, 3, 4],
-        help="Simulation Spike Delay amount",
-    )
-    parser.add_argument(
-        "--explainer",
-        nargs="+",
-        type=str,
-        default=["winit"],
-        help="Explainer model",
-    )
-    parser.add_argument(
-        "--cv",
-        nargs="+",
-        type=int,
-        default=[0, 1, 2, 3, 4],
-        help="CV to run",
-    )
-    parser.add_argument("--testbs", type=int, default=-1, help="test batch size")
-    parser.add_argument(
-        "--dataseed", type=int, default=1234, help="random state for data split"
-    )
-    parser.add_argument("--datapath", type=str, default=None, help="path to data")
-    parser.add_argument(
-        "--explainerseed", type=int, default=2345, help="random state for explainer"
-    )
+        # Build the complete output string
+        output = ["\nResults:", "=" * 50]
 
-    # paths
-    parser.add_argument(
-        "--outpath", type=str, default="./output/", help="path to output files"
-    )
-    parser.add_argument(
-        "--ckptpath",
-        type=str,
-        default="./ckpt/",
-        help="path to model and generator files",
-    )
-    parser.add_argument(
-        "--plotpath", type=str, default="./plots/", help="path to plotting results"
-    )
-    parser.add_argument(
-        "--logpath", type=str, default="./logs/", help="path to logging output"
-    )
-    parser.add_argument(
-        "--resultfile", type=str, default="results.csv", help="result csv file name"
-    )
-    parser.add_argument("--logfile", type=str, default=None, help="log file name")
+        # Add each column's data
+        for col in df_display.columns:
+            value = df_display[col].values[0] if len(df_display) > 0 else None
+            output.append(" " * 4 + f"{col}: {value}")
 
-    # run options
-    parser.add_argument("--train", action="store_true", help="Run model training")
-    parser.add_argument(
-        "--traingen", action="store_true", help="Run generator training"
-    )
-    parser.add_argument(
-        "--skipexplain", action="store_true", help="skip explanation generation"
-    )
-    parser.add_argument(
-        "--eval", action="store_true", help="run feature importance evalation"
-    )
-    parser.add_argument(
-        "--cum",
-        type=eval,
-        default=True,
-        help="run feature importance evalation in cumulative setting (only for int k)",
-    )
-    parser.add_argument(
-        "--loglevel",
-        type=str,
-        default="info",
-        choices=["warning", "info", "error", "debug"],
-        help="Logging level",
-    )
-    parser.add_argument(
-        "--nondeterministic", action="store_true", help="Non-deterministic pytorch."
-    )
+        output.append("=" * 50)
 
-    # model args and train lr
-    parser.add_argument(
-        "--hiddensize", type=int, default=200, help="hidden size for base model"
-    )
-    parser.add_argument(
-        "--batchsize", type=int, default=128, help="batch size for base model"
-    )
-    parser.add_argument(
-        "--dropout", type=float, default=0.5, help="dropout rate for base model"
-    )
-    parser.add_argument(
-        "--numlayers",
-        type=int,
-        choices=[1, 2, 3],
-        default=1,
-        help="number of layers in an RNN-based base model",
-    )
-    parser.add_argument(
-        "--modeltype",
-        type=str,
-        default="gru",
-        help="model architecture type for base model",
-    )
-    parser.add_argument(
-        "--lr", type=float, default=None, help="learning rate for model training"
-    )
+        # Log everything as a single message
+        log.info("\n".join(output))
 
-    # generator args
-    parser.add_argument("--joint", action="store_true", help="use joint generator")
-    parser.add_argument(
-        "--conditional", action="store_true", help="use conditional generator"
-    )
-
-    # dynamask args
-    parser.add_argument(
-        "--area", type=float, nargs="+", default=None, help="Dynamask Area"
-    )
-    parser.add_argument(
-        "--blurtype",
-        type=str,
-        choices=["gaussian", "fadema"],
-        default=None,
-        help="Dynamask blur type",
-    )
-    parser.add_argument(
-        "--deletion", type=bool, default=None, help="Run Dynamask in deletion mode"
-    )
-    parser.add_argument(
-        "--sizereg", type=int, default=None, help="Dynamask size regulator param"
-    )
-    parser.add_argument(
-        "--timereg", type=int, default=None, help="Dynamask time regulator param"
-    )
-    parser.add_argument(
-        "--loss",
-        type=str,
-        choices=["logloss", "ce"],
-        default=None,
-        help="Dynamask loss type",
-    )
-    parser.add_argument("--epoch", type=int, default=200, help="Dynamask Epochs")
-    parser.add_argument(
-        "--lastonly",
-        type=str,
-        default=None,
-        choices=["True", "False"],
-        help="Dynamask use last timestep only",
-    )
-
-    # WinIT args (and FIT args for samples)
-    parser.add_argument(
-        "--window", nargs="+", type=int, default=[10], help="WinIT window size"
-    )
-    parser.add_argument(
-        "--winitmetric",
-        type=str,
-        nargs="+",
-        choices=["kl", "js", "pd"],
-        default=["pd"],
-        help="WinIT metrics for divergence of distributions",
-    )
-    parser.add_argument(
-        "--usedatadist",
-        action="store_true",
-        help="Use samples from data distribution instead of generator to generate "
-        "masked features in WinIT",
-    )
-    parser.add_argument(
-        "--samples",
-        type=int,
-        default=-1,
-        help="Number of samples in generating masked features in  WinIT",
-    )
-    parser.add_argument("--top_p", type=float, default=0)
-
-    # carryforward_args
-    parser.add_argument(
-        "--forecastor",
-        type=str,
-        choices=["linear", "mlp"],
-        default="linear",
-        help="WinIT metrics for divergence of distributions",
-    )
-
-    parser.add_argument("--p", type=parse_p, default=-1.0, help="p for pseudo label")
-
-    # eval args
-    parser.add_argument(
-        "--maskseed",
-        type=int,
-        default=43814,
-        help="Seed for tie breaker on importance scores.",
-    )
-    parser.add_argument(
-        "--mask",
-        nargs="+",
-        # default=["point"],
-        default=["mam"],
-        help="Mask strategy",
-    )
-    parser.add_argument(
-        "--top",
-        type=int,
-        default=50,
-        help="Number of top X observations to mask per time series",
-    )
-    parser.add_argument(
-        "--toppc",
-        type=float,
-        default=0.05,
-        help="Percentage of top observations to mask in all time series.",
-    )
-    parser.add_argument(
-        "--drop",
-        nargs="+",
-        type=str,
-        default=["local"],
-        help="Masking strategy",
-    )
-    parser.add_argument(
-        "--aggregate",
-        nargs="+",
-        type=str,
-        choices=["mean", "max", "absmax"],
-        default=["mean"],
-        help="Aggregating methods for observations over windows.",
-    )
-    parser.add_argument(
-        "--numensemble",
-        type=int,
-        default=1,
-        help="Number of ensemble models",
-    )
-    # Add explainer arguments
-    parser.add_argument(
-        "--use_carryforward",
-        type=eval,
-        default=True,
-        help="Use carry-forward baseline for supported explainers",
-    )
-    return parser.parse_args()
+    finally:
+        # Restore original settings
+        for setting, value in original_settings.items():
+            pd.set_option(f"display.{setting}", value)
 
 
 if __name__ == "__main__":
@@ -740,24 +512,10 @@ if __name__ == "__main__":
                     else:
                         if error_code != 0:
                             save_failed = True
+        display_compact_dataframe(df)
         log.info(f"All done! Time elapsed: {time.time() - start_time}")
 
-        # Pretty print the results dataframe
-        pd.set_option('display.max_columns', None)  # Show all columns
-        pd.set_option('display.width', None)        # Auto-detect terminal width
-        pd.set_option('display.max_rows', 20)       # Show reasonable number of rows
-        pd.set_option('display.float_format', lambda x: '%.3f' % x)  # Format floats to 3 decimal places
-        
-        print("\nResults Summary:")
-        print("=" * 80)
-        print(df)
-        print("=" * 80)
-        
-        # Reset display options to default
-        pd.reset_option('display.max_columns')
-        pd.reset_option('display.width')
-        pd.reset_option('display.max_rows')
-        pd.reset_option('display.float_format')
+        # Replace the previous display code with function call
 
     except (Exception, KeyboardInterrupt) as e:
         if save_failed and len(all_df) > 0:

@@ -13,7 +13,7 @@ from matplotlib.font_manager import FontProperties
 
 from winit.dataloader import WinITDataset
 from winit.utils import aggregate_scores
-from winit.explainer.masker import FEATURE_MAP
+from winit.config import FEATURE_MAP
 
 
 class BoxPlotter:
@@ -66,8 +66,6 @@ class BoxPlotter:
 
         # Use self.plot_path directly as it's set from the command line argument
         base_path = pathlib.Path(str(self.plot_path))  # Convert to Path object
-        print(f"{base_path=}")
-
         for cv, importance_unaggregated in importances.items():
             importance_scores = aggregate_scores(
                 importance_unaggregated, aggregate_method
@@ -114,7 +112,7 @@ class BoxPlotter:
                             range(num_cols),
                             fontproperties=times_new_roman_label,
                             fontsize=10,
-                            rotation=90,
+                            # rotation=90,
                         )
                         ax.tick_params(axis="both", which="major", length=0)
 
@@ -465,7 +463,13 @@ def visualize_per_sample_attribution(
 
     # For each sample
     for sample_idx in range(batch_size):
-        sample_dir = os.path.join(save_dir, f"sample_{sample_idx}")
+        if sample_idx < 66:
+            continue
+
+        # Create sample directory
+        sample_dir = os.path.join(
+            save_dir, f"sample_{sample_idx:03d}"
+        )  # Use 3-digit padding
         os.makedirs(sample_dir, exist_ok=True)
 
         # For consecutive timesteps
@@ -491,13 +495,11 @@ def visualize_per_sample_attribution(
             values = np.zeros(len(curr_attrs) + 1)
             values[0] = cf_diff
             values[1:] = curr_attrs
-            feature_names_with_cf = ["Effective of Previous Timestamps"] + list(
-                feature_names
-            )
+            feature_names_with_cf = ["Delayed Effect"] + list(feature_names)
 
             # Sort by absolute attribution value
             order = np.argsort(np.abs(values))
-            active_mask = np.abs(values[order]) > 0.01
+            active_mask = np.abs(values[order]) >= 0.01
             order = order[active_mask]
             num_features = len(order)
 
@@ -542,32 +544,17 @@ def visualize_per_sample_attribution(
                         zorder=-1,
                     )
 
-                # Create arrow instead of rectangle
-                # Adjust arrow width and head width based on number of features
-                arrow_width = 0.8 if num_features > 1 else 0.4
-                head_width = 0.8 if num_features > 1 else 0.4
-                head_length = max(
-                    min(
-                        abs(sval) * (0.15 if num_features > 1 else 0.02),
-                        0.5 if num_features > 1 else 0.05,
-                    ),
-                    0.2 if num_features > 1 else 0.05,
-                )  # smaller head length for single feature
-
-                arrow = plt.arrow(
-                    loc,  # x start
-                    rng[i],  # y start
-                    sval,  # dx (length)
-                    0,  # dy
-                    width=arrow_width,  # arrow width
-                    head_width=head_width,  # head width
-                    head_length=head_length,  # adjusted head length
-                    length_includes_head=True,  # length includes arrow head
+                # Create rectangle instead of arrow
+                height = 0.8 if num_features > 1 else 0.4
+                rect = plt.Rectangle(
+                    (loc, rng[i] - height / 2),  # (x, y)
+                    sval,  # width
+                    height,  # height
                     facecolor=color,
                     edgecolor="none",
                 )
 
-                ax.add_patch(arrow)
+                ax.add_patch(rect)
 
                 # Add value label
                 txt_obj = plt.text(
@@ -583,7 +570,7 @@ def visualize_per_sample_attribution(
 
                 # Handle text overflow
                 text_bbox = txt_obj.get_window_extent(renderer=renderer)
-                rect_bbox = arrow.get_window_extent(renderer=renderer)
+                rect_bbox = rect.get_window_extent(renderer=renderer)
                 if text_bbox.width > rect_bbox.width:
                     txt_obj.remove()
                     if sval >= 0:
@@ -691,17 +678,22 @@ def visualize_per_sample_attribution(
 
             # Find the last time where any feature was observed (mask sum > 0)
             last_observed_time = -1
-            mask_numpy = mask_test[i].cpu().numpy() if torch.is_tensor(mask_test) else mask_test[i]
-            
-            for prev_t in range(t-1, -1, -1):
+            mask_numpy = (
+                mask_test[i].cpu().numpy()
+                if torch.is_tensor(mask_test)
+                else mask_test[i]
+            )
+
+            for prev_t in range(t - 1, -1, -1):
                 if np.sum(mask_numpy[:, prev_t]) > 0:
                     last_observed_time = prev_t
                     break
 
             # Format title with the last observed time
-            title_time = last_observed_time if last_observed_time != -1 else t-1
+            title_time = last_observed_time if last_observed_time != -1 else t - 1
+            print(f"{last_observed_time=} {t=}")
             plt.title(
-                f"MAES: {base_value:.2f} (t{title_time}) → {predictions[t, sample_idx]:.2f} (t{t}) | Difference = {pred_diff:+.2f}",
+                f"MAES: {base_value:.2f} → {predictions[t, sample_idx]:.2f} (Timestep = {t}) Difference = {pred_diff:+.2f}",
                 fontproperties=times_new_roman_title,
             )
 
@@ -726,7 +718,7 @@ def visualize_per_sample_attribution(
 
             plt.tight_layout()
 
-            save_path = os.path.join(sample_dir, f"change_{t-1}_to_{t}.png")
+            save_path = os.path.join(sample_dir, f"sample_{sample_idx:03d}_{t:03d}.png")
             print(f"Saving plot to: {save_path}")
             plt.savefig(
                 save_path,
@@ -752,171 +744,501 @@ def visualize_temporal_evolution(
         masks = masks.cpu().numpy()
     predictions = np.round(predictions * 100, 2)
 
+    print(f"{predictions=}")
+    print(f"{predictions.shape=}")
+
     # Set up fonts with increased sizes
     font_path = "scripts/Times New Roman.ttf"
-    TITLE_SIZE = 20
-    LEGEND_SIZE = 16
-    LABEL_SIZE = 14
+    TITLE_SIZE = 48
+    LEGEND_SIZE = 18
+    LABEL_SIZE = 24
+    FEATURE_LEGEND_SIZE = 24
 
     times_new_roman_title = FontProperties(fname=font_path, size=TITLE_SIZE)
     times_new_roman_legend = FontProperties(fname=font_path, size=LEGEND_SIZE)
     times_new_roman_label = FontProperties(fname=font_path, size=LABEL_SIZE)
+    times_new_roman_feature_legend = FontProperties(
+        fname=font_path, size=FEATURE_LEGEND_SIZE
+    )
 
-    # Define feature groups
-    vital_signs = feature_names[:6]
-    clinical_scores = feature_names[6:12]
-    lab_values = feature_names[12:]
-
-    # Single unified color palette for all feature groups
+    # Color palette
     base_colors = [
-        "#000000",  # Black
-        "#D62728",  # Red
-        "#1F77B4",  # Blue
-        "#2CA02C",  # Green
-        "#FF7F0E",  # Orange
-        "#9467BD",  # Purple
+        "#000000",  # Black (PULSE)
+        "#1A1A1A",  # Dark Gray (RESP)
+        "#D62728",  # Bright Red (SBP)
+        "#FF9896",  # Light Red (DBP)
+        "#2CA02C",  # Dark Green (TEMP)
+        "#98DF8A",  # Light Green (SpO2)
+        "#1F77B4",  # Dark Blue (GCS)
+        "#AEC7E8",  # Light Blue (BILIRUBIN)
+        "#FF7F0E",  # Dark Orange (LACTATE)
+        "#FFBB78",  # Light Orange (CREATININE)
+        "#9467BD",  # Dark Purple (PLATELET)
+        "#C5B0D5",  # Light Purple (APH)
+        "#8C564B",  # Dark Brown (SODIUM)
+        "#C49C94",  # Light Brown (POTASSIUM)
+        "#E377C2",  # Dark Pink (HEMATOCRIT)
+        "#F7B6D2",  # Light Pink (WBC)
+        "#7F7F7F",  # Dark Gray (HCO3)
+        "#C7C7C7",  # Light Gray (CRP)
     ]
 
-    # Use the same colors for all groups
-    color_palettes = {
-        "vital_signs": base_colors,
-        "clinical_scores": base_colors,
-        "lab_values": base_colors
-    }
-
-    # MAES plot color - using a distinctive color not used in other plots
     MAES_COLOR = "#1F4D78"  # Navy blue for MAES plot
 
     os.makedirs(save_dir, exist_ok=True)
-    fixed_time_points = np.arange(49)  # 0 to 48
 
-    # For each sample
     for sample_idx in range(feature_values.shape[0]):
-        sample_dir = os.path.join(save_dir, f"sample_{sample_idx}")
-        os.makedirs(sample_dir, exist_ok=True)
+        sample_dir = os.path.join(save_dir, f"sample_{sample_idx:03d}")
+        if not os.path.exists(sample_dir):
+            os.makedirs(sample_dir)
 
-        # Create figure with 2x2 subplots
-        fig, ((ax1, ax2), (ax3, ax4)) = plt.subplots(2, 2, figsize=(16, 16))
-        time_points = np.arange(feature_values.shape[2])
+        for end_time in range(1, feature_values.shape[2]):
+            print(f"{sample_idx=} {end_time=}")
+            print(f"{predictions[end_time, sample_idx]=} {predictions[end_time - 1, sample_idx]=}")
+            if (
+                predictions[end_time, sample_idx]
+                == predictions[end_time - 1, sample_idx]
+            ):
+                continue
 
-        # Track which timesteps have any observed features
-        valid_timesteps = np.zeros(len(time_points), dtype=bool)
+            # Create figure with wider aspect ratio for side-by-side plots
+            fig = plt.figure(figsize=(36, 10))  # Keep overall figure size
 
-        # Plot each group
-        for group_idx, (ax, group, title, palette_key) in enumerate([
-            (ax1, vital_signs, "Vital Signs", "vital_signs"),
-            (ax2, clinical_scores, "Clinical Scores", "clinical_scores"),
-            (ax3, lab_values, "Laboratory Values", "lab_values"),
-        ]):
-            feature_colors = color_palettes[palette_key]
+            # Create GridSpec with side-by-side layout and less spacing
+            gs = plt.GridSpec(
+                1, 2, width_ratios=[1, 1], wspace=0.1
+            )  # Reduced wspace from 0.3 to 0.2
 
-            for feat_idx, feature in enumerate(group):
+            # Create subplots with GridSpec
+            ax1 = fig.add_subplot(gs[0])
+            ax2 = fig.add_subplot(gs[1])
+
+            time_points = np.arange(end_time + 1)  # Only up to current timestep
+            valid_timesteps = np.zeros(len(time_points), dtype=bool)
+
+            # Collect valid timesteps up to current time
+            for feat_idx, feature in enumerate(feature_names):
                 feat_idx_data = FEATURE_MAP[feature]
-                feature_data = feature_values[sample_idx, feat_idx_data, :]
-                mask_data = masks[sample_idx, feat_idx_data, :]
-                
-                # Update valid timesteps tracking
+                mask_data = masks[sample_idx, feat_idx_data, : end_time + 1]
                 valid_timesteps = valid_timesteps | (mask_data > 0)
-                
-                # Only plot points where mask is 1
-                masked_time_points = time_points[mask_data > 0]
-                masked_feature_data = feature_data[mask_data > 0]
-                
-                if len(masked_time_points) > 0:
-                    ax.plot(
-                        masked_time_points,
-                        masked_feature_data,
+
+            # Plot MAES predictions up to current time
+            valid_time_points = time_points[valid_timesteps]
+            valid_pred_data = predictions[: end_time + 1, sample_idx][valid_timesteps]
+
+            if len(valid_time_points) > 0:
+                ax1.plot(
+                    valid_time_points,
+                    valid_pred_data,
+                    color=MAES_COLOR,
+                    linewidth=2,
+                    marker="o",
+                    markersize=6,
+                    markeredgecolor="white",
+                    markeredgewidth=1,
+                    zorder=2,
+                    label="MAES",
+                )
+
+            # MAES plot styling
+            ax1.set_title("MAES", fontproperties=times_new_roman_title, y=1.2)
+            ax1.set_xlabel("Timestep", fontproperties=times_new_roman_label)
+            ax1.grid(True, linestyle="--", alpha=0.3, color="gray")
+            ax1.set_axisbelow(True)
+            ax1.set_ylim(-10, 110)
+            ax1.set_xlim(-1, 49)
+            ax1.set_xticks(valid_time_points)
+            ax1.set_xticklabels(valid_time_points, fontproperties=times_new_roman_label)
+
+            # Plot features up to current time
+            lines = []
+            labels = []
+            for feat_idx, feature in enumerate(feature_names):
+                feat_idx_data = FEATURE_MAP[feature]
+                mask_data = masks[sample_idx, feat_idx_data, : end_time + 1]
+                feature_data = feature_values[sample_idx, feat_idx_data, : end_time + 1]
+
+                valid_points = mask_data > 0
+                if np.any(valid_points):
+                    line = ax2.plot(
+                        time_points[valid_points],
+                        feature_data[valid_points],
                         label=feature,
                         marker="o",
                         markersize=6,
                         linewidth=2,
-                        color=feature_colors[feat_idx],
-                        markeredgecolor='white',
+                        color=base_colors[feat_idx],
+                        markeredgecolor="white",
                         markeredgewidth=1,
-                        zorder=len(group)-feat_idx,
-                    )
+                    )[0]
+                    lines.append(line)
+                    labels.append(feature)
 
-            # Set y-axis limits for features [-0.1, 1.1]
-            ax.set_ylim(-0.1, 1.1)
-            
-            # Set fixed x-axis limits and ticks
-            ax.set_xlim(-1, 49)  # Slightly wider than data range for padding
-            ax.set_xticks(fixed_time_points)
-            ax.set_xticklabels(fixed_time_points, 
-                              fontproperties=times_new_roman_label,
-                              rotation=90)
-            
-            ax.set_xlabel("Timestep", fontproperties=times_new_roman_label)
-            ax.grid(True, linestyle="--", alpha=0.3, color='gray')
-            ax.set_axisbelow(True)
-            
-            # Legend with increased font size and reduced spacing
-            legend = ax.legend(
-                prop=times_new_roman_legend,
-                bbox_to_anchor=(0, 1.02, 1, 0.02),
-                loc="lower left",
-                mode="expand",
-                ncol=3,
-                frameon=False
+            # Features plot styling
+            ax2.set_title(
+                "Features", fontproperties=times_new_roman_title, y=1.3
+            )  # Increased y from 1.1 to 1.3
+            ax2.set_xlabel("Timestep", fontproperties=times_new_roman_label)
+            ax2.grid(True, linestyle="--", alpha=0.3, color="gray")
+            ax2.set_axisbelow(True)
+            ax2.set_ylim(-0.1, 1.1)
+            ax2.set_xlim(-1, 49)
+            ax2.set_xticks(valid_time_points)
+            ax2.set_xticklabels(valid_time_points, fontproperties=times_new_roman_label)
+
+            # Add legend
+            if lines:
+                ax2.legend(
+                    lines,
+                    labels,
+                    prop=times_new_roman_feature_legend,
+                    bbox_to_anchor=(0.5, 1.3),  # Keep legend position below title
+                    loc="upper center",
+                    ncol=6,
+                    frameon=False,
+                )
+
+            # Set consistent styling for both axes
+            for ax in [ax1, ax2]:
+                ax.tick_params(axis="both", which="major", labelsize=LEGEND_SIZE)
+                for tick in ax.get_xticklabels():
+                    tick.set_fontproperties(times_new_roman_label)
+                for tick in ax.get_yticklabels():
+                    tick.set_fontproperties(times_new_roman_legend)
+                ax.spines["top"].set_visible(False)
+                ax.spines["right"].set_visible(False)
+
+            # Adjust positions of subplots for side-by-side layout
+            pos1 = ax1.get_position()
+            pos2 = ax2.get_position()
+
+            # Make each subplot wider by adjusting position and width
+            ax1.set_position(
+                [pos1.x0 - 0.08, pos1.y0, pos1.width + 0.1, pos1.height]
+            )  # Increased width and adjusted position
+            ax2.set_position(
+                [pos2.x0 + 0.02, pos2.y0, pos2.width + 0.1, pos2.height]
+            )  # Increased width and adjusted position
+
+            save_path = os.path.join(
+                sample_dir,
+                f"sample_{sample_idx:03d}_temporal_evolution_upto_{end_time:03d}.png",
             )
+            print(f"Saving temporal plot to: {save_path}")
+            plt.savefig(save_path, bbox_inches="tight", dpi=300)
+            plt.close()
 
-            # Set y-axis label size
-            ax.tick_params(axis='y', labelsize=LEGEND_SIZE)
-            for tick in ax.get_yticklabels():
-                tick.set_fontproperties(times_new_roman_legend)
 
-        # Plot predictions only where features are observed
-        pred_data = predictions[:, sample_idx]
-        valid_time_points = time_points[valid_timesteps]
-        valid_pred_data = pred_data[valid_timesteps]
+# import os
+# import pickle
+# import numpy as np
+# import torch
+# import pandas as pd
+# import matplotlib.pyplot as plt
+# from datetime import datetime
 
-        if len(valid_time_points) > 0:
-            ax4.plot(
-                valid_time_points,
-                valid_pred_data,
-                color=MAES_COLOR,
-                linewidth=2,
-                marker="o",
-                markersize=6,
-                markeredgecolor='white',
-                markeredgewidth=1,
-                zorder=2,
-                label="MAES"
-            )
 
-        # Align MAES title with other plots' legends
-        ax4.set_title("MAES", fontproperties=times_new_roman_title, pad=40)
-        ax4.set_xlabel("Timestep", fontproperties=times_new_roman_label)
-        ax4.grid(True, linestyle="--", alpha=0.3, color='gray')
-        ax4.set_axisbelow(True)
+# def load_attribution_data(pid):
+#     """Load attribution data for a given patient ID from shap directory"""
+#     shap_dir = (
+#         "/nfs/potter/shared/for_andy/score_delta_model_result/score_delta_shap_pos"
+#     )
+#     shap_file = f"{pid}.pkl"
+#     shap_path = os.path.join(shap_dir, shap_file)
 
-        # Set y-axis limits for MAES
-        ax4.set_ylim(0, 100)
-        
-        # Set fixed x-axis limits and ticks for MAES plot
-        ax4.set_xlim(-1, 49)
-        ax4.set_xticks(fixed_time_points)
-        ax4.set_xticklabels(fixed_time_points, 
-                           fontproperties=times_new_roman_label,
-                           rotation=90)
+#     try:
+#         with open(shap_path, "rb") as f:
+#             attribution_data = pickle.load(f)
+#         return attribution_data
+#     except Exception as e:
+#         print(f"Error loading attribution data for {pid}: {e}")
+#         return None
 
-        # Set y-axis label size for MAES plot
-        ax4.tick_params(axis='y', labelsize=LEGEND_SIZE)
-        for tick in ax4.get_yticklabels():
-            tick.set_fontproperties(times_new_roman_legend)
 
-        # Set consistent styling for all axes
-        for ax in [ax1, ax2, ax3, ax4]:
-            ax.tick_params(axis='x', labelsize=LABEL_SIZE)
-            for tick in ax.get_xticklabels():
-                tick.set_fontproperties(times_new_roman_label)
-            
-            ax.spines['top'].set_visible(False)
-            ax.spines['right'].set_visible(False)
+# def process_ts_data(all_data):
+#     """
+#     Process time series data from last_v/ti/ty and rest_v/ti/ty.
+#     Returns integrated data for the last 49 timesteps using forward/backward fill.
+#     """
+#     # Extract components
+#     last_v = np.array(all_data["last_v"])
+#     last_ti = np.array(all_data["last_ti"])
+#     last_ty = np.array(all_data["last_ty"])
 
-        plt.tight_layout()
+#     rest_v = np.array(all_data["rest_v"])
+#     rest_ti = np.array(all_data["rest_ti"])
+#     rest_ty = np.array(all_data["rest_ty"])
 
-        save_path = os.path.join(sample_dir, "temporal_evolution.png")
-        print(f"Saving temporal plot to: {save_path}")
-        plt.savefig(save_path, bbox_inches="tight", dpi=300)
-        plt.close()
+#     print(
+#         f"Shapes - last_v: {last_v.shape}, last_ti: {last_ti.shape}, last_ty: {last_ty.shape}"
+#     )
+#     print(
+#         f"Shapes - rest_v: {rest_v.shape}, rest_ti: {rest_ti.shape}, rest_ty: {rest_ty.shape}"
+#     )
+
+#     batch_size = len(last_v)
+#     x_test = np.zeros(
+#         (batch_size, 18, 49)
+#     )  # Note: transposed from original for consistency
+#     mask_test = np.zeros((batch_size, 18, 49))
+
+#     # Reshape rest data
+#     rest_v = rest_v.reshape(batch_size, -1)
+#     rest_ti = rest_ti.reshape(batch_size, -1)
+#     rest_ty = rest_ty.reshape(batch_size, -1)
+
+#     for idx in range(batch_size):
+#         # Process last data
+#         lv, lti, lty = last_v[idx], last_ti[idx], last_ty[idx]
+#         mask = lty != -1
+#         lv, lti, lty = lv[mask], lti[mask], lty[mask]
+
+#         # Process rest data
+#         rv = rest_v[idx]
+#         rti = rest_ti[idx]
+#         rty = rest_ty[idx]
+#         mask = rty != -1
+#         rv, rti, rty = rv[mask], rti[mask], rty[mask]
+
+#         # Create frame for data
+#         np_arr_frame = np.full((73, 18), np.nan)
+
+#         # Fill rest data
+#         valid_indices = rti < 73
+#         rti = rti[valid_indices].astype(int)
+#         rty = rty[valid_indices].astype(int)
+#         rv = rv[valid_indices]
+#         np_arr_frame[rti, rty] = rv
+
+#         # Fill last data
+#         if len(lti) > 0:
+#             valid_indices = lti < 73
+#             lti = lti[valid_indices].astype(int)
+#             lty = lty[valid_indices].astype(int)
+#             lv = lv[valid_indices]
+#             np_arr_frame[lti, lty] = lv
+
+#         # Forward and backward fill
+#         filled_arr = (
+#             pd.DataFrame(np_arr_frame)
+#             .fillna(method="ffill")
+#             .fillna(method="bfill")
+#             .values[-49:]
+#         )
+
+#         # Transpose to match expected shape (18, 49)
+#         x_test[idx] = filled_arr.T
+#         mask_test[idx] = ~np.isnan(filled_arr.T)
+
+#     return x_test, mask_test
+
+
+# def get_batch_predictions_and_attributions(pids):
+#     """Collect predictions and attributions for all samples in batch"""
+#     all_preds = []
+#     all_prev_preds = []
+#     all_delayed = []
+#     all_attributions = []
+#     all_pred_counts = []  # Store number of predictions per sample
+
+#     for pid in pids:
+#         attribution_data = load_attribution_data(pid)
+#         if attribution_data is not None:
+#             if (
+#                 "current_output" in attribution_data
+#                 and "delayed_effect" in attribution_data
+#             ):
+#                 preds = attribution_data["current_output"]
+#                 prev_preds = attribution_data["previous_output"]
+#                 delayed = attribution_data["delayed_effect"]
+#                 if len(preds) > 0:
+#                     all_preds.append(preds)
+#                     all_prev_preds.append(prev_preds)
+#                     all_delayed.append(delayed)
+#                     all_pred_counts.append(len(preds))
+
+#                     if "dynamic_feature_importance" in attribution_data:
+#                         all_attributions.append(
+#                             attribution_data["dynamic_feature_importance"]
+#                         )
+
+#     return all_preds, all_prev_preds, all_delayed, all_attributions, all_pred_counts
+
+
+# def process_pickle_data(
+#     directory_or_file="/nfs/potter/shared/for_andy/score_delta_model_result/pos_set_sample",
+#     single_file=None,
+#     feature_names=None,
+#     FEATURE_MAP=None,
+#     save_dir="",
+# ):
+#     """Import and process pickle files for visualization."""
+#     # Load sample data
+#     if single_file:
+#         file_path = single_file
+#     elif os.path.isfile(directory_or_file):
+#         file_path = directory_or_file
+#     else:
+#         directory_path = directory_or_file
+#         pickle_files = [f for f in os.listdir(directory_path) if f.endswith(".pkl")]
+#         if not pickle_files:
+#             print(f"No pickle files found in {directory_path}.")
+#             return None
+#         file_path = os.path.join(directory_path, pickle_files[0])
+
+#     try:
+#         with open(file_path, "rb") as f:
+#             all_data = pickle.load(f)
+#     except Exception as e:
+#         print(f"Error loading sample data: {e}")
+#         return None
+
+#     # Extract patient IDs
+#     pids = all_data.get("pid", [])
+#     if not pids:
+#         print("No patient IDs found in sample data")
+#         return None
+
+#     # Process time series data
+#     x_test, mask_test = process_ts_data(all_data)
+#     if x_test is None or mask_test is None:
+#         return None
+
+#     # Get feature names
+#     if feature_names is None and FEATURE_MAP is not None:
+#         feature_names = list(FEATURE_MAP.keys())
+#     if feature_names is None:
+#         feature_names = [f"Feature {i}" for i in range(x_test.shape[1])]
+
+#     # Process all predictions and attributions in batch
+#     all_preds, all_prev_preds, all_delayed, all_attributions, pred_counts = (
+#         get_batch_predictions_and_attributions(pids)
+#     )
+
+#     all_preds, all_prev_preds, all_delayed, all_attributions = (
+#         np.array(all_preds),
+#         np.array(all_prev_preds),
+#         np.array(all_delayed),
+#         np.array(all_attributions),
+#     )
+    
+#     import pdb; pdb.set_trace()
+
+#     # # Create output directory for each sample
+#     # for i, (preds, prev_preds, delayed, attributions, n_preds) in enumerate(
+#     #     zip(all_preds, all_prev_preds, all_delayed, all_attributions, pred_counts)
+#     # ):
+#     #     sample_dir = os.path.join(save_dir, f"sample_{pids[i]}")
+#     #     os.makedirs(sample_dir, exist_ok=True)
+
+#     #     preds, prev_preds, delayed, attributions, n_preds = (
+#     #         np.array(preds),
+#     #         np.array(prev_preds),
+#     #         np.array(delayed),
+#     #         np.array(attributions),
+#     #         np.array(n_preds),
+#     #     )
+
+#     #     print(f"\nProcessing sample {pids[i]}:")
+#     #     print(f"Number of prediction points: {n_preds}")
+
+#     #     # import pdb; pdb.set_trace()
+
+#     #     # Clip prediction values
+#     #     vis_orig_preds = preds
+#     #     all_prev_preds = prev_preds
+#     #     carry_preds = preds - delayed
+
+#     #     # Reshape predictions for visualization (timesteps, samples)
+#     #     n_timesteps = x_test.shape[2]  # Should be 49
+#     #     vis_orig_preds_reshaped = vis_orig_preds
+#     #     vis_carry_preds_reshaped = vis_carry_preds
+
+#     #     # import pdb; pdb.set_trace()
+
+#     #     print(f"Reshaped predictions shape: {vis_orig_preds_reshaped.shape}")
+
+#     all_carry_preds = np.array(all_preds) - np.array(all_delayed)
+
+#     visualize_temporal_evolution(
+#         feature_values=x_test,
+#         masks=mask_test,
+#         predictions=all_preds,
+#         feature_names=feature_names,
+#         save_dir=save_dir,
+#     )
+
+#     visualize_per_sample_attribution(
+#         attributions=all_attributions,
+#         predictions=all_preds,
+#         carry_forward_predictions=all_carry_preds,
+#         mask_test=mask_test,
+#         feature_names=feature_names,
+#         save_dir=save_dir,
+#     )
+
+#     # Process static features and labels
+#     static_test = (
+#         np.array(all_data.get("age", [])).reshape(-1, 1) if "age" in all_data else None
+#     )
+#     y_test = np.array(all_data.get("label", [])) if "label" in all_data else None
+
+#     # Convert to tensors
+#     x_test_tensor = torch.tensor(x_test)
+#     mask_test_tensor = torch.tensor(mask_test)
+#     delta_test_tensor = torch.ones_like(x_test_tensor)
+#     static_test_tensor = torch.tensor(static_test) if static_test is not None else None
+
+#     # Flatten predictions for return value
+#     orig_preds = np.concatenate(all_preds)
+#     new_preds = orig_preds.copy()
+
+#     return (
+#         x_test_tensor,
+#         mask_test_tensor,
+#         delta_test_tensor,
+#         static_test_tensor,
+#         x_test,
+#         mask_test,
+#         delta_test_tensor.numpy(),
+#         static_test,
+#         orig_preds,
+#         new_preds,
+#         y_test,
+#         all_data,
+#     )
+
+
+# def process_all_samples():
+#     # Set up directories
+#     base_dir = "/nfs/potter/shared/for_andy/score_delta_model_result"
+#     sample_dir = f"{base_dir}/pos_set_sample"
+#     output_base_dir = "plots/marcus"
+
+#     # Create output directory if it doesn't exist
+#     os.makedirs(output_base_dir, exist_ok=True)
+
+#     # Get list of all pickle files
+#     pickle_files = [f for f in os.listdir(sample_dir) if f.endswith(".pkl")]
+
+#     for pkl_file in pickle_files:
+#         # Get patient ID from filename
+#         pid = pkl_file.replace(".pkl", "")
+#         print(f"\nProcessing patient {pid}")
+
+#         # Create patient-specific output directory
+#         patient_output_dir = os.path.join(output_base_dir, pid)
+#         os.makedirs(patient_output_dir, exist_ok=True)
+
+#         # Process the patient's data
+#         process_pickle_data(
+#             single_file=os.path.join(sample_dir, pkl_file),
+#             FEATURE_MAP=FEATURE_MAP,
+#             save_dir=patient_output_dir,
+#         )
+
+#     print("\nProcessing completed. Results saved in:", output_base_dir)
+
+
+# if __name__ == "__main__":
+#     process_all_samples()

@@ -5,74 +5,7 @@ from typing import Dict, Tuple
 import numpy as np
 
 from winit.utils import aggregate_scores
-
-FEATURE_MAP = {
-    "PULSE": 0,
-    "RESP": 1,
-    "SBP": 2,
-    "DBP": 3,
-    "TEMP": 4,
-    "SpO2": 5,
-    "GCS": 6,
-    "BILIRUBIN": 7,
-    "LACTATE": 8,
-    "CREATININE": 9,
-    "PLATELET": 10,
-    "APH": 11,
-    "SODIUM": 12,
-    "POTASSIUM": 13,
-    "HEMATOCRIT": 14,
-    "WBC": 15,
-    "HCO3": 16,
-    "CRP": 17,
-}
-
-FEATURE_RANGE = {
-    "PULSE": (0, 300),
-    "RESP": (0, 120),
-    "SBP": (0, 300),
-    "DBP": (0, 300),
-    "TEMP": (25, 50),
-    "SpO2": (0, 100),  # Changed from SPO2 to SpO2
-    "GCS": (3, 15),
-    "BILIRUBIN": (0, 75),
-    "LACTATE": (0, 20),
-    "CREATININE": (0, 20),
-    "PLATELET": (0, 1000),
-    "APH": (0, 14),  # Changed from PH to APH
-    "SODIUM": (0, 500),
-    "POTASSIUM": (0, 15),
-    "HEMATOCRIT": (0, 100),
-    "WBC": (0, 100),
-    "HCO3": (0, 100),
-    "CRP": (0, 900),
-}
-
-# Normalize the normal values using feature ranges
-NORMAL_VALUE = {
-    feature: (value - FEATURE_RANGE[feature][0])
-    / (FEATURE_RANGE[feature][1] - FEATURE_RANGE[feature][0])
-    for feature, value in {
-        "PULSE": 80,  # Median of 60-100 bpm
-        "RESP": 16,  # Median of 12-20 breaths/min
-        "SBP": 105,  # Median of 90-120 mmHg
-        "DBP": 70,  # Median of 60-80 mmHg
-        "TEMP": 37,  # Median of 36.5-37.5°C
-        "SpO2": 100.0,
-        "GCS": 15,
-        "BILIRUBIN": 0.6,
-        "LACTATE": 0.7,
-        "CREATININE": 0.8,
-        "PLATELET": 300,
-        "APH": 7.4,
-        "SODIUM": 140,
-        "POTASSIUM": 4.2,
-        "HEMATOCRIT": 45,
-        "WBC": 7,
-        "HCO3": 24,
-        "CRP": 1.5,
-    }.items()
-}
+from winit.config import FEATURE_MAP, NORMAL_VALUE
 
 
 class Masker:
@@ -189,6 +122,10 @@ class Masker:
 
             self.start_masked_count[cv] = importance_mask
             self.all_masked_count[cv] = importance_mask
+
+            print(f"Masking stats for CV {cv}:")
+            print(f"  Start masked count: {np.sum(self.start_masked_count[cv])}")
+            print(f"  All masked count: {np.sum(self.all_masked_count[cv])}")
 
         return new_xs, new_masks, importance_masks
 

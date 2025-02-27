@@ -180,8 +180,27 @@ modelformat_list = ["SEFT", "MTAND"]
 #     "dynamaskset",
 # ]
 explainer_list = [
-    "deeplift", "gradientshap", "ig", "fo", "afo", "fit", "dynamask", "winit", "winitsetzero", "winitsetzerolong", "winitsetcf", "fitsetzero", "fitsetcf", "fozero", "afogen", "afoensemble", "gradientshapensemble", "igensemble",
-    "gradientshap_carryforward", "deeplift_carryforward", "ig_carryforward",
+    "deeplift",
+    "gradientshap",
+    "ig",
+    "fo",
+    "afo",
+    "fit",
+    "dynamask",
+    "winit",
+    "winitsetzero",
+    "winitsetzerolong",
+    "winitsetcf",
+    "fitsetzero",
+    "fitsetcf",
+    "fozero",
+    "afogen",
+    "afoensemble",
+    "gradientshapensemble",
+    "igensemble",
+    "gradientshap_carryforward",
+    "deeplift_carryforward",
+    "ig_carryforward",
 ]
 
 for modeltype, modelformat in zip(modeltype_list, modelformat_list):

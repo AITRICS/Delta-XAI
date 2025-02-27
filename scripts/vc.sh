@@ -1,16 +1,14 @@
-test_vc() {
+test_vc_small() {
     data=vitalcare
     datapath=data/vc/vital_care_small
     modeltype=lstm_vc
     plotpath=plots/vital_care_small
     ckptpath=ckpt
     cv=0
-    # num_ensemble=10
     num_ensemble=1
 
-    # explainer_list="ig deeplift gradientshap fo afo fitcf winitcf shapley shapley_time ig_time deeplift_time"
-    # explainer_list="shapley_time"
-    explainer_list="ig"
+    # explainer_list="shapley lime kernelshap ig deeplift fo afo fit winit shapley_time ig_time"
+    explainer_list="afo"
     for explainer in ${explainer_list}; do
         CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
             --eval \
@@ -20,8 +18,11 @@ test_vc() {
             --modeltype ${modeltype} \
             --ckptpath ${ckptpath} \
             --explainer ${explainer} \
-            --logfile ${data}_${explainer}_init_vc_small \
-            --resultfile ${data}_${explainer}_init_vc_small \
+            --logpath logs/new_vc_small \
+            --outpath output/new_vc_small \
+            --plotpath plots/new_vc_small \
+            --logfile ${data}_${explainer}_init_vc_new_vc_small \
+            --resultfile ${data}_${explainer}_init_vc_new_vc_small \
             --plotpath ${plotpath} \
             --testbs 2000 \
             --numensemble ${num_ensemble} \
@@ -30,6 +31,74 @@ test_vc() {
         i=$((i + 1))
     done
 }
+
+test_vc() {
+    data=vitalcare
+    datapath=data/vc/vital_care
+    modeltype=lstm_vc
+    plotpath=plots/vital_care
+    ckptpath=ckpt
+    cv=0
+    # num_ensemble=10
+    num_ensemble=1
+
+    # explainer_list="shapley lime kernelshap ig deeplift fo afo fit winit shapley_time ig_time"
+    # explainer_list="lime deeplift fo afo"
+    explainer_list="shapley_time ig_time deeplift_time"
+    for explainer in ${explainer_list}; do
+        CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
+            --eval \
+            --cv ${cv} \
+            --data ${data} \
+            --datapath ${datapath} \
+            --modeltype ${modeltype} \
+            --ckptpath ${ckptpath} \
+            --explainer ${explainer} \
+            --logpath logs/new_vc \
+            --outpath output/new_vc \
+            --plotpath plots/new_vc \
+            --logfile ${data}_${explainer}_init_vc_new_vc \
+            --resultfile ${data}_${explainer}_init_vc_new_vc \
+            --testbs 2000 \
+            --numensemble ${num_ensemble} \
+            2>&1 &
+        wait_n
+        i=$((i + 1))
+    done
+}
+
+vis() {
+    data=vitalcare
+    datapath=data/vc/vital_care
+    modeltype=lstm_vc
+    plotpath=plots/vital_care
+    ckptpath=ckpt
+    cv=0
+    # num_ensemble=10
+    num_ensemble=1
+
+    # explainer_list="shapley_time"
+    explainer_list="shapley lime kernelshap ig deeplift fo afo fit winit shapley_time ig_time deeplift_time"
+    for explainer in ${explainer_list}; do
+        CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.plot \
+            --eval \
+            --cv ${cv} \
+            --data ${data} \
+            --datapath ${datapath} \
+            --modeltype ${modeltype} \
+            --ckptpath ${ckptpath} \
+            --explainer ${explainer} \
+            --plotpath plots/new_vc_marcus \
+            --logfile ${data}_${explainer}_init_vc_new_vc_marcus \
+            --resultfile ${data}_${explainer}_init_vc_new_vc_marcus \
+            --testbs 2000 \
+            --numensemble ${num_ensemble} \
+            2>&1 &
+        wait_n
+        i=$((i + 1))
+    done
+}
+
 
 wait_n() {
     background=($(jobs -p))
@@ -41,7 +110,8 @@ wait_n() {
 
 GPUS=(0 1 2 3 4 5 6 7)
 NUM_GPUS=${#GPUS[@]}
-i=0
+i=5
 num_max_jobs=10
 
+# test_vc_small
 test_vc

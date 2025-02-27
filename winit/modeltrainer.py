@@ -7,12 +7,27 @@ from typing import Dict
 
 import numpy as np
 import torch
-from sklearn.metrics import roc_auc_score, recall_score, precision_score, f1_score, average_precision_score
+from sklearn.metrics import (
+    roc_auc_score,
+    recall_score,
+    precision_score,
+    f1_score,
+    average_precision_score,
+)
 from torch.optim import Optimizer
 from torch.utils.data import DataLoader, TensorDataset
 
 from winit.dataloader import WinITDataset
-from winit.models import TorchModel, StateClassifier, ConvClassifier, mTAND, SeFT, TransformerGRUD, LSTM_VC, EnsembleModel
+from winit.models import (
+    TorchModel,
+    StateClassifier,
+    ConvClassifier,
+    mTAND,
+    SeFT,
+    TransformerGRUD,
+    LSTM_VC,
+    EnsembleModel,
+)
 from winit.utils import resolve_device
 
 
@@ -89,8 +104,6 @@ class ModelTrainer:
         self.model_type = model_type
         self.model: TorchModel | None = None
         self.num_ensemble = num_ensemble
-        print(f"{self.num_classes=}")
-        print(f"{self.num_ensemble=}")
 
         if model_type in ["GRU", "LSTM"] or model_type is None:
             self.model = StateClassifier(
@@ -128,8 +141,9 @@ class ModelTrainer:
             self.model = TransformerGRUD()
         elif model_type == "LSTM_VC":
             model_list = []
-            num_ensemble = getattr(self, 'num_ensemble', 10)  # Default number of ensemble models
-            print(f"{num_ensemble=}")
+            num_ensemble = getattr(
+                self, "num_ensemble", 1
+            )  # Default number of ensemble models
             for _ in range(num_ensemble):
                 model = LSTM_VC(
                     feature_size=self.feature_size,
@@ -146,9 +160,7 @@ class ModelTrainer:
                 device=self.device,
             )
         else:
-            raise ValueError(
-                f"Invalid model type ({model_type})."
-            )
+            raise ValueError(f"Invalid model type ({model_type}).")
 
         self.verbose_eval = verbose_eval
         self.early_stopping = early_stopping
@@ -239,15 +251,18 @@ class ModelTrainer:
         Load the model for the file.
         """
         for i in range(len(self.model.model_list)):
-            checkpoint = torch.load(f"ckpt/LSTM_VC/VitalCare/model.dtr.{i}.pth.tar", map_location=self.device)
+            checkpoint = torch.load(
+                f"ckpt/LSTM_VC/VitalCare/model.dtr.{i}.pth.tar",
+                map_location=self.device,
+            )
             self.model.model_list[i].load_state_dict(checkpoint["model_state"])
             self.model.model_list[i].to(self.device)
             self.model.model_list[i].eval()
-        # self.model.load_state_dict(
-        #     torch.load(
-        #         str(self.model_file_name), map_location=torch.device(self.device)
-        #     )["model_state"]
-        # )
+            # self.model.load_state_dict(
+            #     torch.load(
+            #         str(self.model_file_name), map_location=torch.device(self.device)
+            #     )["model_state"]
+            # )
 
     def get_test_results(self, test_loader, use_all_times: bool) -> EpochResult:
         """
@@ -299,7 +314,7 @@ class ModelTrainer:
             static = torch.tensor(batch[3]).to(self.device)
             delta = torch.tensor(batch[4]).to(self.device)
             output = self.model(input, mask, static, delta, return_all=return_all)
-            
+
             # For binary classification, output is shape [B, 1]
             if self.num_classes <= 2:
                 output = output.squeeze(-1)  # Convert to shape [B]
@@ -309,10 +324,10 @@ class ModelTrainer:
             else:
                 if with_activation:
                     output = torch.softmax(output, dim=1)
-                
+
             output = output.detach().cpu().numpy()
             outputs.append(output)
-        
+
         return np.concatenate(outputs, axis=0)
 
     def _run_one_epoch(
@@ -335,7 +350,7 @@ class ModelTrainer:
         else:
             self.model.eval()
         epoch_loss = 0
-        
+
         # Choose loss function based on classification type
         if multiclass:
             loss_criterion = torch.nn.CrossEntropyLoss()
@@ -345,7 +360,9 @@ class ModelTrainer:
         all_labels, all_probs = [], []
         for batch in dataloader:
             signals = torch.Tensor(batch[0].float()).to(self.device)
-            labels = torch.Tensor(batch[1].float() if not multiclass else batch[1].long()).to(self.device)
+            labels = torch.Tensor(
+                batch[1].float() if not multiclass else batch[1].long()
+            ).to(self.device)
             masks = torch.Tensor(batch[2].float()).to(self.device)
             deltas = torch.Tensor(batch[3].float()).to(self.device)
             statics = torch.Tensor(batch[4].float()).to(self.device)
@@ -354,14 +371,7 @@ class ModelTrainer:
                 optimizer.zero_grad()
 
             prob = self.model(signals, masks, deltas, statics, return_all=use_all_times)
-            
-            # Debug information
-            print(f"Prob shape: {prob.shape}")
-            print(f"Labels shape: {labels.shape}")
-            print(f"Labels unique values: {torch.unique(labels)}")
-            print(f"Multiclass: {multiclass}")
-            print(f"Num classes: {self.num_classes}")
-            
+
             if not multiclass:
                 # Binary classification case (including num_classes=2)
                 prob = prob.squeeze(-1)  # Remove last dimension if present
@@ -375,21 +385,25 @@ class ModelTrainer:
                     prob = prob.squeeze(1)
                 elif prob.dim() == 1:  # If shape is [batch_size]
                     prob = prob.unsqueeze(1)  # Make it [batch_size, 1]
-                    
+
                 # Ensure labels are proper indices
                 labels = labels.long().clamp(0, self.num_classes - 1)
-                
+
                 loss = loss_criterion(prob, labels)
                 # Apply softmax with numerical stability
-                probs_numpy = torch.nn.functional.softmax(prob, dim=1).detach().cpu().numpy()
-                
+                probs_numpy = (
+                    torch.nn.functional.softmax(prob, dim=1).detach().cpu().numpy()
+                )
+
                 # Verify probabilities sum to 1
                 prob_sums = np.sum(probs_numpy, axis=1)
                 if not np.allclose(prob_sums, 1.0):
-                    print(f"Warning: Probabilities don't sum to 1! Range: {prob_sums.min():.4f} to {prob_sums.max():.4f}")
+                    print(
+                        f"Warning: Probabilities don't sum to 1! Range: {prob_sums.min():.4f} to {prob_sums.max():.4f}"
+                    )
                     # Normalize probabilities
                     probs_numpy = probs_numpy / prob_sums[:, np.newaxis]
-            
+
             # Check for NaN values
             if np.any(np.isnan(probs_numpy)):
                 print(f"Warning: NaN detected in probabilities!")
@@ -397,7 +411,7 @@ class ModelTrainer:
                 print(f"Non-finite values: {np.sum(~np.isfinite(probs_numpy))}")
                 # Replace NaN values with 0
                 probs_numpy = np.nan_to_num(probs_numpy, nan=0.0)
-            
+
             epoch_loss += loss.item()
 
             if run_train:
@@ -413,31 +427,37 @@ class ModelTrainer:
 
         if multiclass:
             # Multiclass metrics (num_classes > 2)
-            auroc = roc_auc_score(all_labels, all_probs, multi_class='ovr')
-            auprc = average_precision_score(all_labels, all_probs, average='macro')
+            auroc = roc_auc_score(all_labels, all_probs, multi_class="ovr")
+            auprc = average_precision_score(all_labels, all_probs, average="macro")
             all_preds = np.argmax(all_probs, axis=1)
-            f1 = f1_score(all_labels, all_preds, average='macro')
-            recall = recall_score(all_labels, all_preds, average='macro')
-            precision = precision_score(all_labels, all_preds, average='macro')
+            f1 = f1_score(all_labels, all_preds, average="macro")
+            recall = recall_score(all_labels, all_preds, average="macro")
+            precision = precision_score(all_labels, all_preds, average="macro")
             accuracy = float(np.mean(all_labels == all_preds))
         else:
             # Binary classification metrics (including num_classes=2)
             auroc = roc_auc_score(all_labels.reshape(-1), all_probs.reshape(-1))
-            auprc = average_precision_score(all_labels.reshape(-1), all_probs.reshape(-1))
+            auprc = average_precision_score(
+                all_labels.reshape(-1), all_probs.reshape(-1)
+            )
 
             # Find optimal cutoff for F1 score
             thresholds = np.arange(0.1, 1.0, 0.1)
             f1_scores = []
             for threshold in thresholds:
                 preds = (all_probs.reshape(-1) >= threshold).astype(int)
-                f1_scores.append(f1_score(all_labels.reshape(-1), preds, zero_division=0))
+                f1_scores.append(
+                    f1_score(all_labels.reshape(-1), preds, zero_division=0)
+                )
             optimal_cutoff = thresholds[np.argmax(f1_scores)]
-            
+
             # Use optimal cutoff for all metrics
             all_preds = (all_probs.reshape(-1) >= optimal_cutoff).astype(int)
             f1 = f1_score(all_labels.reshape(-1), all_preds, zero_division=0)
             recall = recall_score(all_labels.reshape(-1), all_preds, zero_division=0)
-            precision = precision_score(all_labels.reshape(-1), all_preds, zero_division=0)
+            precision = precision_score(
+                all_labels.reshape(-1), all_preds, zero_division=0
+            )
             accuracy = float(np.mean(all_labels.reshape(-1) == all_preds))
 
         return EpochResult(
@@ -675,7 +695,9 @@ class ModelTrainerWithCv:
             )
         return accuracies
 
-    def get_optimal_cutoff(self, use_all_times: bool, split, metric) -> Dict[int, EpochResult]:
+    def get_optimal_cutoff(
+        self, use_all_times: bool, split, metric
+    ) -> Dict[int, EpochResult]:
         """
         Return the results of each model on the test sets.
 
@@ -688,7 +710,11 @@ class ModelTrainerWithCv:
         optimal_cutoff_dict = {}
         for cv, model_trainer in self.model_trainers.items():
             optimal_cutoff_dict[cv] = model_trainer.get_optimal_cutoff(
-                self.dataset.valid_loaders[cv] if split == "valid" else self.dataset.test_loader,
+                (
+                    self.dataset.valid_loaders[cv]
+                    if split == "valid"
+                    else self.dataset.test_loader
+                ),
                 metric=metric,
                 use_all_times=use_all_times,
             )

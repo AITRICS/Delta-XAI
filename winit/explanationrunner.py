@@ -6,6 +6,10 @@ import pickle as pkl
 from typing import Any, Dict, List
 from tqdm import tqdm
 import time
+import os
+from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -13,15 +17,15 @@ import torch
 from scipy.stats import rankdata
 from sklearn import metrics
 from torch.utils.data import DataLoader
+import matplotlib.pyplot as plt
 
 from winit.models import mTAND, SeFT
 from winit.dataloader import WinITDataset, SimulatedData
-from winit.explainer.dynamaskexplainer import (
-    DynamaskExplainer,
-    DynamaskSetExplainer,
-)
+from winit.explainer.dynamaskexplainer import DynamaskExplainer
 from winit.explainer.masker import Masker
 from winit.explainer.explainers import (
+    ExplainerConfig,
+    BaselineType,
     BaseExplainer,
     MockExplainer,
     IGExplainer,
@@ -36,30 +40,16 @@ from winit.explainer.explainers import (
     IGTimeExplainer,
 )
 from winit.explainer.generator.generator import GeneratorTrainingResults
-from winit.explainer.fitexplainers import (
-    FITExplainer,
-    FITSetZeroExplainer,
-    FITSetCFExplainer,
-    FITCFExplainer,
-)
-from winit.explainer.winitexplainers import (
-    WinITExplainer,
-    WinITSetZeroExplainer,
-    WinITSetZeroLongExplainer,
-    WinITSetCFExplainer,
-    WinITHiddenExplainer,
-)
-from winit.explainer.winitcfexplainers import WinITCFExplainer
-from winit.explainer.carryforward_explainers import (
-    GradientShapCFExplainer,
-    DeepLiftCFExplainer,
-    IGCFExplainer,
-)
-from winit.explainer.masker import FEATURE_MAP
-
+from winit.explainer.fitexplainers import FITExplainer
+from winit.explainer.winitexplainers import WinITExplainer
 from winit.modeltrainer import ModelTrainerWithCv
-from winit.plot import BoxPlotter, visualize_per_sample_attribution, visualize_temporal_evolution
+from winit.plot import (
+    BoxPlotter,
+    visualize_per_sample_attribution,
+    visualize_temporal_evolution,
+)
 from winit.utils import aggregate_scores
+from winit.config import FEATURE_MAP
 
 
 class ExplanationRunner:
@@ -102,7 +92,6 @@ class ExplanationRunner:
         self.ckpt_path.mkdir(parents=True, exist_ok=True)
         self.plot_path.mkdir(parents=True, exist_ok=True)
         self.log = logging.getLogger(ExplanationRunner.__name__)
-        print(f"{self.plot_path=}")
 
         self.model_trainers: ModelTrainerWithCv | None = None
         self.explainers: Dict[int, BaseExplainer] | None = None
@@ -189,13 +178,6 @@ class ExplanationRunner:
             raise RuntimeError("Initialize the model first.")
         self.model_trainers.load_model()
         self._get_test_results(use_all_times)
-        if isinstance(self.args["p"], str):
-            split, metric = self.args["p"].split(
-                "_"
-            )  # split: valid, test (choice), metric: f1, accuracy, precision, recall (choice)
-            self.optimal_cutoff_dict = self._get_optimal_cutoff(
-                use_all_times, split, metric
-            )
 
     def _get_test_results(self, use_all_times: bool) -> None:
         test_results = self.model_trainers.get_test_results(use_all_times)
@@ -290,319 +272,86 @@ class ExplanationRunner:
         explainer_name: str,
         explainer_dict: Dict[str, Any],
     ) -> None:
-        """
-        A "routing" function to retrieve the corresponding explainer.
+        """Initialize explainers for each CV fold
 
         Args:
-            explainer_name:
-                The name of the explainer.
-            explainer_dict:
-                The necessary args to initiate the explainer.
+            args: General arguments
+            explainer_name: Name of the explainer to use
+            explainer_dict: Additional arguments for the explainer
         """
-        # Get p value with default of -1.0 if not specified
-        p_value = explainer_dict.get("p", -1.0)
-
-        if explainer_name == "winit":
-            train_loaders = (
-                self.dataset.train_loaders
-                if explainer_dict.get("usedatadist") is True
-                else None
+        # Add required parameters for FIT explainer
+        if explainer_name == "fit":
+            explainer_dict.update(
+                {
+                    "feature_size": self.dataset.feature_size,
+                    "data_name": self.dataset.get_name(),
+                    "path": args.path if hasattr(args, "path") else None,
+                }
             )
-            self.explainers = {}
-            kwargs = explainer_dict.copy()
-            if "usedatadist" in kwargs:
-                kwargs.pop("usedatadist")
-            for cv in self.dataset.cv_to_use():
-                train_loader = train_loaders[cv] if train_loaders is not None else None
-                self.explainers[cv] = WinITExplainer(
-                    self.device,
-                    self.dataset.feature_size,
-                    self.dataset.get_name(),
+
+        config = ExplainerConfig(
+            device=self.device,
+            n_samples=50,
+            baseline_type=BaselineType.CARRY_FORWARD,
+            additional_args=explainer_dict,
+        )
+
+        # Create explainers for each CV fold
+        self.explainers = {}
+        for cv in self.dataset.cv_to_use():
+            if explainer_name == "afo":
+                train_loader = self.dataset.train_loaders[cv]
+                import pdb
+
+                pdb.set_trace()
+                explainer = AFOExplainer(config, train_loader)
+            elif explainer_name == "fit":
+                explainer = FITExplainer(
+                    config.device,
+                    config.additional_args["feature_size"],
+                    config.additional_args["data_name"],
+                    config.additional_args["path"],
+                    config.n_samples,
+                    config.additional_args.get("counterfactual_strategy", "generator"),
+                )
+            elif explainer_name == "winit":
+                explainer = WinITExplainer(
+                    config,
+                    num_features=self.dataset.feature_size,
+                    data_name=self.dataset.get_name(),
                     path=self._get_generator_path(cv),
-                    train_loader=train_loader,
-                    args=args,
-                    **kwargs,
-                )
-
-        elif explainer_name == "winitsetzero":
-            train_loaders = (
-                self.dataset.train_loaders
-                if explainer_dict.get("usedatadist") is True
-                else None
-            )
-            self.explainers = {}
-            kwargs = explainer_dict.copy()
-            if "usedatadist" in kwargs:
-                kwargs.pop("usedatadist")
-            for cv in self.dataset.cv_to_use():
-                train_loader = train_loaders[cv] if train_loaders is not None else None
-                self.explainers[cv] = WinITSetZeroExplainer(
-                    self.device,
-                    self.dataset.feature_size,
-                    self.dataset.get_name(),
-                    path=self._get_generator_path(cv),
-                    train_loader=train_loader,
-                    args=args,
-                    **kwargs,
-                )
-
-        elif explainer_name == "winitsetzerolong":
-            train_loaders = (
-                self.dataset.train_loaders
-                if explainer_dict.get("usedatadist") is True
-                else None
-            )
-            self.explainers = {}
-            kwargs = explainer_dict.copy()
-            if "usedatadist" in kwargs:
-                kwargs.pop("usedatadist")
-            for cv in self.dataset.cv_to_use():
-                train_loader = train_loaders[cv] if train_loaders is not None else None
-                self.explainers[cv] = WinITSetZeroLongExplainer(
-                    self.device,
-                    self.dataset.feature_size,
-                    self.dataset.get_name(),
-                    path=self._get_generator_path(cv),
-                    train_loader=train_loader,
-                    args=args,
-                    **kwargs,
-                )
-
-        elif explainer_name == "winitsetcf":
-            train_loaders = (
-                self.dataset.train_loaders
-                if explainer_dict.get("usedatadist") is True
-                else None
-            )
-            self.explainers = {}
-            kwargs = explainer_dict.copy()
-            if "usedatadist" in kwargs:
-                kwargs.pop("usedatadist")
-            for cv in self.dataset.cv_to_use():
-                train_loader = train_loaders[cv] if train_loaders is not None else None
-                self.explainers[cv] = WinITSetCFExplainer(
-                    self.device,
-                    self.dataset.feature_size,
-                    self.dataset.get_name(),
-                    path=self._get_generator_path(cv),
-                    train_loader=train_loader,
-                    args=args,
-                    **kwargs,
-                )
-
-        elif explainer_name == "winithidden":
-            train_loaders = (
-                self.dataset.train_loaders
-                if explainer_dict.get("usedatadist") is True
-                else None
-            )
-            self.explainers = {}
-            kwargs = explainer_dict.copy()
-            if "usedatadist" in kwargs:
-                kwargs.pop("usedatadist")
-            for cv in self.dataset.cv_to_use():
-                train_loader = train_loaders[cv] if train_loaders is not None else None
-                self.explainers[cv] = WinITHiddenExplainer(
-                    self.device,
-                    self.dataset.feature_size,
-                    self.dataset.get_name(),
-                    path=self._get_generator_path(cv),
-                    train_loader=train_loader,
-                    args=args,
-                    **kwargs,
-                )
-
-        elif explainer_name == "winitcf":
-            train_loaders = (
-                self.dataset.train_loaders
-                if explainer_dict.get("usedatadist") is True
-                else None
-            )
-            self.explainers = {}
-            kwargs = explainer_dict.copy()
-            if "usedatadist" in kwargs:
-                kwargs.pop("usedatadist")
-            for cv in self.dataset.cv_to_use():
-                train_loader = train_loaders[cv] if train_loaders is not None else None
-                self.explainers[cv] = WinITCFExplainer(
-                    self.device,
-                    self.dataset.feature_size,
-                    self.dataset.get_name(),
-                    path=self._get_generator_path(cv),
-                    train_loader=train_loader,
-                    args=args,
-                    **kwargs,
-                )
-
-        elif explainer_name == "fit":
-            self.explainers = {}
-            for cv in self.dataset.cv_to_use():
-                self.explainers[cv] = FITExplainer(
-                    self.device,
-                    self.dataset.feature_size,
-                    self.dataset.get_name(),
-                    path=self._get_generator_path(cv),
-                    **explainer_dict,
-                )
-
-        elif explainer_name == "fitsetzero":
-            self.explainers = {}
-            for cv in self.dataset.cv_to_use():
-                self.explainers[cv] = FITSetZeroExplainer(
-                    self.device,
-                    self.dataset.feature_size,
-                    self.dataset.get_name(),
-                    path=self._get_generator_path(cv),
-                    **explainer_dict,
-                )
-
-        elif explainer_name == "fitsetcf":
-            self.explainers = {}
-            for cv in self.dataset.cv_to_use():
-                self.explainers[cv] = FITSetCFExplainer(
-                    self.device,
-                    self.dataset.feature_size,
-                    self.dataset.get_name(),
-                    path=self._get_generator_path(cv),
-                    **explainer_dict,
-                )
-
-        elif explainer_name == "ig":
-            self.explainers = {
-                cv: IGExplainer(self.device, p=p_value, use_carryforward_baseline=True)
-                for cv in self.dataset.cv_to_use()
-            }
-
-        elif explainer_name == "deeplift":
-            self.explainers = {
-                cv: DeepLiftExplainer(
-                    self.device, p=p_value, use_carryforward_baseline=True
-                )
-                for cv in self.dataset.cv_to_use()
-            }
-
-        elif explainer_name == "fo":
-            self.explainers = {
-                cv: FOExplainer(self.device, p=p_value, use_carryforward_baseline=True)
-                for cv in self.dataset.cv_to_use()
-            }
-
-        elif explainer_name == "afo":
-            self.explainers = {
-                cv: AFOExplainer(
-                    self.device,
-                    self.dataset.train_loaders[cv],
-                    p=p_value,
-                    use_carryforward_baseline=True,
-                )
-                for cv in self.dataset.cv_to_use()
-            }
-
-        elif explainer_name == "kernelshap":
-            self.explainers = {
-                cv: KernelShapExplainer(self.device, p_value)
-                for cv in self.dataset.cv_to_use()
-            }
-
-        elif explainer_name == "shapley":
-            self.explainers = {
-                cv: ShapleyValueExplainer(self.device, p_value)
-                for cv in self.dataset.cv_to_use()
-            }
-
-        elif explainer_name == "fitcf":
-            from pathlib import Path
-
-            self.explainers = {
-                cv: FITCFExplainer(
-                    self.device,
-                    self.dataset.feature_size,
-                    self.dataset.get_name(),
-                    path=Path("."),
-                    **explainer_dict,
-                )
-                for cv in self.dataset.cv_to_use()
-            }
-
-        elif explainer_name == "mock":
-            self.explainers = {cv: MockExplainer() for cv in self.dataset.cv_to_use()}
-
-        elif explainer_name == "dynamask":
-            self.explainers = {
-                cv: DynamaskExplainer(self.device, **explainer_dict)
-                for cv in self.dataset.cv_to_use()
-            }
-
-        elif explainer_name == "dynamaskset":
-            self.explainers = {
-                cv: DynamaskSetExplainer(self.device, **explainer_dict)
-                for cv in self.dataset.cv_to_use()
-            }
-
-        elif explainer_name == "ig_carryforward":
-            self.explainers = {
-                cv: IGCFExplainer(
-                    self.device,
-                    (
-                        p_value
-                        if isinstance(p_value, (float, int))
-                        else self.optimal_cutoff_dict[cv]
+                    train_loader=None,
+                    window_size=(
+                        args.window_size if hasattr(args, "window_size") else 10
                     ),
-                )
-                for cv in self.dataset.cv_to_use()
-            }
-
-        elif explainer_name == "deeplift_carryforward":
-            self.explainers = {
-                cv: DeepLiftCFExplainer(
-                    self.device,
-                    (
-                        p_value
-                        if isinstance(p_value, (float, int))
-                        else self.optimal_cutoff_dict[cv]
+                    num_samples=args.num_samples if hasattr(args, "num_samples") else 3,
+                    conditional=(
+                        args.conditional if hasattr(args, "conditional") else False
                     ),
-                )
-                for cv in self.dataset.cv_to_use()
-            }
-
-        elif explainer_name == "gradientshap_carryforward":
-            self.explainers = {
-                cv: GradientShapCFExplainer(
-                    self.device,
-                    (
-                        p_value
-                        if isinstance(p_value, (float, int))
-                        else self.optimal_cutoff_dict[cv]
+                    joint=args.joint if hasattr(args, "joint") else False,
+                    metric=args.metric if hasattr(args, "metric") else "pd",
+                    random_state=(
+                        args.random_state if hasattr(args, "random_state") else None
                     ),
+                    args=args,
                 )
-                for cv in self.dataset.cv_to_use()
-            }
-
-        elif explainer_name == "shapley_time":
-            self.explainers = {
-                cv: ShapleyValueTimeExplainer(self.device, p_value)
-                for cv in self.dataset.cv_to_use()
-            }
-
-        elif explainer_name == "deeplift_time":
-            self.explainers = {
-                cv: DeepLiftTimeExplainer(self.device, p_value)
-                for cv in self.dataset.cv_to_use()
-            }
-
-        elif explainer_name == "ig_time":
-            self.explainers = {
-                cv: IGTimeExplainer(self.device, p_value)
-                for cv in self.dataset.cv_to_use()
-            }
-
-        elif explainer_name == "lime":
-            self.explainers = {
-                cv: LIMEExplainer(self.device) for cv in self.dataset.cv_to_use()
-            }
-
-        else:
-            raise ValueError("%s explainer not defined!" % explainer_name)
+            else:
+                explainer_map = {
+                    "lime": LIMEExplainer,
+                    "kernelshap": KernelShapExplainer,
+                    "shapley": ShapleyValueExplainer,
+                    "deeplift": DeepLiftExplainer,
+                    "ig": IGExplainer,
+                    "fo": FOExplainer,
+                    "afo": AFOExplainer,
+                    "mock": MockExplainer,
+                    "shapley_time": ShapleyValueTimeExplainer,
+                    "deeplift_time": DeepLiftTimeExplainer,
+                    "ig_time": IGTimeExplainer,
+                }
+                explainer_class = explainer_map.get(explainer_name)
+                explainer = explainer_class(config)
+            self.explainers[cv] = explainer
 
     def train_generators(
         self, num_epochs: int
@@ -690,7 +439,6 @@ class ExplanationRunner:
             self.explainers[cv].set_model(
                 self.model_trainers.model_trainers[cv].model, set_eval=set_eval
             )
-            print(f"set explainer model for cv={cv}")
 
     def run_attributes(self) -> None:
         """
@@ -774,50 +522,60 @@ class ExplanationRunner:
                 with torch.no_grad():
                     for t in range(x.shape[2]):
                         # Current input setup
-                        curr_x = x[:, :, :t + 1]
-                        curr_mask = mask[:, :t + 1] if mask is not None else None
-                        curr_delta = delta[:, :t + 1] if delta is not None else None
-                        timesteps = torch.linspace(0, 1, x.shape[2])[:t + 1]
-                        
+                        curr_x = x[:, :, : t + 1]
+                        curr_mask = mask[:, : t + 1] if mask is not None else None
+                        curr_delta = delta[:, : t + 1] if delta is not None else None
+                        timesteps = torch.linspace(0, 1, x.shape[2])[: t + 1]
+
                         # Normal prediction
-                        pred = self.explainers[cv].base_model.predict(curr_x, curr_mask, curr_delta, static, timesteps)
+                        pred = self.explainers[cv].base_model.predict(
+                            curr_x, curr_mask, curr_delta, static, timesteps
+                        )
                         predictions.append(pred[:, -1].detach().cpu().numpy())
-                        
+
                         # Carry-forward prediction (for t > 0)
                         if t > 0:
                             # Create carry-forward input
                             cf_x = curr_x.clone()
-                            cf_x[:, :, -1] = curr_x[:, :, -2]  # Use previous timestep values
-                            
+                            cf_x[:, :, -1] = curr_x[
+                                :, :, -2
+                            ]  # Use previous timestep values
+
                             # Get prediction with carry-forward input
-                            cf_pred = self.explainers[cv].base_model.predict(cf_x, curr_mask, curr_delta, static, timesteps)
-                            carry_forward_predictions.append(cf_pred[:, -1].detach().cpu().numpy())
+                            cf_pred = self.explainers[cv].base_model.predict(
+                                cf_x, curr_mask, curr_delta, static, timesteps
+                            )
+                            carry_forward_predictions.append(
+                                cf_pred[:, -1].detach().cpu().numpy()
+                            )
                         else:
-                            carry_forward_predictions.append(None)  # No carry-forward for first timestep
+                            carry_forward_predictions.append(
+                                None
+                            )  # No carry-forward for first timestep
 
                 predictions = np.stack(predictions)
-                carry_forward_predictions = np.array([p if p is not None else predictions[0] for p in carry_forward_predictions])
-
-                print(f"before visualize_per_sample_attribution")
-
-                visualize_per_sample_attribution(
-                    attributions=score,
-                    predictions=predictions,
-                    carry_forward_predictions=carry_forward_predictions,
-                    mask_test=mask,
-                    feature_names=list(FEATURE_MAP.keys()),
-                    save_dir='plots/my_attributions'
+                carry_forward_predictions = np.array(
+                    [
+                        p if p is not None else predictions[0]
+                        for p in carry_forward_predictions
+                    ]
                 )
 
-                # visualize_temporal_evolution(
-                #     x,
-                #     mask,
-                #     predictions,
-                #     list(FEATURE_MAP.keys()),
-                #     save_dir='plots/temporal'
-                # )
+                if self.args["vis"]:
+                    visualize_temporal_evolution(
+                        feature_values=x,
+                        masks=mask,
+                        predictions=predictions,
+                        feature_names=list(FEATURE_MAP.keys()),
+                    )
 
-                print(f"after visualize_per_sample_attribution")
+                    visualize_per_sample_attribution(
+                        attributions=score,
+                        predictions=predictions,
+                        carry_forward_predictions=carry_forward_predictions,
+                        mask_test=mask,
+                        feature_names=list(FEATURE_MAP.keys()),
+                    )
 
                 if isinstance(self.explainers[cv].base_model, (mTAND, SeFT)):
                     score[mask.cpu() == 0] = float("-inf")
@@ -826,7 +584,7 @@ class ExplanationRunner:
 
             importance_scores = np.concatenate(importance_scores, 0)
             all_importance_scores[cv] = importance_scores
-            elapsed_times[cv] = total_time / num_batches  # Store average time per batch
+            elapsed_times[cv] = total_time / num_batches
 
             self.log.info(
                 f"CV {cv}: Average attribution time per batch: {elapsed_times[cv]:.4f} seconds"
@@ -838,8 +596,11 @@ class ExplanationRunner:
         """
         Save the feature importance.
         """
-        if self.importances is None:
-            return
+        pass
+
+        # if self.importances is None:
+        #     return
+
         # importance_path = self._get_importance_path()
         # importance_path.mkdir(parents=True, exist_ok=True)
 
@@ -887,6 +648,7 @@ class ExplanationRunner:
 
         ground_truth_importance = self.dataset.load_ground_truth_importance()
 
+        # TODO: Debug this
         absolutize = isinstance(
             next(iter(self.explainers.values())),
             (
@@ -912,22 +674,33 @@ class ExplanationRunner:
         """
         Evaluate the importances on non simulated dataset by performance drop.
         """
+        # Load test data
         testset = list(self.dataset.test_loader.dataset)
-        x_test = torch.stack(([x[0] for x in testset])).cpu().numpy()
-        y_test = torch.stack(([x[1] for x in testset])).cpu().numpy()
-        mask_test = torch.stack(([x[2] for x in testset])).cpu().numpy()
-        static_test = torch.stack(([x[3] for x in testset])).cpu().numpy()
-        delta_test = torch.stack(([x[4] for x in testset])).cpu().numpy()
+        x_test = torch.stack([x[0] for x in testset]).cpu().numpy()
+        y_test = torch.stack([x[1] for x in testset]).cpu().numpy()
+        mask_test = torch.stack([x[2] for x in testset]).cpu().numpy()
+        static_test = torch.stack([x[3] for x in testset]).cpu().numpy()
+        delta_test = torch.stack([x[4] for x in testset]).cpu().numpy()
+
+        # Get original predictions
         orig_preds = self.run_inference(
-            x_test, mask_test, static_test, delta_test, return_all=False
+            torch.from_numpy(x_test),
+            torch.from_numpy(mask_test),
+            torch.from_numpy(static_test),
+            torch.from_numpy(delta_test),
+            return_all=False,
         )
 
         dfs = {}
         for masker in maskers:
             self.log.info(f"Beginning performance drop for mask={masker.get_name()}")
+
+            # Get masked data
             new_xs, new_masks, importance_masks = masker.mask(
                 x_test, mask_test, self.importances
             )
+
+            # Convert to torch tensors
             new_xs = {k: torch.from_numpy(v) for k, v in new_xs.items()}
             new_masks = {k: torch.from_numpy(v) for k, v in new_masks.items()}
             importance_masks = {
@@ -935,53 +708,61 @@ class ExplanationRunner:
             }
             new_statics = {k: torch.from_numpy(static_test) for k in new_xs.keys()}
             new_deltas = {k: torch.from_numpy(delta_test) for k in new_xs.keys()}
+
+            # Get predictions with masked data
             new_preds = self.run_inference(
                 new_xs, new_masks, new_statics, new_deltas, return_all=False
             )
 
-            # Create plotter
+            # Create plotter with appropriate settings
             plotter = BoxPlotter(
                 self.dataset,
-                pathlib.Path(self.plot_path),
-                num_to_plot=1,
+                self.plot_path,
+                num_to_plot=min(20, len(x_test)),  # Limit number of plots
                 explainer_name=self.get_explainer_name(),
             )
 
-            # Plot combined visualization and timewise masking for each CV and sample
-            for cv in self.dataset.cv_to_use():
-                for i in range(plotter.num_to_plot):
-                    # Plot combined visualization
+            # Plot for each CV
+            if self.args["vis"]:
+                for cv in self.dataset.cv_to_use():
+                    cv_x_test = x_test
+                    cv_mask_test = mask_test
+                    cv_delta_test = delta_test
+                    cv_static_test = static_test
+                    cv_new_xs = (
+                        new_xs[cv].cpu().numpy()
+                        if torch.is_tensor(new_xs[cv])
+                        else new_xs[cv]
+                    )
+                    cv_new_masks = (
+                        new_masks[cv].cpu().numpy()
+                        if torch.is_tensor(new_masks[cv])
+                        else new_masks[cv]
+                    )
+                    cv_importance_masks = (
+                        importance_masks[cv].cpu().numpy()
+                        if torch.is_tensor(importance_masks[cv])
+                        else importance_masks[cv]
+                    )
+                    cv_orig_preds = orig_preds[cv]
+                    cv_new_preds = new_preds[cv]
+                    cv_y_test = y_test
+
                     plotter.plot_combined_visualization(
                         self.importances,
                         masker.aggregate_method,
-                        x_test,
-                        mask_test,
-                        delta_test,
-                        static_test,
-                        new_xs,
-                        new_masks,
-                        importance_masks,
-                        orig_preds,
-                        new_preds,
-                        y_test,
+                        cv_x_test,
+                        cv_mask_test,
+                        cv_delta_test,
+                        cv_static_test,
+                        cv_new_xs,
+                        cv_new_masks,
+                        cv_importance_masks,
+                        cv_orig_preds,
+                        cv_new_preds,
+                        cv_y_test,
                         masker.get_name(),
                     )
-
-                    # # Plot timewise masking right after
-                    # plotter.plot_timewise_masking(
-                    #     self.importances,
-                    #     masker.aggregate_method,
-                    #     x_test,
-                    #     mask_test,
-                    #     orig_preds,
-                    #     new_preds,
-                    #     feature_names=list(FEATURE_MAP.keys()),
-                    #     cv=cv,
-                    #     sample_idx=i,
-                    # )
-
-            # Rest of your existing evaluation code...
-
         return dfs
 
     def evaluate_performance_drop_cum(
@@ -1096,7 +877,6 @@ class ExplanationRunner:
             # Plot for both drop and preserve cases
             for cv in self.dataset.cv_to_use():
                 for i in range(plotter.num_to_plot):
-                    # Plot for performance drop
                     plotter.plot_combined_visualization(
                         self.importances,
                         masker.aggregate_method,
@@ -1113,20 +893,6 @@ class ExplanationRunner:
                         f"{masker.get_name()}_drop",
                     )
 
-                    # # Plot timewise masking for drop
-                    # plotter.plot_timewise_masking(
-                    #     self.importances,
-                    #     masker.aggregate_method,
-                    #     x_test,
-                    #     mask_test,
-                    #     orig_preds,
-                    #     all_preds_drop[-1],
-                    #     feature_names=list(FEATURE_MAP.keys()),
-                    #     cv=cv,
-                    #     sample_idx=i,
-                    # )
-
-                    # Plot for prediction preservation
                     plotter.plot_combined_visualization(
                         self.importances,
                         masker.aggregate_method,
@@ -1142,19 +908,6 @@ class ExplanationRunner:
                         y_test,
                         f"{masker.get_name()}_preserve",
                     )
-
-                    # # Plot timewise masking for preserve
-                    # plotter.plot_timewise_masking(
-                    #     self.importances,
-                    #     masker.aggregate_method,
-                    #     x_test,
-                    #     mask_test,
-                    #     orig_preds,
-                    #     all_preds_preserve[-1],
-                    #     feature_names=list(FEATURE_MAP.keys()),
-                    #     cv=cv,
-                    #     sample_idx=i,
-                    # )
 
             df = pd.DataFrame()
             for cv in self.dataset.cv_to_use():
@@ -1474,32 +1227,3 @@ class ExplanationRunner:
         if self.explainers is None:
             return ""
         return next(iter(self.explainers.values())).get_name()
-
-    # def _init_explainers(self):
-    #     """Initialize the explainers for each cross validation fold."""
-    #     self.explainers = {}
-    #     for cv in range(self.dataset.n_folds):
-    #         # Common explainer kwargs
-    #         explainer_kwargs = {
-    #             "device": self.device,
-    #             "plot_path": self.plot_path / self.dataset.get_name() / str(cv),
-    #             "use_carryforward_baseline": self.args.use_carryforward,
-    #         }
-
-    #         # Create plot directory
-    #         explainer_kwargs["plot_path"].mkdir(parents=True, exist_ok=True)
-
-    #         if self.args.explainer == "intgrad":
-    #             self.explainers[cv] = IntegratedGradientsExplainer(
-    #                 n_steps=50, **explainer_kwargs
-    #             )
-    #         elif self.args.explainer == "lime":
-    #             self.explainers[cv] = LIMEExplainer(n_samples=50, **explainer_kwargs)
-    #         elif self.args.explainer == "carryforward":
-    #             self.explainers[cv] = CarryForwardExplainer(**explainer_kwargs)
-    #         elif self.args.explainer == "shapley":
-    #             self.explainers[cv] = ShapleyExplainer(n_samples=50, **explainer_kwargs)
-    #         else:
-    #             raise ValueError(f"Unknown explainer: {self.args.explainer}")
-
-    #         self.explainers[cv].set_model(self.model_trainers.model_trainers[cv].model)
