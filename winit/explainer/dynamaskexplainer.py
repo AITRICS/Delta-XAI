@@ -86,8 +86,6 @@ class DynamaskExplainer(BaseExplainer):
         def f(x_in, mask_in):
             # x_in (num_sample, num_time, num_feature)
             num_sample, num_times, _ = x_in.shape
-            x_in = x_in.permute(0, 2, 1)
-            mask_in = mask_in.permute(0, 2, 1)
             out = self.base_model(
                 x_in, mask_in, return_all=True
             )  # (num_sample, num_state=1, num_time)
@@ -96,16 +94,11 @@ class DynamaskExplainer(BaseExplainer):
                 # stack
                 out = torch.stack([1 - out, out], dim=2)
             else:
-                out = out.reshape(num_sample, self.num_class, num_times).permute(
-                    0, 2, 1
-                )
+                out = out.reshape(num_sample, num_times, self.num_class)
 
             if self.use_last_timestep_only:
                 out = out[:, -1:, :]
             return out  # (num_sample, num_time, 2 or num_state)
-
-        x = x.permute(0, 2, 1)
-        mask_in = mask_in.permute(0, 2, 1)
 
         # Fit the group of mask:
         mask_group = MaskGroup(
@@ -133,11 +126,10 @@ class DynamaskExplainer(BaseExplainer):
             y_test, y_test
         )  # This is what we call epsilon in the paper
         mask = mask_group.get_extremal_mask_multiple(thresholds=thresh)
-        mask_saliency = mask.permute(0, 2, 1)
 
         torch.backends.cudnn.enabled = orig_cudnn_setting
 
-        return mask_saliency.detach().cpu().numpy()
+        return mask.detach().cpu().numpy()
 
     @staticmethod
     def print_mask_saliency(mask):

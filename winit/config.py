@@ -253,7 +253,7 @@ def get_args():
         "--samples",
         type=int,
         default=-1,
-        help="Number of samples in generating masked features in  WinIT",
+        help="Number of samples in generating masked features in WinIT",
     )
     parser.add_argument("--top_p", type=float, default=0)
 

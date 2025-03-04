@@ -329,10 +329,9 @@ class JointFeatureGenerator(BaseFeatureGenerator):
         )
         # intermediate, _ = torch.solve(cov_1_2.transpose(1, 2), cov_2_2)
         # intermediate = intermediate.transpose(1, 2)
-        intermediate = torch.linalg.solve(
-            cov_2_2, 
-            cov_1_2.transpose(1, 2)
-        ).transpose(1, 2)
+        intermediate = torch.linalg.solve(cov_2_2, cov_1_2.transpose(1, 2)).transpose(
+            1, 2
+        )
         mean_cond = mean_1 + torch.bmm(
             (intermediate), (x_ind - mean[:, sig_inds]).view(-1, ind_len, 1)
         ).squeeze(-1)

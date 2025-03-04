@@ -95,26 +95,28 @@ class Masker:
 
             k = int(importance_scores.shape[1] * self.top / 100)
             selected_indices = indices[:, :k]
+            
+            print(f"{selected_indices.shape=}")
 
             # Create masks
             importance_mask = np.zeros_like(importance_scores, dtype=bool)
             np.put_along_axis(importance_mask, selected_indices, True, axis=1)
-            importance_mask = importance_mask.reshape(len(x), x.shape[1], -1)
+            importance_mask = importance_mask.reshape(*x.shape)
 
             # Apply masking with carry forward
             new_x = x.copy()
             new_mask = mask.copy()  # Create a copy of the original mask to modify
 
             for b in range(len(x)):  # For each batch
-                for f in range(x.shape[1]):  # For each feature
-                    feature_name = list(FEATURE_MAP.keys())[f]
-                    for t in range(x.shape[2]):  # For each timestep
-                        if importance_mask[b, f, t]:
+                for t in range(x.shape[1]):  # For each timestep
+                    for f in range(x.shape[2]):  # For each feature
+                        feature_name = list(FEATURE_MAP.keys())[f]
+                        if importance_mask[b, t, f]:
                             if t == 0:
-                                new_x[b, f, t] = NORMAL_VALUE[feature_name]
+                                new_x[b, t, f] = NORMAL_VALUE[feature_name]
                             else:
-                                new_x[b, f, t] = new_x[b, f, t - 1]
-                            new_mask[b, f, t] = 0  # Set mask to 0 for masked values
+                                new_x[b, t, f] = new_x[b, t-1, f]
+                            new_mask[b, t, f] = 0  # Set mask to 0 for masked values
 
             new_xs[cv] = new_x
             new_masks[cv] = new_mask  # Store the updated mask
@@ -140,7 +142,7 @@ class Masker:
         start_masked_count = {}
         all_masked_count = {}
         feature_masked = {}
-        batch_size, num_features, num_times = x_test.shape
+        batch_size, time_steps, num_features = x_test.shape  # Changed order
 
         for cv, importance_score in importance_scores.items():
             importance_score = aggregate_scores(importance_score, self.aggregate_method)
@@ -153,7 +155,6 @@ class Masker:
             start_masked = np.zeros_like(new_x, dtype=bool)
 
             for b in range(batch_size):
-                # Calculate total number of valid points that can be masked
                 total_valid_points = np.sum(mask_test[b] == 1)
                 max_points_to_mask = (
                     int(total_valid_points * self.top)
@@ -162,46 +163,39 @@ class Masker:
                 )
                 points_masked = 0
 
-                # For each feature, find valid points and their importance scores
                 feature_scores = []
                 for f in range(num_features):
-                    valid_indices = np.where(mask_test[b, f] == 1)[0]
+                    valid_indices = np.where(mask_test[b, :, f] == 1)[0]  # Changed indexing
                     if len(valid_indices) > 0:
                         for idx in valid_indices:
-                            score = importance_score[b, f, idx]
+                            score = importance_score[b, idx, f]  # Changed indexing
                             feature_scores.append((score, f, idx))
 
-                # Sort all points by importance score
                 feature_scores.sort(reverse=True)
 
-                # Mask points in order of importance
                 for score, f, t in feature_scores:
                     if points_masked >= max_points_to_mask:
                         break
 
                     feature_name = list(FEATURE_MAP.keys())[f]
 
-                    # Find the next valid point
                     next_valid = t + 1
-                    while next_valid < num_times and mask_test[b, f, next_valid] == 0:
+                    while next_valid < time_steps and mask_test[b, next_valid, f] == 0:  # Changed indexing
                         next_valid += 1
 
-                    # Mask from t until next valid point (or end)
-                    end = next_valid if next_valid < num_times else num_times
+                    end = next_valid if next_valid < time_steps else time_steps
 
-                    # Apply masking
                     if t == 0:
                         carry_value = NORMAL_VALUE[feature_name]
                     else:
-                        carry_value = new_x[b, f, t - 1]
+                        carry_value = new_x[b, t-1, f]  # Changed indexing
 
-                    new_x[b, f, t:end] = carry_value
-                    new_mask[b, f, t:end] = 0
-                    masked[b, f, t:end] = True
-                    start_masked[b, f, t] = True
-                    points_masked += 1  # Only count the valid point we're masking
+                    new_x[b, t:end, f] = carry_value  # Changed indexing
+                    new_mask[b, t:end, f] = 0  # Changed indexing
+                    masked[b, t:end, f] = True  # Changed indexing
+                    start_masked[b, t, f] = True  # Changed indexing
+                    points_masked += 1
 
-            # Update counters
             start_masked_count[cv] = np.sum(start_masked, axis=0)
             all_masked_count[cv] = np.sum(masked, axis=0)
             feature_masked[cv] = np.sum(np.sum(start_masked, axis=1) > 0, axis=0)

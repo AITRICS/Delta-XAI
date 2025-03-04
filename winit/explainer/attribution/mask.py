@@ -319,7 +319,7 @@ class Mask:
             X_pert = self.perturbation.apply_multiple(X=self.X, mask_tensor=1 - self.mask_tensor)
         else:
             X_pert = self.perturbation.apply_multiple(X=self.X, mask_tensor=self.mask_tensor)
-        Y_pert = self.f(X_pert, self.mask) # (num_sample, T, 2)
+        Y_pert = self.f(X_pert, self.mask)  # (num_sample, T, 2)
         if self.task == "classification":
             Y_pert = torch.log(Softmax(dim=2)(Y_pert))
         return self.loss_function(Y_pert.unsqueeze(0), self.Y_target.unsqueeze(0))

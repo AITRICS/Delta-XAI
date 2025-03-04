@@ -236,34 +236,25 @@ class Mimic(WinITDataset):
 
     @staticmethod
     def normalize(train_data, test_data, feature_size):
-        d = np.stack([x.T for x in train_data], axis=0)
-        num_timesteps = train_data.shape[-1]
-        feature_means = np.tile(
-            np.mean(d.reshape(-1, feature_size), axis=0), (num_timesteps, 1)
-        ).T
-        feature_std = np.tile(
-            np.std(d.reshape(-1, feature_size), axis=0), (num_timesteps, 1)
-        ).T
+        d = np.stack(train_data, axis=0)
+        num_timesteps = train_data.shape[1]
+        
+        feature_means = np.mean(d.reshape(-1, feature_size), axis=0)
+        feature_std = np.std(d.reshape(-1, feature_size), axis=0)
+        
+        feature_means = feature_means[None, None, :]
+        feature_std = feature_std[None, None, :]
+        
         np.seterr(divide="ignore", invalid="ignore")
-        train_data = np.array(
-            [
-                np.where(
-                    feature_std == 0,
-                    (x - feature_means),
-                    (x - feature_means) / feature_std,
-                )
-                for x in train_data
-            ]
+        train_data = np.where(
+            feature_std == 0,
+            train_data - feature_means,
+            (train_data - feature_means) / feature_std
         )
-        test_data = np.array(
-            [
-                np.where(
-                    feature_std == 0,
-                    (x - feature_means),
-                    (x - feature_means) / feature_std,
-                )
-                for x in test_data
-            ]
+        test_data = np.where(
+            feature_std == 0,
+            test_data - feature_means,
+            (test_data - feature_means) / feature_std
         )
         return train_data, test_data
 
@@ -670,9 +661,9 @@ class VitalCareData(abc.ABC):
         # Create train TensorDataset only if train_pkl exists
         if train_pkl is not None:
             train_dataset = TensorDataset(
-                torch.tensor(train_pkl["data"]).float().permute(0, 2, 1),
+                torch.tensor(train_pkl["data"]).float(),
                 torch.tensor(train_pkl["label"]).long(),
-                torch.ones_like(torch.tensor(train_pkl["data"])).float().permute(0, 2, 1),
+                torch.ones_like(torch.tensor(train_pkl["data"])).float(),
                 torch.tensor(train_pkl["age"]).float(),
             )
         else:
@@ -680,10 +671,10 @@ class VitalCareData(abc.ABC):
 
         # Create test TensorDataset
         test_dataset = TensorDataset(
-            torch.tensor(test_pkl["data"]).float().permute(0, 2, 1),
+            torch.tensor(test_pkl["data"]).float(),
             torch.tensor(test_pkl["label"]).long(),
-            torch.tensor(test_pkl["mask"]).float().permute(0, 2, 1),
-            torch.tensor(test_pkl["delta"]).float().permute(0, 2, 1),
+            torch.tensor(test_pkl["mask"]).float(),
+            torch.tensor(test_pkl["delta"]).float(),
             torch.tensor(test_pkl["age"]).float(),
         )
 

@@ -52,6 +52,24 @@ class BoxPlotter:
         # Set memory-efficient backend
         plt.switch_backend("Agg")
 
+        # Helper function to safely transpose arrays
+        def safe_transpose(arr, axes=(0, 2, 1)):
+            if arr is None:
+                return None
+            if arr.ndim == 3:  # Only transpose 3D arrays
+                return np.transpose(arr, axes)
+            return arr
+
+        # Safely transpose all arrays
+        importances = {cv: safe_transpose(importances[cv]) for cv in importances}
+        x_test = safe_transpose(x_test)
+        mask_test = safe_transpose(mask_test)
+        delta_test = safe_transpose(delta_test)
+        static_test = safe_transpose(static_test) if static_test is not None else None
+        new_xs = {cv: safe_transpose(new_xs[cv]) for cv in new_xs}
+        new_masks = {cv: safe_transpose(new_masks[cv]) for cv in new_masks}
+        importance_masks = {cv: safe_transpose(importance_masks[cv]) for cv in importance_masks}
+
         # Set up fonts
         font_path = "scripts/Times New Roman.ttf"
         TITLE_SIZE = 28
@@ -461,6 +479,11 @@ def visualize_per_sample_attribution(
     predictions = np.round(predictions * 100, 2)
     carry_forward_predictions = np.round(carry_forward_predictions * 100, 2)
 
+    # Transpose mask_test from (B,F,T) to (B,T,F) if needed
+    if torch.is_tensor(mask_test):
+        mask_test = mask_test.cpu().numpy()
+    mask_test = np.transpose(mask_test, (0, 2, 1))
+
     # For each sample
     for sample_idx in range(batch_size):
         if sample_idx < 66:
@@ -678,14 +701,11 @@ def visualize_per_sample_attribution(
 
             # Find the last time where any feature was observed (mask sum > 0)
             last_observed_time = -1
-            mask_numpy = (
-                mask_test[i].cpu().numpy()
-                if torch.is_tensor(mask_test)
-                else mask_test[i]
-            )
+            mask_numpy = mask_test[sample_idx]  # Already transposed above
 
             for prev_t in range(t - 1, -1, -1):
-                if np.sum(mask_numpy[:, prev_t]) > 0:
+                # Sum across features for the timestep
+                if np.sum(mask_numpy[prev_t, :]) > 0:
                     last_observed_time = prev_t
                     break
 
@@ -735,13 +755,17 @@ def visualize_temporal_evolution(
     feature_names=None,
     save_dir="plots/temporal",
 ):
-    # Convert tensors to numpy if needed
+    # Convert tensors to numpy and transpose from (B,F,T) to (B,T,F)
     if torch.is_tensor(feature_values):
         feature_values = feature_values.cpu().numpy()
     if torch.is_tensor(predictions):
         predictions = predictions.cpu().numpy()
     if torch.is_tensor(masks):
         masks = masks.cpu().numpy()
+    
+    # Transpose from (B,F,T) to (B,T,F)
+    feature_values = np.transpose(feature_values, (0, 2, 1))
+    masks = np.transpose(masks, (0, 2, 1))
     predictions = np.round(predictions * 100, 2)
 
     print(f"{predictions=}")
@@ -819,7 +843,8 @@ def visualize_temporal_evolution(
             # Collect valid timesteps up to current time
             for feat_idx, feature in enumerate(feature_names):
                 feat_idx_data = FEATURE_MAP[feature]
-                mask_data = masks[sample_idx, feat_idx_data, : end_time + 1]
+                # Access using transposed indices (t,f) instead of (f,t)
+                mask_data = masks[sample_idx, :end_time + 1, feat_idx_data]
                 valid_timesteps = valid_timesteps | (mask_data > 0)
 
             # Plot MAES predictions up to current time
@@ -855,8 +880,9 @@ def visualize_temporal_evolution(
             labels = []
             for feat_idx, feature in enumerate(feature_names):
                 feat_idx_data = FEATURE_MAP[feature]
-                mask_data = masks[sample_idx, feat_idx_data, : end_time + 1]
-                feature_data = feature_values[sample_idx, feat_idx_data, : end_time + 1]
+                # Access using transposed indices (t,f) instead of (f,t)
+                mask_data = masks[sample_idx, :end_time + 1, feat_idx_data]
+                feature_data = feature_values[sample_idx, :end_time + 1, feat_idx_data]
 
                 valid_points = mask_data > 0
                 if np.any(valid_points):

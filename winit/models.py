@@ -1,7 +1,9 @@
 import math
 import abc
 
+import pdb
 import numpy as np
+import pandas as pd
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -41,7 +43,9 @@ class TorchModel(nn.Module, abc.ABC):
         self.device = device
 
     @abc.abstractmethod
-    def forward(self, input, mask=None, static=None, delta=None, timesteps=None, return_all=True):
+    def forward(
+        self, input, mask=None, static=None, delta=None, timesteps=None, return_all=True
+    ):
         """
         Specify the forward function for this torch.nn.Module. The forward function should not
         include the activation function at the end. i.e. the output should be in logit space.
@@ -58,7 +62,9 @@ class TorchModel(nn.Module, abc.ABC):
         """
 
     @abc.abstractmethod
-    def encoding(self, input, mask=None, static=None, delta=None, timesteps=None, return_all=True):
+    def encoding(
+        self, input, mask=None, static=None, delta=None, timesteps=None, return_all=True
+    ):
         """
         Only get encoding of time series. (Different for each model without CNN)
 
@@ -73,7 +79,9 @@ class TorchModel(nn.Module, abc.ABC):
             a tensor of shape (num_samples, hidden_size) is returned.
         """
 
-    def predict(self, input, mask=None, static=None, delta=None, timesteps=None, return_all=True):
+    def predict(
+        self, input, mask=None, static=None, delta=None, timesteps=None, return_all=True
+    ):
         """
         Apply the activation after the forward function.
 
@@ -86,7 +94,10 @@ class TorchModel(nn.Module, abc.ABC):
             A tensor of shape (num_samples, num_states, num_times) if return_all is True. Otherwise,
             a tensor of shape (num_samples, num_states) is returned.
         """
-        return self.activation(self.forward(input, mask, static, delta, timesteps, return_all))
+        # import pdb; pdb.set_trace()
+        return self.activation(
+            self.forward(input, mask, static, delta, timesteps, return_all)
+        )
 
 
 class ConvClassifier(TorchModel):
@@ -215,7 +226,7 @@ class StateClassifier(TorchModel):
         """
 
         num_samples, num_features, num_times = input.shape
-        input = input.permute(2, 0, 1).to(self.device)
+        input = input.permute(1, 0, 2).to(self.device)
         # input.shape (num_times, num_samples, num_features)
         self.rnn.to(self.device)
         self.regressor.to(self.device)
@@ -261,7 +272,7 @@ class StateClassifier(TorchModel):
             a tensor of shape (num_samples, hidden_size) is returned.
         """
         num_samples, num_features, num_times = input.shape
-        input = input.permute(2, 0, 1).to(self.device)
+        input = input.permute(1, 0, 2).to(self.device)
         # input.shape (num_times, num_samples, num_features)
         self.rnn.to(self.device)
         self.regressor.to(self.device)
@@ -403,8 +414,6 @@ class mTAND(TorchModel):
         return torch.cat([out1, out2], -1)
 
     def forward(self, input, mask, timesteps=None, return_all=False):
-        input = input.permute(0, 2, 1)  # B x F x T -> B x T x F
-        mask = mask.permute(0, 2, 1)  # B x F x T -> B x T x F
         if timesteps is None:
             timesteps = (
                 torch.linspace(0, 1, input.shape[1])
@@ -434,11 +443,16 @@ class mTAND(TorchModel):
         out = self.classifier(out)
         return out
 
-    def encoding(self, x, mask, age, timesteps=None, ignore_static=False, return_all=True):
-        x = x.permute(0, 2, 1)  # B x T x F
-        mask = mask.permute(0, 2, 1)  # B x T x F
+    def encoding(
+        self, x, mask, age, timesteps=None, ignore_static=False, return_all=True
+    ):
         if timesteps is None:
-            timesteps = torch.linspace(0, 1, x.shape[1]).unsqueeze(0).repeat(x.size(0), 1).to(x.device)
+            timesteps = (
+                torch.linspace(0, 1, x.shape[1])
+                .unsqueeze(0)
+                .repeat(x.size(0), 1)
+                .to(x.device)
+            )
         timesteps = timesteps.unsqueeze(-1)
 
         input = x * (mask > 0).float()  # Zeroize masked values
@@ -457,8 +471,6 @@ class mTAND(TorchModel):
             return out.permute(1, 0, 2)
         else:
             _, out = self.enc(out)
-            print(out.shape)
-            raise RuntimeError
             out = out.squeeze(0)
             return out
 
@@ -626,9 +638,6 @@ class SeFT(TorchModel):
         )
 
     def forward(self, input, mask, timesteps=None, return_all=False):
-        input = input.permute(0, 2, 1)  # B x T x F
-        mask = mask.permute(0, 2, 1)  # B x T x F
-
         batch_size, seq_len, _ = input.shape
         device = input.device
 
@@ -754,9 +763,6 @@ class SeFT(TorchModel):
         return output
 
     def encoding(self, input, mask=None, timesteps=None, return_all=True):
-        input = input.permute(0, 2, 1)  # B x T x F
-        mask = mask.permute(0, 2, 1)  # B x T x F
-
         batch_size, seq_len, _ = input.shape
         device = input.device
 
@@ -1028,7 +1034,9 @@ class EnsembleModel(TorchModel):
 
         self.model_list = model_list
 
-    def forward(self, x, mask, delta, age, timesteps=None, ignore_static=False, return_all=False):
+    def forward(
+        self, x, mask, delta, age, timesteps=None, ignore_static=False, return_all=False
+    ):
         temp_list = []
         for model in self.model_list:
             temp = model(x, mask, delta, age, timesteps, ignore_static, return_all)
@@ -1040,25 +1048,29 @@ class EnsembleModel(TorchModel):
         output = torch.logit(output)
         return output
 
-    def encoding(self, x, mask, delta, age, timesteps=None, ignore_static=False, return_all=False):
+    def encoding(
+        self, x, mask, delta, age, timesteps=None, ignore_static=False, return_all=False
+    ):
         """
         Get encoding from ensemble model by averaging encodings from individual models.
-        
+
         Args:
             x: Input tensor
-            mask: Mask tensor 
+            mask: Mask tensor
             delta: Delta tensor
             age: Age tensor
             timesteps: Optional timesteps
             ignore_static: Whether to ignore static features
             return_all: Whether to return all timesteps
-            
+
         Returns:
             Averaged encoding from all models
         """
         encoding_list = []
         for model in self.model_list:
-            encoding = model.encoding(x, mask, age, timesteps, ignore_static, return_all)
+            encoding = model.encoding(
+                x, mask, age, timesteps, ignore_static, return_all
+            )
             encoding_list.append(encoding)
 
         # Average encodings from all models
@@ -1094,17 +1106,15 @@ class LSTM_VC(TorchModel):
         self.dropout = nn.Dropout(0.5)
         # Remove self.softmax as a class attribute
 
-    def forward(self, x, mask, delta, age, timesteps=None, ignore_static=False, return_all=False):
+    def forward(
+        self, x, mask, delta, age, timesteps=None, ignore_static=False, return_all=False
+    ):
         x = x.nan_to_num()
-
-        x = x.permute(0, 2, 1)  # B x T x F
-        # print(f"before padding x shape: {x.shape}")
         if x.shape[1] < self.num_timesteps:  # x shape is B x T x F
-            last_timestep = x[:,-1:,:]  # Get last timestep, keeping dims
+            last_timestep = x[:, -1:, :]  # Get last timestep, keeping dims
             num_repeats = self.num_timesteps - x.shape[1]
             padding = last_timestep.repeat(1, num_repeats, 1)
             x = torch.cat([x, padding], dim=1)
-        # print(f"after padding x shape: {x.shape}")[]
 
         last_obs = x[:, -1]
         static = torch.cat(
@@ -1127,11 +1137,12 @@ class LSTM_VC(TorchModel):
         output = self.bn(output)
         output = self.dropout(output)
         output = self.final_fc2(output)
+        # return torch.sigmoid(output)
         return output
 
-    def encoding(self, x, mask, age, timesteps=None, ignore_static=False, return_all=False):
-        x = x.permute(0, 2, 1)  # B x T x F
-
+    def encoding(
+        self, x, mask, age, timesteps=None, ignore_static=False, return_all=False
+    ):
         last_obs = x[:, -1]
         static = torch.cat(
             [age.unsqueeze(-1) if len(age.shape) == 1 else age, last_obs], -1
@@ -1149,3 +1160,277 @@ class LSTM_VC(TorchModel):
             static_output = torch.zeros_like(static_output)
         final_input = torch.cat([static_output, dynamic_output], -1)
         return final_input
+
+
+class ScoreDeltaModel(nn.Module):
+    def __init__(self, ModelA, ModelB, device):
+        super().__init__()
+        self.ModelA = ModelA
+        self.ModelB = ModelB
+        self.median_list = [
+            1.0,
+            1.0,
+            0.008,
+            0.035,
+            0.04,
+            0.3,
+            0.52857143,
+            0.28,
+            0.28,
+            0.45,
+            0.07,
+            0.24,
+            0.00166667,
+        ]
+        self.device = device
+
+    def forward(self, last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty, age):
+        DataA, DataB = self.convert2arr(
+            last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty
+        )
+        ScoreA, ScoreB = self.ModelA(DataA, age), self.ModelB(DataB, age)
+
+        return ScoreB - ScoreA, ScoreA, ScoreB
+
+    """
+    def convert2arr(self, last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty):
+        data_a, data_b = [], []
+        all_types = np.arange(18)
+        for idx, lv in enumerate(last_v):
+            lv, lti, lty = last_v[idx], last_ti[idx], last_ty[idx]
+            lv, lti, lty = lv[lty!=-1], lti[lty!=-1], lty[lty!=-1]
+            rv, rti, rty = rest_v[idx], rest_ti[idx], rest_ty[idx]
+            rv, rti, rty = rv[rty!=-1], rti[rty!=-1], rty[rty!=-1]
+            pre_df = pd.DataFrame(np.nan, index=np.arange(max(rti)), columns=all_types)
+            if len(lti) == 0:
+                post_df = pd.DataFrame(np.nan, index=np.arange(max(rti)+1), columns=all_types)
+            else:
+                post_df = pd.DataFrame(np.nan, index=np.arange(max(lti)), columns=all_types)
+            for v, ti, ty in zip(rv, rti, rty):
+                v, ti, ty = v.cpu().data.numpy(), ti.cpu().data.numpy(), ty.cpu().data.numpy()
+                pre_df.loc[int(ti), int(ty)] = v
+                post_df.loc[int(ti), int(ty)] = v
+            for v, ti, ty in zip(lv, lti, lty):
+                v, ti, ty = v.cpu().data.numpy(), ti.cpu().data.numpy(), ty.cpu().data.numpy()
+                post_df.loc[int(ti), int(ty)] = v
+
+            if len(pre_df) < 48:
+                pad1 = pd.DataFrame(np.nan, index=np.arange(1), columns=all_types)
+                pad2 = pd.DataFrame(np.nan, index=np.arange(48-len(pre_df)), columns=all_types)
+                pre_df = pd.concat([pad1, pre_df, pad2], ignore_index=True)
+            elif len(pre_df) == 48:
+                pad = pd.DataFrame(np.nan, index=np.arange(1), columns=all_types)
+                pre_df = pd.concat([pad, pre_df], ignore_index=True)
+            if len(post_df) < 49:
+                pad = pd.DataFrame(np.nan, index=np.arange(49-len(post_df)), columns=all_types)
+                post_df = pd.concat([post_df, pad], ignore_index=True)
+
+            pre_df = pre_df.fillna(method='ffill')
+            pre_df = pre_df.fillna(method='bfill')
+            post_df = post_df.fillna(method='ffill')
+            post_df = post_df.fillna(method='bfill')
+            for idx, v in enumerate(self.median_list):
+                pre_df[idx+5] = pre_df[idx+5].fillna(value=v)
+                post_df[idx+5] = post_df[idx+5].fillna(value=v)
+            pre_arr = pre_df.loc[-49:].to_numpy()
+            post_arr = post_df.loc[-49:].to_numpy()
+
+            data_a.append(pre_arr)
+            data_b.append(post_arr)
+
+        data_a = torch.tensor(data_a).type_as(torch.FloatTensor()).to(self.device)
+        data_b = torch.tensor(data_b).type_as(torch.FloatTensor()).to(self.device)
+
+        return data_a, data_b
+    """
+
+    def convert2arr(self, last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty):
+        batch_size = len(last_v)
+        data_a = np.zeros((batch_size, 49, 18))
+        data_b = np.zeros((batch_size, 49, 18))
+
+        for idx in range(batch_size):
+            lv, lti, lty = last_v[idx], last_ti[idx], last_ty[idx]
+            mask = lty != -1
+            lv, lti, lty = lv[mask], lti[mask], lty[mask]
+
+            rv, rti, rty = rest_v[idx], rest_ti[idx], rest_ty[idx]
+            mask = rty != -1
+            rv, rti, rty = rv[mask], rti[mask], rty[mask]
+
+            np_arr_frame = np.full((73, 18), np.nan)
+
+            rv_np = rv.cpu().numpy()
+            rti_np = rti.cpu().numpy().astype(int)
+            rty_np = rty.cpu().numpy().astype(int)
+
+            valid_indices = rti_np < 73
+            np_arr_frame[rti_np[valid_indices], rty_np[valid_indices]] = rv_np[
+                valid_indices
+            ]
+            pre_arr = np_arr_frame[: max(rti_np) + 1]
+
+            if len(lti) > 0:
+                lv_np = lv.cpu().numpy()
+                lti_np = lti.cpu().numpy().astype(int)
+                lty_np = lty.cpu().numpy().astype(int)
+                valid_indices = lti_np < 73
+                np_arr_frame[lti_np[valid_indices], lty_np[valid_indices]] = lv_np[
+                    valid_indices
+                ]
+            post_arr = np_arr_frame[: max(lti_np) + 1]
+
+            if len(pre_arr) < 49:
+                pre_arr = np.concatenate(
+                    (pre_arr, np.full((49 - len(pre_arr), 18), np.nan))
+                )
+            if len(post_arr) < 49:
+                post_arr = np.concatenate(
+                    (post_arr, np.full((49 - len(post_arr), 18), np.nan))
+                )
+
+            pre_arr = (
+                pd.DataFrame(pre_arr)
+                .fillna(method="ffill")
+                .fillna(method="bfill")
+                .values[-49:]
+            )
+            post_arr = (
+                pd.DataFrame(post_arr)
+                .fillna(method="ffill")
+                .fillna(method="bfill")
+                .values[-49:]
+            )
+
+            for i, v in enumerate(self.median_list):
+                pre_arr[:, i + 5][np.isnan(pre_arr[:, i + 5])] = v
+                post_arr[:, i + 5][np.isnan(post_arr[:, i + 5])] = v
+
+            data_a[idx] = pre_arr
+            data_b[idx] = post_arr
+
+        data_a = torch.tensor(data_a, dtype=torch.float32).to(self.device)
+        data_b = torch.tensor(data_b, dtype=torch.float32).to(self.device)
+
+        return data_a, data_b
+
+
+class ScoreDeltaEnsembleModel(nn.Module):
+    def __init__(self, model_list, device):
+        super().__init__()
+
+        self.model_list = model_list
+        self.median_list = [
+            1.0,
+            1.0,
+            0.008,
+            0.035,
+            0.04,
+            0.3,
+            0.52857143,
+            0.28,
+            0.28,
+            0.45,
+            0.07,
+            0.24,
+            0.00166667,
+        ]
+        self.device = device
+
+    def forward(
+        self, last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty, age, return_std=False
+    ):
+        DataA, DataB = self.convert2arr(
+            last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty
+        )
+        delta_list = []
+        ScoreA_list = []
+        ScoreB_list = []
+        for model in self.model_list:
+            ScoreA, ScoreB = model(DataA, age), model(DataB, age)
+            delta = ScoreB - ScoreA
+            if len(delta.shape) > 1:
+                delta = delta.squeeze(1)
+                ScoreA = ScoreA.squeeze(1)
+                ScoreB = ScoreB.squeeze(1)
+            delta_list.append(delta)
+            ScoreA_list.append(ScoreA)
+            ScoreB_list.append(ScoreB)
+
+        output = torch.mean(torch.stack(delta_list, 1), 1)
+        ScoreA = torch.mean(torch.stack(ScoreA_list, 1), 1)
+        ScoreB = torch.mean(torch.stack(ScoreB_list, 1), 1)
+        # if return_std:
+        #     std = torch.std(torch.stack(temp_list, 1), 1)
+        #     return output, std
+        return output, ScoreA, ScoreB
+
+    def convert2arr(self, last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty):
+        batch_size = len(last_v)
+        data_a = np.zeros((batch_size, 49, 18))
+        data_b = np.zeros((batch_size, 49, 18))
+
+        for idx in range(batch_size):
+            lv, lti, lty = last_v[idx], last_ti[idx], last_ty[idx]
+            mask = lty != -1
+            lv, lti, lty = lv[mask], lti[mask], lty[mask]
+
+            rv, rti, rty = rest_v[idx], rest_ti[idx], rest_ty[idx]
+            mask = rty != -1
+            rv, rti, rty = rv[mask], rti[mask], rty[mask]
+
+            np_arr_frame = np.full((73, 18), np.nan)
+
+            rv_np = rv.cpu().numpy()
+            rti_np = rti.cpu().numpy().astype(int)
+            rty_np = rty.cpu().numpy().astype(int)
+
+            valid_indices = rti_np < 73
+            np_arr_frame[rti_np[valid_indices], rty_np[valid_indices]] = rv_np[
+                valid_indices
+            ]
+            pre_arr = np_arr_frame[: max(rti_np) + 1]
+
+            if len(lti) > 0:
+                lv_np = lv.cpu().numpy()
+                lti_np = lti.cpu().numpy().astype(int)
+                lty_np = lty.cpu().numpy().astype(int)
+                valid_indices = lti_np < 73
+                np_arr_frame[lti_np[valid_indices], lty_np[valid_indices]] = lv_np[
+                    valid_indices
+                ]
+            post_arr = np_arr_frame[: max(lti_np) + 1]
+
+            if len(pre_arr) < 49:
+                pre_arr = np.concatenate(
+                    (pre_arr, np.full((49 - len(pre_arr), 18), np.nan))
+                )
+            if len(post_arr) < 49:
+                post_arr = np.concatenate(
+                    (post_arr, np.full((49 - len(post_arr), 18), np.nan))
+                )
+
+            pre_arr = (
+                pd.DataFrame(pre_arr)
+                .fillna(method="ffill")
+                .fillna(method="bfill")
+                .values[-49:]
+            )
+            post_arr = (
+                pd.DataFrame(post_arr)
+                .fillna(method="ffill")
+                .fillna(method="bfill")
+                .values[-49:]
+            )
+
+            for i, v in enumerate(self.median_list):
+                pre_arr[:, i + 5][np.isnan(pre_arr[:, i + 5])] = v
+                post_arr[:, i + 5][np.isnan(post_arr[:, i + 5])] = v
+
+            data_a[idx] = pre_arr
+            data_b[idx] = post_arr
+
+        data_a = torch.tensor(data_a, dtype=torch.float32).to(self.device)
+        data_b = torch.tensor(data_b, dtype=torch.float32).to(self.device)
+
+        return data_a, data_b

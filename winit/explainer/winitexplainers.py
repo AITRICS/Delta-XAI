@@ -38,6 +38,7 @@ class WinITExplainer(BaseExplainer):
         random_state: int | None = None,
         counterfactual_strategy: str = "carry_forward",
         feature_strategies: dict = None,
+        aggregate_method: str = "mean",
         args=None,
         **kwargs,
     ):
@@ -74,6 +75,9 @@ class WinITExplainer(BaseExplainer):
             feature_strategies: Dict mapping feature indices to strategies.
                 Each strategy must be one of ["generator", "carry_forward", "zero"].
                 If None, uses counterfactual_strategy for all features.
+            aggregate_method:
+                The aggregation method for WinIT scores. One of ["mean", "max", "absmax"].
+                Default="mean"
             **kwargs:
                 There should be no additional kwargs.
         """
@@ -92,6 +96,7 @@ class WinITExplainer(BaseExplainer):
         self.metric = metric
         self.args = args
         self.rng = np.random.default_rng(random_state)
+        self.aggregate_method = aggregate_method
 
         # Set counterfactual strategy
         if path is None and counterfactual_strategy == "generator":
@@ -172,21 +177,26 @@ class WinITExplainer(BaseExplainer):
 
     def attribute(self, x, mask=None, delta=None, static=None):
         """
-        Compute the WinIT attribution.
+        Compute WinIT attribution.
 
         Args:
-            x: The input Tensor of shape (batch_size, num_features, num_times)
-            mask: Optional mask tensor
-            delta: Optional delta tensor (unused)
-            static: Optional static tensor for age
+            x: Input tensor of shape (batch_size, time_steps, features)
+            mask: Optional mask tensor of same shape as x
+            delta: Optional delta tensor
+            static: Optional static features tensor
         """
         self.base_model.eval()
         self.base_model.zero_grad()
 
+        batch_size, num_timesteps, num_features = x.shape
+
+        # Initialize score tensor with correct shape
+        score = np.zeros((batch_size, num_features, num_timesteps))
+
         with torch.no_grad():
             tic = time()
 
-            batch_size, num_features, num_timesteps = x.shape
+            batch_size, num_timesteps, num_features = x.shape
             timesteps = (
                 torch.linspace(0, 1, num_timesteps, device=x.device)
                 .unsqueeze(0)
@@ -199,10 +209,10 @@ class WinITExplainer(BaseExplainer):
             index_to_feature = {idx: name for name, idx in FEATURE_MAP.items()}
 
             # Handle first timestep (t=0) separately
-            x_first = x[:, :, 0:1]
+            x_first = x[:, 0:1, :]
             p_y = self._model_predict(
                 x_first,
-                mask[:, :, 0:1] if mask is not None else None,
+                mask[:, 0:1, :] if mask is not None else None,
                 timesteps[:, 0:1],
                 static=static,
             )
@@ -212,21 +222,21 @@ class WinITExplainer(BaseExplainer):
                 # Create baseline for feature f
                 x_baseline = x_first.clone()
                 if self.first_timestep_strategies[f] == "zero":
-                    x_baseline[:, f, 0] = 0.0
+                    x_baseline[:, 0, f] = 0.0
                 else:  # normal value imputation
                     feature_name = index_to_feature.get(f)
                     if feature_name in NORMAL_VALUE:
-                        x_baseline[:, f, 0] = NORMAL_VALUE[feature_name]
+                        x_baseline[:, 0, f] = NORMAL_VALUE[feature_name]
                     else:
-                        x_baseline[:, f, 0] = (
+                        x_baseline[:, 0, f] = (
                             0.0  # fallback to zero if feature not found
                         )
 
                 # Update mask if needed
                 mask_baseline = None
                 if mask is not None:
-                    mask_baseline = mask[:, :, 0:1].clone()
-                    mask_baseline[:, f, 0] = 1
+                    mask_baseline = mask[:, 0:1, :].clone()
+                    mask_baseline[:, 0, f] = 1
 
                 # Get prediction with baseline
                 p_y_baseline = self._model_predict(
@@ -265,8 +275,8 @@ class WinITExplainer(BaseExplainer):
                     continue
 
                 p_y = self._model_predict(
-                    x[:, :, : t + 1],
-                    mask[:, :, : t + 1],
+                    x[:, : t + 1, :],
+                    mask[:, : t + 1, :],
                     timesteps[:, : t + 1],
                     static=static,
                 )
@@ -277,28 +287,28 @@ class WinITExplainer(BaseExplainer):
                     time_past = t - n
                     time_forward = n + 1
                     counterfactuals = self._generate_counterfactuals(
-                        time_forward, x[:, :, :time_past], x[:, :, time_past : t + 1]
+                        time_forward, x[:, :time_past, :], x[:, time_past : t + 1, :]
                     )
 
                     # counterfactual shape = (num_feat, num_samples, batch_size, time_forward)
                     for f in range(num_features):
                         # repeat input for num samples
                         x_hat_in = (
-                            x[:, :, : t + 1]
+                            x[:, : t + 1, :]
                             .unsqueeze(0)
                             .repeat(self.num_samples, 1, 1, 1)
-                        )  # (ns, bs, f, time)
+                        )  # (ns, bs, time, f)
                         # replace unknown with counterfactuals
-                        x_hat_in[:, :, f, time_past : t + 1] = counterfactuals[
+                        x_hat_in[:, :, time_past : t + 1, f] = counterfactuals[
                             f, :, :, :
                         ]
 
                         mask_hat_in = (
-                            mask[:, :, : t + 1]
+                            mask[:, : t + 1, :]
                             .unsqueeze(0)
                             .repeat(self.num_samples, 1, 1, 1)
                         )
-                        mask_hat_in[:, :, f, time_past : t + 1] = 1  # Values exist
+                        mask_hat_in[:, :, time_past : t + 1, f] = 1  # Values exist
 
                         time_hat_in = (
                             timesteps[:, : t + 1]
@@ -308,10 +318,10 @@ class WinITExplainer(BaseExplainer):
 
                         p_y_hat = self._model_predict(
                             x_hat_in.reshape(
-                                self.num_samples * batch_size, num_features, t + 1
+                                self.num_samples * batch_size, t + 1, num_features
                             ),
                             mask_hat_in.reshape(
-                                self.num_samples * batch_size, num_features, t + 1
+                                self.num_samples * batch_size, t + 1, num_features
                             ),
                             time_hat_in.reshape(self.num_samples * batch_size, t + 1),
                             static=static,
@@ -344,93 +354,11 @@ class WinITExplainer(BaseExplainer):
             self.log.info(f"Batch done: Time elapsed: {(time() - tic):.4f}")
 
             scores = np.stack(scores).transpose(
-                (1, 2, 0, 3)
-            ).mean(axis=-1)  # (bs, fts, ts, window_size)
-            return scores
+                (1, 0, 2, 3)
+            )  # (bs, fts, ts, window_size)
 
-    def calculate_per_sample_correlations(self, data):
-        """
-        Calculate correlation matrix for each batch element efficiently.
-
-        Args:
-            data: torch tensor of shape (B, F, T)
-                B = batch size
-                F = number of features
-                T = number of timesteps
-
-        Returns:
-            mean_correlation_matrix: Average correlations across batch (F x F)
-            std_correlation_matrix: Standard deviation of correlations (F x F)
-        """
-        B, F, T = data.shape
-
-        # Center the data for each feature in each batch
-        centered_data = data - data.mean(dim=2, keepdim=True)  # (B, F, T)
-
-        # Calculate std for each feature in each batch
-        std = torch.sqrt((centered_data**2).sum(dim=2))  # (B, F)
-
-        # Compute correlation matrices for all batches at once
-        # data is already in shape (B, F, T), so we can directly do batch matrix multiply
-        batch_correlations = (
-            torch.bmm(centered_data, centered_data.transpose(1, 2)) / T
-        )  # (B, F, F)
-
-        # Divide by outer product of std to get correlations
-        std_outer = torch.bmm(std.unsqueeze(2), std.unsqueeze(1))  # (B, F, F)
-        batch_correlations = batch_correlations / (
-            std_outer + 1e-8
-        )  # Add small epsilon to avoid division by zero
-
-        # Calculate mean and std across batch dimension
-        mean_correlation_matrix = torch.mean(batch_correlations, dim=0)  # (F, F)
-
-        return mean_correlation_matrix
-
-    def get_top_correlations(self, correlation_matrix, p):
-        F = correlation_matrix.shape[0]
-        top_indices = {}
-        for i in range(F):
-            # Get correlations for feature i
-            correlations = correlation_matrix[i]
-
-            # Take absolute value to consider both positive and negative correlations
-            abs_correlations = torch.abs(correlations)
-
-            # Calculate threshold for top p%
-            threshold = torch.quantile(abs_correlations, 1 - p / 100)
-
-            # Get indices where correlation exceeds threshold (excluding self-correlation)
-            top_idx = torch.where(abs_correlations > threshold)[0]
-            # top_idx = top_idx[top_idx != i]  # Remove self-correlation
-            top_idx = top_idx.tolist()
-            if not i in top_idx:
-                top_idx.append(i)
-            top_indices[i] = top_idx
-        return top_indices
-
-    def forward_fill_time(self, array):
-        """
-        Forward fills NaN values along the time dimension of a 4D numpy array.
-        Input shape: (batch, channel, time, feature)
-        """
-        import pandas as pd
-
-        shape = array.shape
-
-        # Reshape to combine batch and channel dimensions for processing
-        reshaped = array.reshape(-1, shape[2], shape[3])
-
-        # Process each feature independently
-        filled = np.zeros_like(reshaped)
-        for i in range(reshaped.shape[0]):  # iterate over combined batch*channel
-            for j in range(reshaped.shape[2]):  # iterate over features
-                filled[i, :, j] = (
-                    pd.Series(reshaped[i, :, j]).fillna(method="ffill").values
-                )
-
-        # Restore original 4D shape
-        return filled.reshape(shape)
+            # Aggregate scores using the specified method
+            return self.aggregate_scores(scores, self.aggregate_method)
 
     def _compute_metric(
         self, p_y_exp: torch.Tensor, p_y_hat: torch.Tensor
@@ -506,100 +434,65 @@ class WinITExplainer(BaseExplainer):
         self, time_forward: int, x_in: torch.Tensor, x_current: torch.Tensor = None
     ) -> torch.Tensor:
         """
-        Generate counterfactuals using different strategies for different features.
-
         Args:
-            time_forward:
-                Number of timesteps of counterfactuals we wish to generate.
-            x_in:
-                The past Tensor. Shape = (batch_size, num_features, num_times)
-            x_current:
-                The current Tensor if a conditional generator is used.
-                Shape = (batch_size, num_features, time_forward).
-
+            x_in: Input tensor of shape (batch_size, time_steps, features)
+            time_forward: Number of timesteps to generate counterfactuals for
+            x_current: Optional current state tensor
         Returns:
-            Counterfactual of shape (num_features, num_samples, batch_size, time_forward)
+            Counterfactuals tensor of shape (features, n_samples, batch_size, time_forward)
         """
-        batch_size, _, num_time = x_in.shape
+        batch_size, num_time, num_features = x_in.shape
         counterfactuals = torch.zeros(
             (self.num_features, self.num_samples, batch_size, time_forward),
             device=self.device,
         )
 
-        if self.data_distribution is not None:
-            # Random sample instead of using generator
-            for f in range(self.num_features):
-                values = self.data_distribution[:, f, :].reshape(-1)
-                counterfactuals[f, :, :, :] = torch.Tensor(
-                    self.rng.choice(
-                        values, size=(self.num_samples, batch_size, time_forward)
-                    ),
-                    device=self.device,
-                )
-            return counterfactuals
-
-        # Generate generator-based counterfactuals for all features that need it
+        # Generate generator-based counterfactuals
         generator_features = [
             f for f, s in self.feature_strategies.items() if s == "generator"
         ]
-        if generator_features and isinstance(self.generators, FeatureGenerator):
-            mu, std = self.generators.forward(x_current, x_in, deterministic=True)
-            mu = mu[:, :, :time_forward]
-            std = std[:, :, :time_forward]  # (bs, f, time_forward)
-            gen_counterfactuals = mu.unsqueeze(0) + torch.randn(
-                self.num_samples,
-                batch_size,
-                self.num_features,
-                time_forward,
-                device=self.device,
-            ) * std.unsqueeze(0)
-            gen_counterfactuals = gen_counterfactuals.permute(2, 0, 1, 3)
-            for f in generator_features:
-                counterfactuals[f] = gen_counterfactuals[f]
-        elif generator_features and isinstance(self.generators, JointFeatureGenerator):
-            mu_z, std_z = self.generators.get_z_mu_std(x_in)
-            gen_out, _ = self.generators.forward_conditional_multisample_from_z_mu_std(
-                x_in,
-                x_current,
-                generator_features,
-                mu_z,
-                std_z,
-                self.num_samples,
-            )
-            for f in generator_features:
-                counterfactuals[f, :, :, :] = gen_out[:, :, f, :]
+        if generator_features and self.generators is not None:
+            if isinstance(self.generators, JointFeatureGenerator):
+                # Transpose x_in to (batch_size, features, time_steps) for generator
+                x_in_transposed = x_in.transpose(1, 2)
+                mu_z, std_z = self.generators.get_z_mu_std(x_in_transposed)
+                gen_out, _ = (
+                    self.generators.forward_conditional_multisample_from_z_mu_std(
+                        x_in_transposed,
+                        x_current,
+                        generator_features,
+                        mu_z,
+                        std_z,
+                        self.num_samples,
+                    )
+                )
+                for f in generator_features:
+                    counterfactuals[f, :, :, :] = gen_out[:, :, f, :]
 
         # Handle carry_forward and zero features
-        last_observation = x_in[:, :, -1]
+        last_observation = x_in[:, -1, :]  # Get last timestep values
         is_timestep_zero = num_time == 1
 
         # Create reverse mapping from index to feature name
         index_to_feature = {idx: name for name, idx in FEATURE_MAP.items()}
 
-        for f, strategy in self.feature_strategies.items():
-            if strategy == "carry_forward":
+        # Handle non-generator features
+        for f in range(self.num_features):
+            if f not in generator_features:
+                feature_name = index_to_feature.get(f)
                 if is_timestep_zero:
-                    # Get feature name and its normal value
-                    feature_name = index_to_feature.get(f)
+                    # For first timestep, use normal values
                     if feature_name in NORMAL_VALUE:
-                        normal_value = NORMAL_VALUE[feature_name]
-                        counterfactuals[f, :, :, :] = torch.full_like(
-                            counterfactuals[f, :, :, :],
-                            normal_value,
-                            device=self.device,
-                        )
+                        counterfactuals[f, :, :, :] = NORMAL_VALUE[feature_name]
                     else:
-                        # Fallback to zero if feature not found
-                        counterfactuals[f, :, :, :] = 0
+                        counterfactuals[f, :, :, :] = 0.0
                 else:
-                    counterfactuals[f, :, :, :] = (
-                        last_observation[:, f]
-                        .unsqueeze(0)
-                        .unsqueeze(-1)
-                        .repeat(self.num_samples, 1, time_forward)
+                    # For other timesteps, carry forward the last observation
+                    # Reshape last observation to match counterfactuals shape
+                    last_val = last_observation[:, f]  # Shape: (batch_size,)
+                    counterfactuals[f, :, :, :] = last_val.view(1, 1, -1, 1).expand(
+                        -1, self.num_samples, -1, time_forward
                     )
-            elif strategy == "zero":
-                counterfactuals[f, :, :, :] = 0
 
         return counterfactuals
 
@@ -628,3 +521,57 @@ class WinITExplainer(BaseExplainer):
         self.feature_importance = None
         # Any additional initialization can be added here
         pass
+
+    def aggregate_scores(
+        self, scores: np.ndarray, aggregate_method: str | None = None
+    ) -> np.ndarray:
+        """
+        Aggregate WinIT importance scores across the window dimension.
+
+        Args:
+            scores: The input importance scores. Shape = (num_samples, num_features, num_times, window_size)
+                   or (num_samples, num_features, num_times).
+            aggregate_method: The aggregation method - one of "absmax", "max", or "mean".
+                            If None, uses self.aggregate_method.
+
+        Returns:
+            Aggregated scores as numpy array with shape (num_samples, num_features, num_times)
+        """
+        # Use default aggregate_method if none provided
+        if aggregate_method is None:
+            aggregate_method = self.aggregate_method
+
+        if scores.ndim == 3:
+            return scores
+
+        num_samples, num_features, num_times, window_size = scores.shape
+        aggregated_scores = np.zeros((num_samples, num_features, num_times))
+
+        for t in range(num_times):
+            # Get windows where current observation is included
+            relevant_windows = np.arange(t, min(t + window_size, num_times))
+            # Get position of current observation within each window
+            relevant_obs = -relevant_windows + t - 1
+            # Extract relevant scores
+            relevant_scores = scores[:, :, relevant_windows, relevant_obs]
+            relevant_scores = np.nan_to_num(relevant_scores)
+
+            if aggregate_method == "absmax":
+                # Take value with largest absolute magnitude
+                score_max = relevant_scores.max(axis=-1)
+                score_min = relevant_scores.min(axis=-1)
+                aggregated_scores[:, :, t] = np.where(
+                    -score_min > score_max, score_min, score_max
+                )
+            elif aggregate_method == "max":
+                # Take maximum value
+                aggregated_scores[:, :, t] = relevant_scores.max(axis=-1)
+            elif aggregate_method == "mean":
+                # Take mean value
+                aggregated_scores[:, :, t] = relevant_scores.mean(axis=-1)
+            else:
+                raise NotImplementedError(
+                    f"Aggregation method {aggregate_method} unrecognized"
+                )
+
+        return aggregated_scores

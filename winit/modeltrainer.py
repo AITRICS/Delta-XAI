@@ -27,6 +27,8 @@ from winit.models import (
     TransformerGRUD,
     LSTM_VC,
     EnsembleModel,
+    ScoreDeltaModel,
+    ScoreDeltaEnsembleModel,
 )
 from winit.utils import resolve_device
 
@@ -159,6 +161,20 @@ class ModelTrainer:
                 num_states=1,
                 device=self.device,
             )
+        elif model_type == "SCOREDELTAMODEL":
+            model_list = []
+            num_ensemble = getattr(
+                self, "num_ensemble", 1
+            )  # Default number of ensemble models
+            for _ in range(num_ensemble):
+                model = LSTM_VC(
+                    feature_size=self.feature_size,
+                    num_timesteps=self.num_timesteps,
+                    num_states=1,
+                    device=self.device,
+                )
+                model_list.append(model)
+            self.model = ScoreDeltaEnsembleModel(model_list, self.device)
         else:
             raise ValueError(f"Invalid model type ({model_type}).")
 
@@ -366,6 +382,8 @@ class ModelTrainer:
             masks = torch.Tensor(batch[2].float()).to(self.device)
             deltas = torch.Tensor(batch[3].float()).to(self.device)
             statics = torch.Tensor(batch[4].float()).to(self.device)
+
+            # import pdb; pdb.set_trace()
 
             if run_train:
                 optimizer.zero_grad()

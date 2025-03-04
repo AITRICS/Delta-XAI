@@ -301,9 +301,6 @@ class ExplanationRunner:
         for cv in self.dataset.cv_to_use():
             if explainer_name == "afo":
                 train_loader = self.dataset.train_loaders[cv]
-                import pdb
-
-                pdb.set_trace()
                 explainer = AFOExplainer(config, train_loader)
             elif explainer_name == "fit":
                 explainer = FITExplainer(
@@ -311,8 +308,6 @@ class ExplanationRunner:
                     config.additional_args["feature_size"],
                     config.additional_args["data_name"],
                     config.additional_args["path"],
-                    config.n_samples,
-                    config.additional_args.get("counterfactual_strategy", "generator"),
                 )
             elif explainer_name == "winit":
                 explainer = WinITExplainer(
@@ -508,6 +503,8 @@ class ExplanationRunner:
                 delta = batch[3].to(self.device)
                 static = batch[4].to(self.device)
 
+                # import pdb; pdb.set_trace()
+
                 # Get attributions
                 start_time = time.time()
                 score = self.explainers[cv].attribute(x, mask, delta, static)
@@ -522,10 +519,10 @@ class ExplanationRunner:
                 with torch.no_grad():
                     for t in range(x.shape[2]):
                         # Current input setup
-                        curr_x = x[:, :, : t + 1]
-                        curr_mask = mask[:, : t + 1] if mask is not None else None
-                        curr_delta = delta[:, : t + 1] if delta is not None else None
-                        timesteps = torch.linspace(0, 1, x.shape[2])[: t + 1]
+                        curr_x = x[:, : t + 1, :]
+                        curr_mask = mask[:, : t + 1, :] if mask is not None else None
+                        curr_delta = delta[:, : t + 1, :] if delta is not None else None
+                        timesteps = torch.linspace(0, 1, x.shape[1])[: t + 1]
 
                         # Normal prediction
                         pred = self.explainers[cv].base_model.predict(
@@ -537,8 +534,8 @@ class ExplanationRunner:
                         if t > 0:
                             # Create carry-forward input
                             cf_x = curr_x.clone()
-                            cf_x[:, :, -1] = curr_x[
-                                :, :, -2
+                            cf_x[:, -1, :] = curr_x[
+                                :, -2, :
                             ]  # Use previous timestep values
 
                             # Get prediction with carry-forward input

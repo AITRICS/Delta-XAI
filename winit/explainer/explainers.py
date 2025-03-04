@@ -4,6 +4,9 @@ import abc
 from dataclasses import dataclass
 from enum import Enum
 from typing import Optional, Dict, Any, Tuple
+import logging
+import pathlib
+import pdb
 
 import numpy as np
 import pandas as pd
@@ -19,9 +22,10 @@ from captum.attr import (
 )
 
 from winit.models import TorchModel
-from winit.utils import resolve_device
 from winit.explainer.generator.generator import GeneratorTrainingResults
+from winit.utils import resolve_device
 from winit.config import NORMAL_VALUE, FEATURE_MAP
+from winit.utils import resolve_device
 
 
 class BaselineType(Enum):
@@ -56,8 +60,8 @@ class BaseExplainer(abc.ABC):
         """Create baseline with forward-backward filling using pandas.
 
         Args:
-            x: Input tensor of shape (batch, features, time)
-            mask: Binary mask tensor of same shape as x, where 1 indicates valid values
+            x: Input tensor of shape (batch, time, features)
+            mask: Binary mask tensor of same shape as x
 
         Returns:
             Tuple of (baseline_values, baseline_mask), both tensors of same shape as input
@@ -69,47 +73,45 @@ class BaseExplainer(abc.ABC):
             baseline = x.clone()
             baseline_mask = mask.clone()
 
-            # Carry forward previous timestep using tensor operations
-            baseline[:, :, 1:] = x[:, :, :-1]
-            baseline_mask[:, :, 1:] = mask[:, :, :-1]
+            # Carry forward previous timestep
+            baseline[:, 1:, :] = x[:, :-1, :]
+            baseline_mask[:, 1:, :] = mask[:, :-1, :]
 
-        # Always fill first timestep with normal values
+        # Fill first timestep with normal values
         for feature, idx in FEATURE_MAP.items():
-            baseline[:, idx, 0] = NORMAL_VALUE[feature]
-            baseline_mask[:, idx, 0] = 1  # Mark as valid value
+            baseline[:, 0, idx] = NORMAL_VALUE[feature]
+            baseline_mask[:, 0, idx] = 1
 
-        if self.config.baseline_type == BaselineType.CARRY_FORWARD:
-            # Reshape remaining values to 2D for pandas operations
-            x_2d = baseline.reshape(-1, x.shape[2]).cpu().numpy()
-            mask_2d = baseline_mask.reshape(-1, x.shape[2]).cpu().numpy().astype(bool)
+        # if self.config.baseline_type == BaselineType.CARRY_FORWARD:
+        #     # Reshape to 2D for pandas operations
+        #     x_2d = baseline.reshape(-1, x.shape[1]).cpu().numpy()
+        #     mask_2d = baseline_mask.reshape(-1, x.shape[1]).cpu().numpy().astype(bool)
 
-            # Convert to pandas and mask invalid values
-            df = pd.DataFrame(x_2d)
-            df[~mask_2d] = np.nan
+        #     # Convert to pandas and mask invalid values
+        #     df = pd.DataFrame(x_2d)
+        #     df[~mask_2d] = np.nan
 
-            # Forward fill then backward fill
-            df = df.ffill(axis=1).bfill(axis=1)
+        #     # Forward fill then backward fill
+        #     df = df.ffill(axis=1).bfill(axis=1)
 
-            # Fill remaining NaNs with normal values and update mask
-            for feature, idx in FEATURE_MAP.items():
-                feature_rows = slice(
-                    idx, None, x.shape[1]
-                )  # Select rows for this feature
-                remaining_nans = df.iloc[feature_rows].isna()
-                df.iloc[feature_rows] = df.iloc[feature_rows].fillna(
-                    NORMAL_VALUE[feature]
-                )
-                # Set mask to 1 where we filled with normal values
-                mask_2d[feature_rows] = ~remaining_nans | mask_2d[feature_rows]
+        #     # Fill remaining NaNs with normal values and update mask
+        #     for feature, idx in FEATURE_MAP.items():
+        #         feature_rows = slice(idx, None, x.shape[2])
+        #         remaining_nans = df.iloc[feature_rows].isna()
+        #         df.iloc[feature_rows] = df.iloc[feature_rows].fillna(
+        #             NORMAL_VALUE[feature]
+        #         )
+        #         # Set mask to 1 where we filled with normal values
+        #         mask_2d[feature_rows] = ~remaining_nans | mask_2d[feature_rows]
 
-            # Convert back to tensor with original dtype
-            baseline = torch.from_numpy(df.to_numpy()).to(
-                dtype=x.dtype, device=x.device
-            )
-            baseline = baseline.reshape(*x.shape)
+        #     # Convert back to tensor with original dtype
+        #     baseline = torch.from_numpy(df.to_numpy()).to(
+        #         dtype=x.dtype, device=x.device
+        #     )
+        #     baseline = baseline.reshape(*x.shape)
 
-            baseline_mask = torch.from_numpy(mask_2d).to(device=x.device)
-            baseline_mask = baseline_mask.reshape(*x.shape)
+        #     baseline_mask = torch.from_numpy(mask_2d).to(device=x.device)
+        #     baseline_mask = baseline_mask.reshape(*x.shape)
         return baseline, baseline_mask
 
     def setup_attribution(self, x: torch.Tensor) -> None:
@@ -512,7 +514,7 @@ class FOExplainer(BaseExplainer):
         self.base_model.zero_grad()
 
         x = x.to(self.device)
-        batch_size, n_features, t_len = x.shape
+        batch_size, t_len, n_features = x.shape
         score = np.zeros(x.shape)
 
         timesteps = (
@@ -523,44 +525,43 @@ class FOExplainer(BaseExplainer):
         for t in range(1, t_len):
             # Fixed order of arguments: x, mask, delta, static, timesteps
             p_y_t = self.base_model.predict(
-                x[:, :, : t + 1],
-                mask[:, :, : t + 1],
-                delta[:, : t + 1],
+                x[:, : t + 1, :],
+                mask[:, : t + 1, :],
+                delta[:, : t + 1, :],
                 static,
                 timesteps[:, : t + 1],
                 return_all=False,
             )
             for i in range(n_features):
-                x_hat = x[:, :, 0 : t + 1].clone()
-                mask_hat = mask[:, :, 0 : t + 1].clone()
-                kl_all = []
-                for _ in range(10):
-                    if self.config.baseline_type == BaselineType.CARRY_FORWARD:
-                        if t == 0:
-                            # Set first timestep to normal/median value for this feature
-                            feature_name = [
-                                k for k, v in FEATURE_MAP.items() if v == i
-                            ][0]
-                            x_hat[:, i, t] = NORMAL_VALUE[feature_name]
-                            mask_hat[:, i, t] = 1  # Value exists
-                        else:
-                            x_hat[:, i, t] = x_hat[:, i, t - 1]
-                            mask_hat[:, i, t] = mask_hat[:, i, t - 1]
+                x_hat = x[:, : t + 1, :].clone()
+                mask_hat = mask[:, : t + 1, :].clone()
+                kl_score = 0
+                if self.config.baseline_type == BaselineType.CARRY_FORWARD:
+                    if t == 0:
+                        # Set first timestep to normal/median value for this feature
+                        feature_name = [
+                            k for k, v in FEATURE_MAP.items() if v == i
+                        ][0]
+                        x_hat[:, t, i] = NORMAL_VALUE[feature_name]
+                        mask_hat[:, t, i] = 1  # Value exists
                     else:
-                        x_hat[:, i, t] = torch.zeros_like(x_hat[:, i, t])
-                        mask_hat[:, i, t] = 0  # Value doesn't exist
-                    y_hat_t = self.base_model.predict(
-                        x_hat,
-                        mask_hat,
-                        delta[:, : t + 1],
-                        static,
-                        timesteps[:, : t + 1],
-                        return_all=False,
-                    )
-                    kl = torch.abs(y_hat_t - p_y_t)
-                    kl_all.append(np.mean(kl.detach().cpu().numpy(), -1))
-                E_kl = np.mean(np.array(kl_all), axis=0)
-                score[:, i, t] = E_kl
+                        x_hat[:, t, i] = x_hat[:, t, i - 1]
+                        mask_hat[:, t, i] = mask_hat[:, t, i - 1]
+                else:
+                    x_hat[:, t, i] = torch.zeros_like(x_hat[:, t, i])
+                    mask_hat[:, t, i] = 0  # Value doesn't exist
+                
+                y_hat_t = self.base_model.predict(
+                    x_hat,
+                    mask_hat,
+                    delta[:, : t + 1, :],
+                    static,
+                    timesteps[:, : t + 1],
+                    return_all=False,
+                )
+                kl = torch.abs(y_hat_t - p_y_t)
+                kl_score = np.mean(kl.detach().cpu().numpy(), -1)
+                score[:, t, i] = kl_score
         return score
 
     def _get_base_name(self) -> str:
@@ -598,7 +599,7 @@ class AFOExplainer(BaseExplainer):
         self.base_model.zero_grad()
 
         x = x.to(self.device)
-        batch_size, n_features, t_len = x.shape
+        batch_size, t_len, n_features = x.shape
         score = np.zeros(x.shape)
 
         timesteps = (
@@ -608,55 +609,53 @@ class AFOExplainer(BaseExplainer):
         )
         for t in range(1, t_len):
             p_y_t = self.base_model.predict(
-                x[:, :, : t + 1],
-                mask[:, :, : t + 1],
-                delta,
+                x[:, : t + 1, :],
+                mask[:, : t + 1, :],
+                delta[:, : t + 1, :],
                 static,
                 timesteps[:, : t + 1],
                 return_all=False,
             )
             for i in range(n_features):
-                x_hat = x[:, :, 0 : t + 1].clone()
-                mask_hat = mask[:, :, 0 : t + 1].clone()
-                kl_all = []
-                for _ in range(10):
-                    if self.config.baseline_type == BaselineType.CARRY_FORWARD:
-                        if t == 0:
-                            # Set first timestep to normal/median value for this feature
-                            feature_name = [
-                                k for k, v in FEATURE_MAP.items() if v == i
-                            ][0]
-                            x_hat[:, i, t] = NORMAL_VALUE[feature_name]
-                            mask_hat[:, i, t] = 1  # Value exists
-                        else:
-                            # Carry forward the previous value
-                            x_hat[:, i, t] = x_hat[:, i, t - 1]
-                            mask_hat[:, i, t] = mask_hat[:, i, t - 1]
+                x_hat = x[:, : t + 1, :].clone()
+                mask_hat = mask[:, : t + 1, :].clone()
+                kl_score = 0
+                if self.config.baseline_type == BaselineType.CARRY_FORWARD:
+                    if t == 0:
+                        # Set first timestep to normal/median value for this feature
+                        feature_name = [
+                            k for k, v in FEATURE_MAP.items() if v == i
+                        ][0]
+                        x_hat[:, t, i] = NORMAL_VALUE[feature_name]
+                        mask_hat[:, t, i] = 1  # Value exists
                     else:
-                        if self.data_distribution is not None:
-                            feature_dist = np.array(
-                                self.data_distribution[:, i, :]
-                            ).reshape(-1)
-                            x_hat[:, i, t] = torch.Tensor(
-                                np.random.choice(feature_dist, size=(len(x),))
-                            ).to(self.device)
-                        else:
-                            # Fallback to zero if no data distribution available
-                            x_hat[:, i, t] = torch.zeros_like(x_hat[:, i, t])
-                        mask_hat[:, i, t] = 1  # Value exists
-                    y_hat_t = self.base_model.predict(
-                        x_hat,
-                        mask_hat[:, :, : t + 1],
-                        delta,
-                        static,
-                        timesteps[:, : t + 1],
-                        return_all=False,
-                    )
-                    kl = torch.abs(y_hat_t - p_y_t)
-                    kl_all.append(kl.detach().cpu().numpy())
-                E_kl = np.mean(np.array(kl_all), axis=0)
-                # Fix broadcasting issue by squeezing extra dimensions
-                score[:, i, t] = E_kl.squeeze()
+                        # Carry forward the previous value
+                        x_hat[:, t, i] = x_hat[:, t, i - 1]
+                        mask_hat[:, t, i] = mask_hat[:, t, i - 1]
+                else:
+                    if self.data_distribution is not None:
+                        feature_dist = np.array(
+                            self.data_distribution[:, :, i]
+                        ).reshape(-1)
+                        x_hat[:, t, i] = torch.Tensor(
+                            np.random.choice(feature_dist, size=(len(x),))
+                        ).to(self.device)
+                    else:
+                        # Fallback to zero if no data distribution available
+                        x_hat[:, t, i] = torch.zeros_like(x_hat[:, t, i])
+                    mask_hat[:, t, i] = 1  # Value exists
+                
+                y_hat_t = self.base_model.predict(
+                    x_hat,
+                    mask_hat[:, : t + 1, :],
+                    delta[:, : t + 1, :],
+                    static,
+                    timesteps[:, : t + 1],
+                    return_all=False,
+                )
+                kl = torch.abs(y_hat_t - p_y_t)
+                kl_score = np.mean(kl.detach().cpu().numpy(), -1)
+                score[:, t, i] = kl_score
         return score
 
     def _get_base_name(self) -> str:
@@ -692,7 +691,7 @@ class ShapleyValueTimeExplainer(BaseExplainer):
         torch.backends.cudnn.enabled = False
 
         x = x.to(self.device)
-        batch_size, n_features, t_len = x.shape
+        _, t_len, n_features = x.shape
         score = np.zeros(x.shape)
 
         assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
@@ -706,29 +705,29 @@ class ShapleyValueTimeExplainer(BaseExplainer):
                     if t == 0:
                         # Set first timestep to normal/median value for this feature
                         feature_name = [k for k, v in FEATURE_MAP.items() if v == i][0]
-                        x_hat[:, i, t] = NORMAL_VALUE[feature_name]
-                        mask_hat[:, i, t] = 1  # Value exists
+                        x_hat[:, t, i] = NORMAL_VALUE[feature_name]
+                        mask_hat[:, t, i] = 1  # Value exists
                     else:
-                        x_hat[:, i, t] = x_hat[:, i, t - 1]
-                        mask_hat[:, i, t] = mask_hat[:, i, t - 1]
+                        x_hat[:, t, i] = x_hat[:, t, i - 1]
+                        mask_hat[:, t, i] = mask_hat[:, t, i - 1]
                 else:
-                    x_hat[:, i, t] = torch.zeros_like(x_hat[:, i, t])
-                    mask_hat[:, i, t] = 0  # Value doesn't exist
+                    x_hat[:, t, i] = torch.zeros_like(x_hat[:, t, i])
+                    mask_hat[:, t, i] = 0  # Value doesn't exist
 
             timestep_score = self.explainer.attribute(
-                x[:, :, : t + 1],
+                x[:, : t + 1, :],
                 n_samples=10,
-                baselines=x_hat[:, :, : t + 1],
+                baselines=x_hat[:, : t + 1, :],
                 additional_forward_args=(
-                    mask[:, :, : t + 1],
-                    delta[:, : t + 1],
+                    mask[:, : t + 1, :],
+                    delta[:, : t + 1, :],
                     static,
                     None,
                     False,
                 ),
                 show_progress=False,
             )
-            score[:, :, t] = timestep_score.detach().cpu().numpy()[:, :, -1]
+            score[:, t, :] = timestep_score.detach().cpu().numpy()[:, -1, :]
 
         torch.backends.cudnn.enabled = orig_cudnn_setting
         return score
@@ -775,7 +774,7 @@ class DeepLiftTimeExplainer(BaseExplainer):
         torch.backends.cudnn.enabled = False
 
         x = x.to(self.device)
-        batch_size, n_features, t_len = x.shape
+        _, t_len, n_features = x.shape
         score = np.zeros(x.shape)
 
         assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
@@ -788,27 +787,27 @@ class DeepLiftTimeExplainer(BaseExplainer):
                     if t == 0:
                         # Set first timestep to normal/median value for this feature
                         feature_name = [k for k, v in FEATURE_MAP.items() if v == i][0]
-                        x_hat[:, i, t] = NORMAL_VALUE[feature_name]
-                        mask_hat[:, i, t] = 1  # Value exists
+                        x_hat[:, t, i] = NORMAL_VALUE[feature_name]
+                        mask_hat[:, t, i] = 1  # Value exists
                     else:
-                        x_hat[:, i, t] = x_hat[:, i, t - 1]
-                        mask_hat[:, i, t] = mask_hat[:, i, t - 1]
+                        x_hat[:, t, i] = x_hat[:, t, i - 1]
+                        mask_hat[:, t, i] = mask_hat[:, t, i - 1]
                 else:
-                    x_hat[:, i, t] = torch.zeros_like(x_hat[:, i, t])
-                    mask_hat[:, i, t] = 0  # Value doesn't exist
+                    x_hat[:, t, i] = torch.zeros_like(x_hat[:, t, i])
+                    mask_hat[:, t, i] = 0  # Value doesn't exist
 
             timestep_score = self.explainer.attribute(
-                x[:, :, : t + 1],
-                baselines=x_hat[:, :, : t + 1],
+                x[:, : t + 1, :],
+                baselines=x_hat[:, : t + 1, :],
                 additional_forward_args=(
-                    mask[:, :, : t + 1],
-                    delta[:, : t + 1],
+                    mask[:, : t + 1, :],
+                    delta[:, : t + 1, :],
                     static,
                     None,
                     False,
                 ),
             )
-            score[:, :, t] = timestep_score.detach().cpu().numpy()[:, :, -1]
+            score[:, t, :] = timestep_score.detach().cpu().numpy()[:, -1, :]
 
         torch.backends.cudnn.enabled = orig_cudnn_setting
         return score
@@ -845,7 +844,7 @@ class IGTimeExplainer(BaseExplainer):
         torch.backends.cudnn.enabled = False
 
         x = x.to(self.device)
-        batch_size, n_features, t_len = x.shape
+        _, t_len, n_features = x.shape
         score = np.zeros(x.shape)
 
         assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
@@ -859,31 +858,132 @@ class IGTimeExplainer(BaseExplainer):
                     if t == 0:
                         # Set first timestep to normal/median value for this feature
                         feature_name = [k for k, v in FEATURE_MAP.items() if v == i][0]
-                        x_hat[:, i, t] = NORMAL_VALUE[feature_name]
-                        mask_hat[:, i, t] = 1  # Value exists
+                        x_hat[:, t, i] = NORMAL_VALUE[feature_name]
+                        mask_hat[:, t, i] = 1  # Value exists
                     else:
-                        x_hat[:, i, t] = x_hat[:, i, t - 1]
-                        mask_hat[:, i, t] = mask_hat[:, i, t - 1]
+                        x_hat[:, t, i] = x_hat[:, t, i - 1]
+                        mask_hat[:, t, i] = mask_hat[:, t, i - 1]
                 else:
-                    x_hat[:, i, t] = torch.zeros_like(x_hat[:, i, t])
-                    mask_hat[:, i, t] = 0  # Value doesn't exist
+                    x_hat[:, t, i] = torch.zeros_like(x_hat[:, t, i])
+                    mask_hat[:, t, i] = 0  # Value doesn't exist
 
             # Calculate IG values comparing sequences up to current timestep
             timestep_score = self.explainer.attribute(
-                x[:, :, : t + 1],
-                baselines=x_hat[:, :, : t + 1],
+                x[:, : t + 1, :],
+                baselines=x_hat[:, : t + 1, :],
                 additional_forward_args=(
-                    mask[:, : t + 1],
-                    delta[:, : t + 1],
+                    mask[:, : t + 1, :],
+                    delta[:, : t + 1, :],
                     static,
                     None,
                     False,
                 ),
             )
-            score[:, :, t] = timestep_score.detach().cpu().numpy()[:, :, -1]
+            score[:, t, :] = timestep_score.detach().cpu().numpy()[:, -1, :]
 
         torch.backends.cudnn.enabled = orig_cudnn_setting
         return score
 
     def _get_base_name(self) -> str:
         return "IG (Timewise)"
+
+
+class ShapleyValueSamplingExplainer(BaseExplainer):
+    def __init__(self, device, base, n_samples=1000, **kwargs):
+        super().__init__(device)
+        self.data_base = (
+            torch.tensor(base["data"]).type_as(torch.FloatTensor()).to(device)
+        )
+        self.static_base = (
+            torch.tensor(base["age"]).type_as(torch.FloatTensor()).to(device)
+        )
+        self.n_samples = n_samples
+        if len(kwargs) > 0:
+            log = logging.getLogger(ShapleyValueSamplingExplainer.__name__)
+            log.warning(f"kwargs is not empty. Unused kwargs={kwargs}")
+
+    def attribute(self, last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty, static):
+        self.base_model.eval()
+        self.base_model.zero_grad()
+
+        last_v, last_ti, last_ty = (
+            last_v.to(self.device),
+            last_ti.to(self.device),
+            last_ty.to(self.device),
+        )
+        rest_v, rest_ti, rest_ty = (
+            rest_v.to(self.device),
+            rest_ti.to(self.device),
+            rest_ty.to(self.device),
+        )
+
+        batch_size, feature_size = last_v.shape
+        _, static_size = static.shape
+        total_attrib = [
+            torch.zeros(last_v.shape).to(self.device),
+            torch.zeros(static.shape).to(self.device),
+        ]
+
+        with torch.no_grad():
+            data = [last_v, static]
+            base = [
+                self.data_base.repeat(batch_size, 1),
+                self.static_base.repeat(batch_size, 1),
+            ]
+            mask = [
+                torch.arange(feature_size).to(self.device).repeat(batch_size, 1),
+                (feature_size + torch.arange(static_size))
+                .to(self.device)
+                .repeat(batch_size, 1),
+            ]
+            iter_c = 0
+
+            init_score, _, _ = self.base_model(
+                base[0], last_ti, last_ty, rest_v, rest_ti, rest_ty, base[1]
+            )
+            for perm_list in self._perm_gen(feature_size + static_size, self.n_samples):
+                pre_score = init_score
+                iter_c += 1
+                for perm_data, perm_mask in self._perm_data_mask_gen(
+                    data, base, mask, perm_list
+                ):
+                    cur_score, _, _ = self.base_model(
+                        perm_data[0],
+                        last_ti,
+                        last_ty,
+                        rest_v,
+                        rest_ti,
+                        rest_ty,
+                        perm_data[1],
+                    )
+                    diff = cur_score - pre_score
+                    if len(diff.shape) == 1:
+                        diff = diff.unsqueeze(1)
+                    cur_attrib = [diff * temp_mask for temp_mask in perm_mask]
+                    total_attrib = [
+                        total_attrib[idx] + cur_attrib[idx]
+                        for idx in range(len(cur_attrib))
+                    ]
+                    pre_score = cur_score
+
+            total_attrib = np.array([attrib / iter_c for attrib in total_attrib])
+        return total_attrib
+
+    def _perm_gen(self, num_features: int, num_samples: int):
+        for _ in range(num_samples):
+            yield torch.randperm(num_features).tolist()
+
+    def _perm_data_mask_gen(self, data, base, mask, perm_list):
+        cur_data = base
+        for i in range(len(perm_list)):
+            cur_data = [
+                cur * (~(m == perm_list[i])).to(cur.dtype)
+                + d * (m == perm_list[i]).to(d.dtype)
+                for d, cur, m in zip(data, cur_data, mask)
+            ]
+            cur_mask = [m == perm_list[i] for m in mask]
+
+            yield (cur_data, cur_mask)
+
+    def get_name(self):
+        return "shapley_value_sampling_explainer"

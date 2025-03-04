@@ -233,7 +233,7 @@ f.close()
 
 # Save processed data
 samples = [
-    (all_data[i, :, :], y[i], nan_map[i, :], 1 - masks[i, :, :]) 
+    (all_data[i].T, y[i], nan_map[i, :], 1 - masks[i].T)  # Transpose F x T to T x F
     for i in range(len(y))
 ]
 with open("./data/patient_vital_preprocessed_all_carryforward_mask_reversed.pkl", "wb") as f:
