@@ -5,6 +5,7 @@ import gc
 import pathlib
 from typing import Dict, List
 import traceback
+import logging
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -299,7 +300,7 @@ class BoxPlotter:
                     save_dir.mkdir(parents=True, exist_ok=True)
                     save_path = save_dir / f"sample_{i}.png"
 
-                    print(f"Saving plot to: {save_path}")  # Debug print
+                    logging.info(f"Saving plot to: {save_path}")  # Debug print
 
                     plt.savefig(
                         str(save_path),
@@ -329,8 +330,6 @@ class BoxPlotter:
             aggregate_method:
                 The aggregation method for WinIT.
         """
-        print(f"{self.num_to_plot=}")
-
         for cv, importance_unaggregated in importances.items():
             importance_scores = aggregate_scores(
                 importance_unaggregated, aggregate_method
@@ -486,9 +485,6 @@ def visualize_per_sample_attribution(
 
     # For each sample
     for sample_idx in range(batch_size):
-        if sample_idx < 66:
-            continue
-
         # Create sample directory
         sample_dir = os.path.join(
             save_dir, f"sample_{sample_idx:03d}"
@@ -739,7 +735,7 @@ def visualize_per_sample_attribution(
             plt.tight_layout()
 
             save_path = os.path.join(sample_dir, f"sample_{sample_idx:03d}_{t:03d}.png")
-            print(f"Saving plot to: {save_path}")
+            logging.info(f"Saving plot to: {save_path}")
             plt.savefig(
                 save_path,
                 bbox_inches="tight",

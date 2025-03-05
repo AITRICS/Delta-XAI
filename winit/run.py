@@ -24,11 +24,12 @@ from winit.dataloader import (
     VitalCareData,
 )
 from winit.explainer.explainers import BaseExplainer
+from winit.explainer.fitexplainers import FITExplainer
+from winit.explainer.winitexplainers import WinITExplainer
 from winit.explainer.masker import Masker
 from winit.explanationrunner import ExplanationRunner
 from winit.utils import append_df_to_csv, set_seed
 from winit.config import get_args
-
 
 class Params:
     def __init__(self, argdict: Dict[str, Any]):
@@ -285,7 +286,14 @@ class Params:
     def get_maskers(self, explainer: BaseExplainer) -> List[Masker]:
         maskers = []
         seed = self.argdict["maskseed"]
-        absolutize = False
+        absolutize = not isinstance(
+            explainer,
+            (
+                WinITExplainer,
+                FITExplainer,
+            ),
+        )
+        print(f"{absolutize=} in get_maskers")
         for drop, aggregate_method in itertools.product(
             self.argdict["drop"], self.argdict["aggregate"]
         ):
@@ -474,13 +482,9 @@ if __name__ == "__main__":
                             next(iter(runner.explainers.values()))
                         )
                         if cum:
-                            df = runner.evaluate_performance_drop_cum(
-                                maskers, use_last_time_only=True
-                            )
+                            df = runner.evaluate_performance_drop_cum(maskers)
                         else:
-                            df = runner.evaluate_performance_drop(
-                                maskers, use_last_time_only=True
-                            )
+                            df = runner.evaluate_performance_drop(maskers)
                     log.info("Evaluating importance done.")
 
                     # Prepare the result dataframe to be saved.

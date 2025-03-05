@@ -21,7 +21,6 @@ import matplotlib.pyplot as plt
 
 from winit.models import mTAND, SeFT
 from winit.dataloader import WinITDataset, SimulatedData
-from winit.explainer.dynamaskexplainer import DynamaskExplainer
 from winit.explainer.masker import Masker
 from winit.explainer.explainers import (
     ExplainerConfig,
@@ -42,6 +41,7 @@ from winit.explainer.explainers import (
 from winit.explainer.generator.generator import GeneratorTrainingResults
 from winit.explainer.fitexplainers import FITExplainer
 from winit.explainer.winitexplainers import WinITExplainer
+from winit.explainer.dynamaskexplainer import DynamaskExplainer
 from winit.modeltrainer import ModelTrainerWithCv
 from winit.plot import (
     BoxPlotter,
@@ -517,7 +517,7 @@ class ExplanationRunner:
                 carry_forward_predictions = []
 
                 with torch.no_grad():
-                    for t in range(x.shape[2]):
+                    for t in range(x.shape[1]):
                         # Current input setup
                         curr_x = x[:, : t + 1, :]
                         curr_mask = mask[:, : t + 1, :] if mask is not None else None
@@ -534,9 +534,7 @@ class ExplanationRunner:
                         if t > 0:
                             # Create carry-forward input
                             cf_x = curr_x.clone()
-                            cf_x[:, -1, :] = curr_x[
-                                :, -2, :
-                            ]  # Use previous timestep values
+                            cf_x[:, -1, :] = curr_x[:, -2, :]  # Use previous timestep values
 
                             # Get prediction with carry-forward input
                             cf_pred = self.explainers[cv].base_model.predict(
@@ -645,16 +643,11 @@ class ExplanationRunner:
 
         ground_truth_importance = self.dataset.load_ground_truth_importance()
 
-        # TODO: Debug this
-        absolutize = isinstance(
+        absolutize = not isinstance(
             next(iter(self.explainers.values())),
             (
-                LIMEExplainer,
-                DeepLiftExplainer,
-                IGExplainer,
-                KernelShapExplainer,
-                ShapleyValueExplainer,
-                ShapleyValueTimeExplainer,
+                WinITExplainer,
+                FITExplainer,
             ),
         )
         df = self._evaluate_importance_with_gt(
@@ -666,7 +659,6 @@ class ExplanationRunner:
     def evaluate_performance_drop(
         self,
         maskers: List[Masker],
-        use_last_time_only=True,
     ) -> pd.DataFrame:
         """
         Evaluate the importances on non simulated dataset by performance drop.
@@ -765,7 +757,6 @@ class ExplanationRunner:
     def evaluate_performance_drop_cum(
         self,
         maskers: List[Masker],
-        use_last_time_only=True,
     ) -> pd.DataFrame:
         """
         Evaluate the importances on non simulated dataset by cumulative performance drop
@@ -867,7 +858,7 @@ class ExplanationRunner:
             plotter = BoxPlotter(
                 self.dataset,
                 pathlib.Path(self.plot_path),
-                num_to_plot=1,
+                num_to_plot=min(20, len(x_test)),
                 explainer_name=self.get_explainer_name(),
             )
 
