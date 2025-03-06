@@ -11,6 +11,7 @@ import numpy as np
 import torch
 from sklearn.model_selection import KFold
 from torch.utils.data import TensorDataset, DataLoader, Subset
+import pandas as pd
 
 
 class WinITDataset(abc.ABC):
@@ -238,23 +239,23 @@ class Mimic(WinITDataset):
     def normalize(train_data, test_data, feature_size):
         d = np.stack(train_data, axis=0)
         num_timesteps = train_data.shape[1]
-        
+
         feature_means = np.mean(d.reshape(-1, feature_size), axis=0)
         feature_std = np.std(d.reshape(-1, feature_size), axis=0)
-        
+
         feature_means = feature_means[None, None, :]
         feature_std = feature_std[None, None, :]
-        
+
         np.seterr(divide="ignore", invalid="ignore")
         train_data = np.where(
             feature_std == 0,
             train_data - feature_means,
-            (train_data - feature_means) / feature_std
+            (train_data - feature_means) / feature_std,
         )
         test_data = np.where(
             feature_std == 0,
             test_data - feature_means,
-            (test_data - feature_means) / feature_std
+            (test_data - feature_means) / feature_std,
         )
         return train_data, test_data
 
@@ -473,7 +474,24 @@ class VitalCareData(abc.ABC):
         self.args = args
         self.data_path = data_path
         self.train_path = os.path.join(data_path, "..", "svrc_train.pkl")
-        self.test_path = os.path.join(data_path, "pos_samples")
+        self.test_path = os.path.join(data_path, "pos_set_samples")
+
+        self.median_list = [
+            1.0,
+            1.0,
+            0.008,
+            0.035,
+            0.04,
+            0.3,
+            0.52857143,
+            0.28,
+            0.28,
+            0.45,
+            0.07,
+            0.24,
+            0.00166667,
+        ]
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
 
         self.train_loaders = None
         self.train_loaders = None
@@ -497,130 +515,13 @@ class VitalCareData(abc.ABC):
 
         self.load_data()
 
-    # def load_data(self) -> None:
-
-    #     # Load train data
-    #     with open(self.train_path, "rb") as f:
-    #         train_pkl = pickle.load(f)
-
-    #     # Get test data from all test files
-    #     test_paths = []
-    #     for file in os.listdir(self.test_path):
-    #         test_paths.append(os.path.join(self.test_path, file))
-
-    #     test_dicts = []
-    #     for test_path in test_paths:
-    #         with open(test_path, "rb") as f:
-    #             test_dicts.append(pickle.load(f))
-
-    #     # Aggregate data from all test dictionaries into single lists
-    #     all_pids = []
-    #     all_data = []
-    #     all_labels = []
-    #     all_masks = []
-    #     all_deltas = []
-    #     all_ages = []
-
-    #     for test_dict in test_dicts:
-    #         all_pids.extend(test_dict["pid"])
-    #         all_data.extend(test_dict["data"])
-    #         all_labels.extend(test_dict["label"])
-    #         all_masks.extend(test_dict["mask"])
-    #         all_deltas.extend(np.zeros_like(test_dict["data"]))
-    #         all_ages.extend(np.array(test_dict["age"]))
-
-    #     # Convert to numpy arrays
-    #     test_pkl = {
-    #         "pid": np.array(all_pids),
-    #         "data": np.array(all_data),
-    #         "label": np.array(all_labels),
-    #         "mask": np.array(all_masks),
-    #         "delta": np.array(all_deltas),
-    #         "age": np.array(all_ages),
-    #     }
-
-    #     # Create train TensorDataset
-    #     train_dataset = TensorDataset(
-    #         torch.tensor(train_pkl["data"]).float().permute(0, 2, 1),
-    #         torch.tensor(train_pkl["label"]).long(),
-    #         torch.ones_like(torch.tensor(train_pkl["data"])).float().permute(0, 2, 1),
-    #         torch.tensor(train_pkl["age"]).float(),
-    #     )
-
-    #     # Create test TensorDataset
-    #     test_dataset = TensorDataset(
-    #         torch.tensor(test_pkl["data"]).float().permute(0, 2, 1),
-    #         torch.tensor(test_pkl["label"]).long(),
-    #         torch.tensor(test_pkl["mask"]).float().permute(0, 2, 1),
-    #         torch.tensor(test_pkl["delta"]).float().permute(0, 2, 1),
-    #         torch.tensor(test_pkl["age"]).float(),
-    #     )
-
-    #     # Convert label tuples to numpy arrays if needed
-    #     if isinstance(train_pkl["label"], tuple):
-    #         train_pkl["label"] = np.array(train_pkl["label"])
-    #     if isinstance(test_pkl["label"], tuple):
-    #         test_pkl["label"] = np.array(test_pkl["label"])
-
-    #     # Print label distributions
-    #     train_label_dist = np.bincount(train_pkl["label"].astype(int)) / len(
-    #         train_pkl["label"]
-    #     )
-    #     test_label_dist = np.bincount(test_pkl["label"].astype(int)) / len(
-    #         test_pkl["label"]
-    #     )
-
-    #     # Round to 3 decimal places
-    #     train_label_dist = np.round(train_label_dist, decimals=3)
-    #     test_label_dist = np.round(test_label_dist, decimals=3)
-
-    #     # Set data dimensions
-    #     self.feature_size = test_pkl["data"][0].shape[1]  # Original feature dimension
-    #     self.num_timesteps = test_pkl["data"][0].shape[0]  # Time steps
-
-    #     unique_pids = np.unique(train_pkl["pid"])
-    #     kf = KFold(n_splits=5, shuffle=True, random_state=self.seed)
-    #     train_loaders = []
-    #     valid_loaders = []
-
-    #     for train_pid_idx, val_pid_idx in kf.split(unique_pids):
-    #         train_pids = unique_pids[train_pid_idx]
-    #         val_pids = unique_pids[val_pid_idx]
-
-    #         train_mask = np.isin(train_pkl["pid"], train_pids)
-    #         val_mask = np.isin(train_pkl["pid"], val_pids)
-
-    #         train_subset = Subset(train_dataset, np.where(train_mask)[0])
-    #         valid_subset = Subset(train_dataset, np.where(val_mask)[0])
-
-    #         train_loaders.append(
-    #             DataLoader(train_subset, batch_size=self.batch_size, shuffle=True)
-    #         )
-    #         valid_loaders.append(
-    #             DataLoader(valid_subset, batch_size=self.batch_size, shuffle=False)
-    #         )
-
-    #     # Create test loader
-    #     testbs = self.testbs if self.testbs is not None else len(test_dataset)
-    #     test_loader = DataLoader(test_dataset, batch_size=testbs, shuffle=False)
-
-    #     self.train_loaders = train_loaders
-    #     self.valid_loaders = valid_loaders
-    #     self.test_loader = test_loader
-
     def load_data(self) -> None:
         import pickle
         import os
         import numpy as np
         import torch
-        from torch.utils.data import TensorDataset, DataLoader, Subset
-        from sklearn.model_selection import KFold
-
-        if "afo" in self.args.get("explainer"):
-            with open(self.train_path, "rb") as f:
-                train_pkl = pickle.load(f)
-        else:
-            train_pkl = None
+        from torch.utils.data import TensorDataset, DataLoader
+        import pandas as pd
 
         # Get test data from all test files
         test_paths = []
@@ -632,113 +533,65 @@ class VitalCareData(abc.ABC):
             with open(test_path, "rb") as f:
                 test_dicts.append(pickle.load(f))
 
-        # Aggregate data from all test dictionaries into single lists
+        # Initialize arrays with known sizes
+        num_samples = sum(len(test_dict["pid"]) for test_dict in test_dicts[:5])
+
+        # Initialize arrays for raw data
         all_pids = []
-        all_data = []
+        all_last_v = []
+        all_last_ti = []
+        all_last_ty = []
+        all_rest_v = []
+        all_rest_ti = []
+        all_rest_ty = []
         all_labels = []
-        all_masks = []
-        all_deltas = []
         all_ages = []
 
-        for test_dict in test_dicts:
+        for i, test_dict in enumerate(test_dicts):
+            if i >= 5:
+                break
+
+            # Extend lists with data
             all_pids.extend(test_dict["pid"])
-            all_data.extend(test_dict["data"])
+            all_last_v.extend(test_dict["last_v"])
+            all_last_ti.extend(test_dict["last_ti"])
+            all_last_ty.extend(test_dict["last_ty"])
+            all_rest_v.extend(test_dict["rest_v"])
+            all_rest_ti.extend(test_dict["rest_ti"])
+            all_rest_ty.extend(test_dict["rest_ty"])
             all_labels.extend(test_dict["label"])
-            all_masks.extend(test_dict["mask"])
-            all_deltas.extend(np.zeros_like(test_dict["data"]))
-            all_ages.extend(np.array(test_dict["age"]))
+            all_ages.extend(test_dict["age"])
 
-        # Convert to numpy arrays
-        test_pkl = {
-            "pid": np.array(all_pids),
-            "data": np.array(all_data),
-            "label": np.array(all_labels),
-            "mask": np.array(all_masks),
-            "delta": np.array(all_deltas),
-            "age": np.array(all_ages),
-        }
+        # Convert lists to tensors
+        all_last_v = torch.tensor(np.array(all_last_v))
+        all_last_ti = torch.tensor(np.array(all_last_ti))
+        all_last_ty = torch.tensor(np.array(all_last_ty))
+        all_rest_v = torch.tensor(np.array(all_rest_v))
+        all_rest_ti = torch.tensor(np.array(all_rest_ti))
+        all_rest_ty = torch.tensor(np.array(all_rest_ty))
 
-        # Create train TensorDataset only if train_pkl exists
-        if train_pkl is not None:
-            train_dataset = TensorDataset(
-                torch.tensor(train_pkl["data"]).float(),
-                torch.tensor(train_pkl["label"]).long(),
-                torch.ones_like(torch.tensor(train_pkl["data"])).float(),
-                torch.tensor(train_pkl["age"]).float(),
-            )
-        else:
-            train_dataset = None
+        # Convert raw data to processed arrays using convert2arr
+        data_a, data_b, mask_a, mask_b = self.convert2arr(
+            all_last_v, all_last_ti, all_last_ty, all_rest_v, all_rest_ti, all_rest_ty
+        )
 
-        # Create test TensorDataset
+        # Create test TensorDataset with the masks from convert2arr
         test_dataset = TensorDataset(
-            torch.tensor(test_pkl["data"]).float(),
-            torch.tensor(test_pkl["label"]).long(),
-            torch.tensor(test_pkl["mask"]).float(),
-            torch.tensor(test_pkl["delta"]).float(),
-            torch.tensor(test_pkl["age"]).float(),
+            data_b,  # Current data
+            mask_b,  # Current data mask from convert2arr
+            data_a,  # Previous data
+            mask_a,  # Previous data mask from convert2arr
+            torch.tensor(all_labels, dtype=torch.float32),  # Labels as float32
+            torch.tensor(all_ages, dtype=torch.float32),  # Static features (age)
         )
-
-        # Convert label tuples to numpy arrays if needed
-        if train_pkl is not None:
-            if isinstance(train_pkl["label"], tuple):
-                train_pkl["label"] = np.array(train_pkl["label"])
-
-        if isinstance(test_pkl["label"], tuple):
-            test_pkl["label"] = np.array(test_pkl["label"])
-
-        # Print label distributions
-        if train_pkl is not None:
-            train_label_dist = np.bincount(train_pkl["label"].astype(int)) / len(
-                train_pkl["label"]
-            )
-            train_label_dist = np.round(train_label_dist, decimals=3)
-        else:
-            train_label_dist = None
-
-        test_label_dist = np.bincount(test_pkl["label"].astype(int)) / len(
-            test_pkl["label"]
-        )
-        test_label_dist = np.round(test_label_dist, decimals=3)
-
-        # Set data dimensions
-        self.feature_size = test_pkl["data"][0].shape[1]  # Original feature dimension
-        self.num_timesteps = test_pkl["data"][0].shape[0]  # Time steps
-
-        # Create cross-validation loaders only if train_pkl exists
-        if train_pkl is not None:
-            unique_pids = np.unique(train_pkl["pid"])
-            kf = KFold(n_splits=5, shuffle=True, random_state=self.seed)
-            train_loaders = []
-            valid_loaders = []
-
-            for train_pid_idx, val_pid_idx in kf.split(unique_pids):
-                train_pids = unique_pids[train_pid_idx]
-                val_pids = unique_pids[val_pid_idx]
-
-                train_mask = np.isin(train_pkl["pid"], train_pids)
-                val_mask = np.isin(train_pkl["pid"], val_pids)
-
-                train_subset = Subset(train_dataset, np.where(train_mask)[0])
-                valid_subset = Subset(train_dataset, np.where(val_mask)[0])
-
-                train_loaders.append(
-                    DataLoader(train_subset, batch_size=self.batch_size, shuffle=True)
-                )
-                valid_loaders.append(
-                    DataLoader(valid_subset, batch_size=self.batch_size, shuffle=False)
-                )
-        else:
-            train_loaders = None
-            valid_loaders = None
 
         # Create test loader
         testbs = self.testbs if self.testbs is not None else len(test_dataset)
-        test_loader = DataLoader(test_dataset, batch_size=testbs, shuffle=False)
+        self.test_loader = DataLoader(test_dataset, batch_size=testbs, shuffle=False)
 
-        # Set attributes only if train data exists
-        self.train_loaders = train_loaders
-        self.valid_loaders = valid_loaders
-        self.test_loader = test_loader
+        # Set data dimensions
+        self.feature_size = 18
+        self.num_timesteps = 49
 
     def get_name(self) -> str:
         return "VitalCare"
@@ -762,3 +615,102 @@ class VitalCareData(abc.ABC):
 
     def get_test_loader(self) -> DataLoader | None:
         return super().get_test_loader()
+
+    def convert2arr(self, last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty):
+        batch_size = len(last_v)
+        data_a = np.zeros((batch_size, 49, 18))
+        data_b = np.zeros((batch_size, 49, 18))
+        mask_a = np.zeros((batch_size, 49, 18))  # Mask for data_a
+        mask_b = np.zeros((batch_size, 49, 18))  # Mask for data_b
+
+        for idx in range(batch_size):
+            lv, lti, lty = last_v[idx], last_ti[idx], last_ty[idx]
+            mask = lty != -1
+            lv, lti, lty = lv[mask], lti[mask], lty[mask]
+
+            rv, rti, rty = rest_v[idx], rest_ti[idx], rest_ty[idx]
+            mask = rty != -1
+            rv, rti, rty = rv[mask], rti[mask], rty[mask]
+
+            np_arr_frame = np.full((73, 18), np.nan)
+            mask_frame = np.zeros((73, 18))  # Track original data points
+
+            rv_np = rv.cpu().numpy()
+            rti_np = rti.cpu().numpy().astype(int)
+            rty_np = rty.cpu().numpy().astype(int)
+
+            valid_indices = rti_np < 73
+            np_arr_frame[rti_np[valid_indices], rty_np[valid_indices]] = rv_np[
+                valid_indices
+            ]
+            mask_frame[rti_np[valid_indices], rty_np[valid_indices]] = (
+                1  # Mark valid data points
+            )
+            pre_arr = np_arr_frame[: max(rti_np) + 1]
+            pre_mask = mask_frame[: max(rti_np) + 1]
+
+            if len(lti) > 0:
+                lv_np = lv.cpu().numpy()
+                lti_np = lti.cpu().numpy().astype(int)
+                lty_np = lty.cpu().numpy().astype(int)
+                valid_indices = lti_np < 73
+                np_arr_frame[lti_np[valid_indices], lty_np[valid_indices]] = lv_np[
+                    valid_indices
+                ]
+                mask_frame[lti_np[valid_indices], lty_np[valid_indices]] = (
+                    1  # Mark valid data points
+                )
+            post_arr = np_arr_frame[: max(lti_np) + 1]
+            post_mask = mask_frame[: max(lti_np) + 1]
+
+            if len(pre_arr) < 49:
+                pre_arr = np.concatenate(
+                    (pre_arr, np.full((49 - len(pre_arr), 18), np.nan))
+                )
+                pre_mask = np.concatenate(
+                    (pre_mask, np.zeros((49 - len(pre_mask), 18)))
+                )
+            if len(post_arr) < 49:
+                post_arr = np.concatenate(
+                    (post_arr, np.full((49 - len(post_arr), 18), np.nan))
+                )
+                post_mask = np.concatenate(
+                    (post_mask, np.zeros((49 - len(post_mask), 18)))
+                )
+
+            pre_arr = (
+                pd.DataFrame(pre_arr)
+                .fillna(method="ffill")
+                .fillna(method="bfill")
+                .values[-49:]
+            )
+            post_arr = (
+                pd.DataFrame(post_arr)
+                .fillna(method="ffill")
+                .fillna(method="bfill")
+                .values[-49:]
+            )
+
+            # Keep original masks after truncating to last 49 timesteps
+            pre_mask = pre_mask[-49:]
+            post_mask = post_mask[-49:]
+
+            for i, v in enumerate(self.median_list):
+                # Update masks where median imputation is applied
+                pre_mask[:, i + 5][np.isnan(pre_arr[:, i + 5])] = 0
+                post_mask[:, i + 5][np.isnan(post_arr[:, i + 5])] = 0
+
+                pre_arr[:, i + 5][np.isnan(pre_arr[:, i + 5])] = v
+                post_arr[:, i + 5][np.isnan(post_arr[:, i + 5])] = v
+
+            data_a[idx] = pre_arr
+            data_b[idx] = post_arr
+            mask_a[idx] = pre_mask
+            mask_b[idx] = post_mask
+
+        data_a = torch.tensor(data_a, dtype=torch.float32).to(self.device)
+        data_b = torch.tensor(data_b, dtype=torch.float32).to(self.device)
+        mask_a = torch.tensor(mask_a, dtype=torch.float32).to(self.device)
+        mask_b = torch.tensor(mask_b, dtype=torch.float32).to(self.device)
+
+        return data_a, data_b, mask_a, mask_b

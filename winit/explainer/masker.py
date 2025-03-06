@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Dict, Tuple
 
 import numpy as np
+import torch
 
 from winit.utils import aggregate_scores
 from winit.config import FEATURE_MAP, NORMAL_VALUE
@@ -167,6 +168,11 @@ class Masker:
         self.start_masked_count = {}
         self.all_masked_count = {}
         
+        if isinstance(x, torch.Tensor):
+            x = x.cpu().numpy()
+        if isinstance(mask, torch.Tensor):
+            mask = mask.cpu().numpy()
+        
         batch_size, seq_len, feat_dim = x.shape
         feature_names = list(FEATURE_MAP.keys())
         
@@ -251,9 +257,9 @@ class Masker:
             self.start_masked_count[cv] = importance_mask
             self.all_masked_count[cv] = importance_mask
             
-            print(f"Masking stats for CV {cv}:")
-            print(f"  Start masked count: {np.sum(self.start_masked_count[cv])}")
-            print(f"  All masked count: {np.sum(self.all_masked_count[cv])}")
+            # print(f"Masking stats for CV {cv}:")
+            # print(f"  Start masked count: {np.sum(self.start_masked_count[cv])}")
+            # print(f"  All masked count: {np.sum(self.all_masked_count[cv])}")
         
         return new_xs, new_masks, importance_masks
 

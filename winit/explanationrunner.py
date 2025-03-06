@@ -6,18 +6,13 @@ import pickle as pkl
 from typing import Any, Dict, List
 from tqdm import tqdm
 import time
-import os
-from dataclasses import dataclass
-from enum import Enum
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import torch
 from scipy.stats import rankdata
 from sklearn import metrics
-from torch.utils.data import DataLoader
-import matplotlib.pyplot as plt
+from torch.utils.data import DataLoader, TensorDataset
 
 from winit.models import mTAND, SeFT
 from winit.dataloader import WinITDataset, SimulatedData
@@ -37,6 +32,7 @@ from winit.explainer.explainers import (
     ShapleyValueTimeExplainer,
     DeepLiftTimeExplainer,
     IGTimeExplainer,
+    ShapleyValueSamplingExplainer,
 )
 from winit.explainer.generator.generator import GeneratorTrainingResults
 from winit.explainer.fitexplainers import FITExplainer
@@ -210,37 +206,31 @@ class ExplanationRunner:
             self.log.info(f"Optimal cutoff for CV {cv} = {cutoff:.4f}")
         return optimal_cutoff_dict
 
+    def create_dataloader(self, x, mask, prev_x, prev_mask, label, static, batch_size=32):
+        """Create a DataLoader from input tensors."""
+        # import pdb; pdb.set_trace()
+        dataset = TensorDataset(x, mask, prev_x, prev_mask, label, static)
+        return DataLoader(dataset, batch_size=batch_size, shuffle=False)
+
     def run_inference(
         self,
-        data: torch.Tensor | Dict[int, torch.Tensor] | None = None,
-        mask: torch.Tensor | Dict[int, torch.Tensor] | None = None,
-        static: torch.Tensor | Dict[int, torch.Tensor] | None = None,
-        delta: torch.Tensor | Dict[int, torch.Tensor] | None = None,
+        dataloader: DataLoader,
         with_activation: bool = True,
         return_all: bool = True,
     ) -> Dict[int, np.ndarray]:
         """
-        Run inference.
+        Run inference using a dataloader.
 
         Args:
-            data:
-                The data to be run. Shape of the batch = (num_samples, num_features, num_times).
-                If it is a Tensor, it will be run inference on the data for all CVs. If it is a
-                dictionary of CV to Tensor, it will run inference on the data with the model
-                corresponding to the CV. If it is None, the inference will be run on the test set
-                of the dataset.
-            with_activation:
-                Whether activation should be used.
-            return_all:
-                Whether return all the timesteps or the last one.
+            dataloader: DataLoader containing the data
+            with_activation: Whether activation should be used
+            return_all: Whether return all timesteps or last one
 
         Returns:
-            A dictionary of CV to numpy arrays of shape (num_samples, num_classes, num_times)
-            if return_all is True. Otherwise, the numpy arrays will be of shape
-            (num_samples, num_classes).
+            Dictionary of CV to numpy arrays of predictions
         """
         return self.model_trainers.run_inference(
-            data, mask, static, delta, with_activation, return_all
+            dataloader, with_activation, return_all
         )
 
     def clean_up(self, clean_importance=True, clean_explainer=True, clean_model=False):
@@ -330,6 +320,14 @@ class ExplanationRunner:
                     ),
                     args=args,
                 )
+            elif explainer_name == "shapley_sampling":
+                import pickle
+                config.base_data = pickle.load(open("data/vc/score_delta/base.pkl", "rb"))
+
+                explainer = ShapleyValueSamplingExplainer(
+                    config,
+                    config.base_data,
+                )
             else:
                 explainer_map = {
                     "lime": LIMEExplainer,
@@ -343,6 +341,7 @@ class ExplanationRunner:
                     "shapley_time": ShapleyValueTimeExplainer,
                     "deeplift_time": DeepLiftTimeExplainer,
                     "ig_time": IGTimeExplainer,
+                    "shapley_sampling": ShapleyValueSamplingExplainer,
                 }
                 explainer_class = explainer_map.get(explainer_name)
                 explainer = explainer_class(config)
@@ -498,82 +497,90 @@ class ExplanationRunner:
             num_batches = 0  # Count number of batches
 
             for batch in tqdm(dataloader):
-                x = batch[0].to(self.device)
-                mask = batch[2].to(self.device)
-                delta = batch[3].to(self.device)
-                static = batch[4].to(self.device)
+                # Unpack the batch components
+                data_b, mask_b, data_a, mask_a, labels, ages = batch
+                data_b, mask_b, data_a, mask_a, labels, ages = data_b.to(self.device), mask_b.to(self.device), data_a.to(self.device), mask_a.to(self.device), labels.to(self.device), ages.to(self.device)
+                # last_v = batch[0].to(self.device)
+                # last_ti = batch[1].to(self.device)
+                # last_ty = batch[2].to(self.device)
+                # rest_v = batch[3].to(self.device)
+                # rest_ti = batch[4].to(self.device)
+                # rest_ty = batch[5].to(self.device)
+                # static = batch[7].to(self.device)
 
-                # import pdb; pdb.set_trace()
+                delta = torch.linspace(0, 1, data_b.shape[1]) / (data_b.shape[1] - 1)
 
-                # Get attributions
+                # Get attributions with separated components
                 start_time = time.time()
-                score = self.explainers[cv].attribute(x, mask, delta, static)
+                score = self.explainers[cv].attribute(
+                    data_b, mask_b, data_a, mask_a, delta, ages
+                )
                 end_time = time.time()
                 total_time += end_time - start_time
                 num_batches += 1
 
-                # Get normal predictions
-                predictions = []
-                carry_forward_predictions = []
+                # # Get normal predictions
+                # predictions = []
+                # carry_forward_predictions = []
 
-                with torch.no_grad():
-                    for t in range(x.shape[1]):
-                        # Current input setup
-                        curr_x = x[:, : t + 1, :]
-                        curr_mask = mask[:, : t + 1, :] if mask is not None else None
-                        curr_delta = delta[:, : t + 1, :] if delta is not None else None
-                        timesteps = torch.linspace(0, 1, x.shape[1])[: t + 1]
+                # with torch.no_grad():
+                #     for t in range(last_v.shape[1]):
+                #         # Current input setup
+                #         curr_v = last_v[:, : t + 1, :]
+                #         curr_ti = last_ti[:, : t + 1, :] if last_ti is not None else None
+                #         curr_ty = last_ty[:, : t + 1, :] if last_ty is not None else None
+                #         timesteps = torch.linspace(0, 1, last_v.shape[1])[: t + 1]
 
-                        # Normal prediction
-                        pred = self.explainers[cv].base_model.predict(
-                            curr_x, curr_mask, curr_delta, static, timesteps
-                        )
-                        predictions.append(pred[:, -1].detach().cpu().numpy())
+                #         # Normal prediction
+                #         pred = self.explainers[cv].base_model.predict(
+                #             curr_v, curr_ti, curr_ty, static, timesteps
+                #         )
+                #         predictions.append(pred[:, -1].detach().cpu().numpy())
 
-                        # Carry-forward prediction (for t > 0)
-                        if t > 0:
-                            # Create carry-forward input
-                            cf_x = curr_x.clone()
-                            cf_x[:, -1, :] = curr_x[:, -2, :]  # Use previous timestep values
+                #         # Carry-forward prediction (for t > 0)
+                #         if t > 0:
+                #             # Create carry-forward input
+                #             cf_v = curr_v.clone()
+                #             cf_v[:, -1, :] = curr_v[:, -2, :]  # Use previous timestep values
 
-                            # Get prediction with carry-forward input
-                            cf_pred = self.explainers[cv].base_model.predict(
-                                cf_x, curr_mask, curr_delta, static, timesteps
-                            )
-                            carry_forward_predictions.append(
-                                cf_pred[:, -1].detach().cpu().numpy()
-                            )
-                        else:
-                            carry_forward_predictions.append(
-                                None
-                            )  # No carry-forward for first timestep
+                #             # Get prediction with carry-forward input
+                #             cf_pred = self.explainers[cv].base_model.predict(
+                #                 cf_v, curr_ti, curr_ty, static, timesteps
+                #             )
+                #             carry_forward_predictions.append(
+                #                 cf_pred[:, -1].detach().cpu().numpy()
+                #             )
+                #         else:
+                #             carry_forward_predictions.append(
+                #                 None
+                #             )  # No carry-forward for first timestep
 
-                predictions = np.stack(predictions)
-                carry_forward_predictions = np.array(
-                    [
-                        p if p is not None else predictions[0]
-                        for p in carry_forward_predictions
-                    ]
-                )
+                # predictions = np.stack(predictions)
+                # carry_forward_predictions = np.array(
+                #     [
+                #         p if p is not None else predictions[0]
+                #         for p in carry_forward_predictions
+                #     ]
+                # )
 
-                if self.args["vis"]:
-                    visualize_temporal_evolution(
-                        feature_values=x,
-                        masks=mask,
-                        predictions=predictions,
-                        feature_names=list(FEATURE_MAP.keys()),
-                    )
+                # if self.args["vis"]:
+                #     visualize_temporal_evolution(
+                #         feature_values=last_v,
+                #         masks=last_ty,
+                #         predictions=predictions,
+                #         feature_names=list(FEATURE_MAP.keys()),
+                #     )
 
-                    visualize_per_sample_attribution(
-                        attributions=score,
-                        predictions=predictions,
-                        carry_forward_predictions=carry_forward_predictions,
-                        mask_test=mask,
-                        feature_names=list(FEATURE_MAP.keys()),
-                    )
+                #     visualize_per_sample_attribution(
+                #         attributions=score,
+                #         predictions=predictions,
+                #         carry_forward_predictions=carry_forward_predictions,
+                #         mask_test=last_ty,
+                #         feature_names=list(FEATURE_MAP.keys()),
+                #     )
 
-                if isinstance(self.explainers[cv].base_model, (mTAND, SeFT)):
-                    score[mask.cpu() == 0] = float("-inf")
+                # if isinstance(self.explainers[cv].base_model, (mTAND, SeFT)):
+                #     score[mask_a.cpu() == 0] = float("-inf")
 
                 importance_scores.append(score)
 
@@ -666,18 +673,23 @@ class ExplanationRunner:
         # Load test data
         testset = list(self.dataset.test_loader.dataset)
         x_test = torch.stack([x[0] for x in testset]).cpu().numpy()
-        y_test = torch.stack([x[1] for x in testset]).cpu().numpy()
-        mask_test = torch.stack([x[2] for x in testset]).cpu().numpy()
-        static_test = torch.stack([x[3] for x in testset]).cpu().numpy()
-        delta_test = torch.stack([x[4] for x in testset]).cpu().numpy()
+        mask_test = torch.stack([x[1] for x in testset]).cpu().numpy()
+        x_prev_test = torch.stack([x[2] for x in testset]).cpu().numpy()
+        mask_prev_test = torch.stack([x[3] for x in testset]).cpu().numpy()
+        y_test = torch.stack([x[4] for x in testset]).cpu().numpy()
+        static_test = torch.stack([x[5] for x in testset]).cpu().numpy()
 
         # Get original predictions
         orig_preds = self.run_inference(
-            torch.from_numpy(x_test),
-            torch.from_numpy(mask_test),
-            torch.from_numpy(static_test),
-            torch.from_numpy(delta_test),
-            return_all=False,
+            self.create_dataloader(
+                torch.from_numpy(x_test),
+                torch.from_numpy(mask_test),
+                torch.from_numpy(x_prev_test),
+                torch.from_numpy(mask_prev_test),
+                torch.from_numpy(y_test),
+                torch.from_numpy(static_test)
+            ),
+            return_all=False
         )
 
         dfs = {}
@@ -696,11 +708,17 @@ class ExplanationRunner:
                 k: torch.from_numpy(v) for k, v in importance_masks.items()
             }
             new_statics = {k: torch.from_numpy(static_test) for k in new_xs.keys()}
-            new_deltas = {k: torch.from_numpy(delta_test) for k in new_xs.keys()}
-
             # Get predictions with masked data
             new_preds = self.run_inference(
-                new_xs, new_masks, new_statics, new_deltas, return_all=False
+                self.create_dataloader(
+                    new_xs[0],
+                    new_masks[0],
+                    x_prev_test,
+                    mask_prev_test,
+                    y_test,
+                    static_test
+                ),
+                return_all=False
             )
 
             # Create plotter with appropriate settings
@@ -716,7 +734,6 @@ class ExplanationRunner:
                 for cv in self.dataset.cv_to_use():
                     cv_x_test = x_test
                     cv_mask_test = mask_test
-                    cv_delta_test = delta_test
                     cv_static_test = static_test
                     cv_new_xs = (
                         new_xs[cv].cpu().numpy()
@@ -742,7 +759,6 @@ class ExplanationRunner:
                         masker.aggregate_method,
                         cv_x_test,
                         cv_mask_test,
-                        cv_delta_test,
                         cv_static_test,
                         cv_new_xs,
                         cv_new_masks,
@@ -763,13 +779,24 @@ class ExplanationRunner:
         and prediction preservation.
         """
         testset = list(self.dataset.test_loader.dataset)
-        x_test = torch.stack(([x[0] for x in testset])).cpu().numpy()
-        y_test = torch.stack(([x[1] for x in testset])).cpu().numpy()
-        mask_test = torch.stack(([x[2] for x in testset])).cpu().numpy()
-        static_test = torch.stack(([x[3] for x in testset])).cpu().numpy()
-        delta_test = torch.stack(([x[4] for x in testset])).cpu().numpy()
+        
+        x_test = torch.stack(([x[0] for x in testset])).cpu()
+        mask_test = torch.stack(([x[1] for x in testset])).cpu()
+        prev_x_test = torch.stack(([x[2] for x in testset])).cpu()
+        mask_prev_x_test = torch.stack(([x[3] for x in testset])).cpu()
+        y_test = torch.stack(([x[4] for x in testset])).cpu()
+        static_test = torch.stack(([x[5] for x in testset])).cpu()
+
         orig_preds = self.run_inference(
-            x_test, mask_test, static_test, delta_test, return_all=False
+            self.create_dataloader(
+                x_test,
+                mask_test,
+                prev_x_test,
+                mask_prev_x_test,
+                y_test,
+                static_test,
+            ),
+            return_all=False
         )
 
         dfs = {}
@@ -804,18 +831,19 @@ class ExplanationRunner:
                 new_masks_drop = {
                     k: torch.from_numpy(v) for k, v in new_masks_drop.items()
                 }
-                new_statics_drop = {
-                    k: torch.from_numpy(static_test) for k in new_xs_drop.keys()
-                }
-                new_deltas_drop = {
-                    k: torch.from_numpy(delta_test) for k in new_xs_drop.keys()
-                }
+                # new_statics_drop = {
+                #     k: torch.from_numpy(static_test) for k in new_xs_drop.keys()
+                # }
                 new_preds_drop = self.run_inference(
-                    new_xs_drop,
-                    new_masks_drop,
-                    new_statics_drop,
-                    new_deltas_drop,
-                    return_all=False,
+                    self.create_dataloader(
+                        new_xs_drop[0],
+                        new_masks_drop[0],
+                        prev_x_test,
+                        mask_prev_x_test,
+                        y_test,
+                        static_test,
+                    ),
+                    return_all=False
                 )
                 all_preds_drop.append(new_preds_drop)
 
@@ -830,18 +858,19 @@ class ExplanationRunner:
                 new_masks_preserve = {
                     k: torch.from_numpy(v) for k, v in new_masks_preserve.items()
                 }
-                new_statics_preserve = {
-                    k: torch.from_numpy(static_test) for k in new_xs_preserve.keys()
-                }
-                new_deltas_preserve = {
-                    k: torch.from_numpy(delta_test) for k in new_xs_preserve.keys()
-                }
+                # new_statics_preserve = {
+                #     k: torch.from_numpy(static_test) for k in new_xs_preserve.keys()
+                # }
                 new_preds_preserve = self.run_inference(
-                    new_xs_preserve,
-                    new_masks_preserve,
-                    new_statics_preserve,
-                    new_deltas_preserve,
-                    return_all=False,
+                    self.create_dataloader(
+                        new_xs_preserve[0],
+                        new_masks_preserve[0],
+                        prev_x_test,
+                        mask_prev_x_test,
+                        y_test,
+                        static_test,
+                    ),
+                    return_all=False
                 )
                 all_preds_preserve.append(new_preds_preserve)
 
@@ -870,7 +899,6 @@ class ExplanationRunner:
                         masker.aggregate_method,
                         x_test,
                         mask_test,
-                        delta_test,
                         static_test,
                         last_new_xs_drop,
                         last_new_masks_drop,
@@ -886,7 +914,6 @@ class ExplanationRunner:
                         masker.aggregate_method,
                         x_test,
                         mask_test,
-                        delta_test,
                         static_test,
                         last_new_xs_preserve,
                         last_new_masks_preserve,
@@ -1098,25 +1125,34 @@ class ExplanationRunner:
                 # Get original data and predictions
                 testset = list(self.dataset.test_loader.dataset)
                 x_test = torch.stack([x[0] for x in testset]).cpu().numpy()
-                y_test = torch.stack([x[1] for x in testset]).cpu().numpy()
-                mask_test = torch.stack([x[2] for x in testset]).cpu().numpy()
-                static_test = torch.stack([x[3] for x in testset]).cpu().numpy()
-                delta_test = torch.stack([x[4] for x in testset]).cpu().numpy()
+                mask_test = torch.stack([x[1] for x in testset]).cpu().numpy()
+                x_prev_test = torch.stack([x[2] for x in testset]).cpu().numpy()
+                mask_prev_test = torch.stack([x[3] for x in testset]).cpu().numpy()
+                y_test = torch.stack([x[4] for x in testset]).cpu().numpy()
+                static_test = torch.stack([x[5] for x in testset]).cpu().numpy()
                 orig_preds = self.run_inference(
-                    torch.from_numpy(x_test),
-                    torch.from_numpy(mask_test),
-                    torch.from_numpy(static_test),
-                    torch.from_numpy(delta_test),
-                    return_all=False,
+                    self.create_dataloader(
+                        torch.from_numpy(x_test),
+                        torch.from_numpy(mask_test),
+                        torch.from_numpy(x_prev_test),
+                        torch.from_numpy(mask_prev_test),
+                        torch.from_numpy(y_test),
+                        torch.from_numpy(static_test),
+                    ),
+                    return_all=False
                 )
 
                 # Get new predictions
                 new_preds = self.run_inference(
-                    x_other[0],
-                    mask_other[0],
-                    static_other[0],
-                    delta_other[0],
-                    return_all=False,
+                    self.create_dataloader(
+                        x_other[0],
+                        mask_other[0],
+                        x_prev_test,
+                        mask_prev_test,
+                        y_test,
+                        static_test,
+                    ),
+                    return_all=False
                 )
 
                 plotter.plot_combined_visualization(
@@ -1124,7 +1160,6 @@ class ExplanationRunner:
                     aggregate_method,
                     x_test,
                     mask_test,
-                    delta_test,
                     {k: v.cpu().numpy() for k, v in x_other[0].items()},
                     {k: v.cpu().numpy() for k, v in mask_other[0].items()},
                     {k: v.cpu().numpy() for k, v in importance_mask_other[0].items()},

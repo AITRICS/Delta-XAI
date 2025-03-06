@@ -167,6 +167,7 @@ class ModelTrainer:
                 self, "num_ensemble", 1
             )  # Default number of ensemble models
             for _ in range(num_ensemble):
+                # import pdb; pdb.set_trace()
                 model = LSTM_VC(
                     feature_size=self.feature_size,
                     num_timesteps=self.num_timesteps,
@@ -174,7 +175,13 @@ class ModelTrainer:
                     device=self.device,
                 )
                 model_list.append(model)
-            self.model = ScoreDeltaEnsembleModel(model_list, self.device)
+            self.model = ScoreDeltaEnsembleModel(
+                feature_size=self.feature_size,
+                num_timesteps=self.num_timesteps,
+                num_states=1,
+                model_list=model_list,
+                device=self.device,
+            )
         else:
             raise ValueError(f"Invalid model type ({model_type}).")
 
@@ -325,25 +332,36 @@ class ModelTrainer:
         outputs = []
 
         for batch in data:
-            input = torch.tensor(batch[0]).to(self.device)
-            mask = torch.tensor(batch[2]).to(self.device)
-            static = torch.tensor(batch[3]).to(self.device)
-            delta = torch.tensor(batch[4]).to(self.device)
-            output = self.model(input, mask, static, delta, return_all=return_all)
+            # Unpack the batch
+            last_v = torch.Tensor(batch[0].float()).to(self.device)
+            last_ti = torch.Tensor(batch[1].float()).to(self.device)
+            last_ty = torch.Tensor(batch[2].float()).to(self.device)
+            rest_v = torch.Tensor(batch[3].float()).to(self.device)
+            rest_ti = torch.Tensor(batch[4].float()).to(self.device)
+            rest_ty = torch.Tensor(batch[5].float()).to(self.device)
+            labels = torch.Tensor(
+                batch[6].float() if not self.num_classes > 2 else batch[6].long()
+            ).to(self.device)
+            statics = torch.Tensor(batch[7].float()).to(self.device)
+
+            # Pass separated signals to model
+            logits = self.model(
+                last_v, last_ti, last_ty,
+                rest_v, rest_ti, rest_ty,
+                statics
+            )
 
             # For binary classification, output is shape [B, 1]
             if self.num_classes <= 2:
-                output = output.squeeze(-1)  # Convert to shape [B]
+                logits = logits.squeeze(-1)  # Remove last dimension if present
                 if with_activation:
-                    output = torch.sigmoid(output)
-            # For multiclass, output is shape [B, num_classes]
+                    probs = torch.sigmoid(logits)
             else:
                 if with_activation:
-                    output = torch.softmax(output, dim=1)
+                    probs = torch.softmax(logits, dim=1)
 
-            output = output.detach().cpu().numpy()
-            outputs.append(output)
-
+            probs = probs.detach().cpu().numpy()
+            outputs.append(probs)
         return np.concatenate(outputs, axis=0)
 
     def _run_one_epoch(
@@ -375,42 +393,37 @@ class ModelTrainer:
 
         all_labels, all_probs = [], []
         for batch in dataloader:
-            signals = torch.Tensor(batch[0].float()).to(self.device)
-            labels = torch.Tensor(
-                batch[1].float() if not multiclass else batch[1].long()
-            ).to(self.device)
-            masks = torch.Tensor(batch[2].float()).to(self.device)
-            deltas = torch.Tensor(batch[3].float()).to(self.device)
-            statics = torch.Tensor(batch[4].float()).to(self.device)
-
-            # import pdb; pdb.set_trace()
+            # Unpack the batch
+            data_b, mask_b, data_a, mask_a, labels, ages = batch
+            data_b, mask_b, data_a, mask_a, labels, ages = data_b.to(self.device), mask_b.to(self.device), data_a.to(self.device), mask_a.to(self.device), labels.to(self.device), ages.to(self.device)
 
             if run_train:
                 optimizer.zero_grad()
 
-            prob = self.model(signals, masks, deltas, statics, return_all=use_all_times)
+            # Pass separated signals to model
+            logits = self.model(data_b, mask_b, data_a, mask_a, ages)
 
             if not multiclass:
                 # Binary classification case (including num_classes=2)
-                prob = prob.squeeze(-1)  # Remove last dimension if present
-                loss = loss_criterion(prob, labels)
+                logits = logits.squeeze(-1)  # Remove last dimension if present
+                loss = loss_criterion(logits, labels)
                 # Store sigmoid of logits for metrics calculation
-                probs_numpy = torch.sigmoid(prob).detach().cpu().numpy()
+                probs_numpy = torch.sigmoid(logits).detach().cpu().numpy()
             else:
                 # Multiclass case (num_classes > 2)
                 # Ensure prob has shape [batch_size, num_classes]
-                if prob.dim() == 3:  # If shape is [batch_size, 1, num_classes]
-                    prob = prob.squeeze(1)
-                elif prob.dim() == 1:  # If shape is [batch_size]
-                    prob = prob.unsqueeze(1)  # Make it [batch_size, 1]
+                if logits.dim() == 3:  # If shape is [batch_size, 1, num_classes]
+                    logits = logits.squeeze(1)
+                elif logits.dim() == 1:  # If shape is [batch_size]
+                    logits = logits.unsqueeze(1)  # Make it [batch_size, 1]
 
                 # Ensure labels are proper indices
                 labels = labels.long().clamp(0, self.num_classes - 1)
 
-                loss = loss_criterion(prob, labels)
+                loss = loss_criterion(logits, labels)
                 # Apply softmax with numerical stability
                 probs_numpy = (
-                    torch.nn.functional.softmax(prob, dim=1).detach().cpu().numpy()
+                    torch.nn.functional.softmax(logits, dim=1).detach().cpu().numpy()
                 )
 
                 # Verify probabilities sum to 1
@@ -495,17 +508,26 @@ class ModelTrainer:
 
         all_labels, all_probs = [], []
         for batch in loader:
-            signals = torch.Tensor(batch[0].float()).to(self.device)
+            # Unpack the batch
+            last_v = torch.Tensor(batch[0].float()).to(self.device)
+            last_ti = torch.Tensor(batch[1].float()).to(self.device)
+            last_ty = torch.Tensor(batch[2].float()).to(self.device)
+            rest_v = torch.Tensor(batch[3].float()).to(self.device)
+            rest_ti = torch.Tensor(batch[4].float()).to(self.device)
+            rest_ty = torch.Tensor(batch[5].float()).to(self.device)
             labels = torch.Tensor(
-                batch[1].long() if multiclass else batch[1].float()
+                batch[6].float() if not multiclass else batch[6].long()
             ).to(self.device)
-            masks = (
-                torch.Tensor(batch[2].float()).to(self.device)
-                if len(batch) > 2
-                else None
-            )
+            # masks = torch.Tensor(batch[7].float()).to(self.device)
+            # deltas = torch.Tensor(batch[8].float()).to(self.device)
+            statics = torch.Tensor(batch[7].float()).to(self.device)
 
-            output = self.model(signals, masks, return_all=use_all_times)
+            output = self.model(
+                last_v, last_ti, last_ty,
+                rest_v, rest_ti, rest_ty,
+                # masks, deltas,
+                statics
+            )
             prob = self.model.activation(output)
 
             if use_all_times and not multiclass:
@@ -634,6 +656,7 @@ class ModelTrainerWithCv:
         self.dataset = dataset
         self.model_path = ckpt_path / dataset.get_name()
         self.model_path.mkdir(parents=True, exist_ok=True)
+        self.device = device if device is not None else torch.device('cuda' if torch.cuda.is_available() else 'cpu')
         self.model_args = {
             "batch_size": dataset.batch_size,
             "hidden_size": hidden_size,
@@ -740,80 +763,49 @@ class ModelTrainerWithCv:
 
     def run_inference(
         self,
-        data: torch.Tensor | Dict[int, torch.Tensor] | None,
-        mask: torch.Tensor | Dict[int, torch.Tensor] | None,
-        static: torch.Tensor | Dict[int, torch.Tensor] | None,
-        delta: torch.Tensor | Dict[int, torch.Tensor] | None,
-        with_activation=True,
-        return_all=True,
+        dataloader: DataLoader,
+        with_activation: bool = True,
+        return_all: bool = True,
     ) -> Dict[int, np.ndarray]:
         """
-        Run inference.
+        Run inference using a dataloader.
 
         Args:
-            data:
-                The data to be run. Shape of the batch = (num_samples, num_features, num_times).
-                If it is a Tensor, it will be run inference on the data for all CVs. If it is a
-                dictionary of CV to Tensor, it will run inference on the data with the model
-                corresponding to the CV. If it is None, the inference will be run on the test set
-                of the dataset.
-            with_activation:
-                Whether activation should be used.
-            return_all:
-                Whether return all the timesteps or the last one.
+            dataloader: DataLoader containing the data
+            with_activation: Whether activation should be used
+            return_all: Whether return all timesteps or last one
 
         Returns:
-            A dictionary of CV to numpy arrays of shape (num_samples, num_classes, num_times)
-            if return_all is True. Otherwise, the numpy arrays will be of shape
-            (num_samples, num_classes).
-
+            Dictionary of CV to numpy arrays of predictions
         """
-        if isinstance(data, dict):
-            return_dict = {}
-            for cv, model_trainer in self.model_trainers.items():
-                data_cv = torch.tensor(data[cv])
-                fake_label_cv = torch.zeros_like(data_cv)
-                mask_cv = torch.tensor(mask[cv])
-                static_cv = torch.tensor(static[cv])
-                delta_cv = torch.tensor(delta[cv])
-                if isinstance(data_cv, torch.Tensor):
-                    data_cv = DataLoader(
-                        TensorDataset(
-                            data_cv, fake_label_cv, mask_cv, static_cv, delta_cv
-                        ),  # placeholder for labels
-                        batch_size=self.dataset.testbs,
+        all_predictions = {}
+        
+        for cv in self.dataset.cv_to_use():
+            predictions = []
+            self.model_trainers[cv].model.eval()
+            
+            with torch.no_grad():
+                for batch in dataloader:
+                    # Unpack batch components
+                    test_x = batch[0].to(self.device)
+                    test_mask = batch[1].to(self.device)
+                    test_prev_x = batch[2].to(self.device)
+                    test_prev_mask = batch[3].to(self.device)
+                    test_y = batch[4].to(self.device)
+                    test_static = batch[5].to(self.device)
+                    
+                    pred = self.model_trainers[cv].model(
+                        test_x,
+                        test_mask,
+                        test_prev_x,
+                        test_prev_mask,
+                        test_static
                     )
-                return_dict[cv] = model_trainer.run_inference(
-                    data_cv, with_activation, return_all
-                )
-            return return_dict
-
-        if isinstance(data, list):
-            print(f"{data[0]=}")
-
-        if data is None:
-            data = self.dataset.test_loader
-        elif isinstance(data, torch.Tensor) or isinstance(data, np.ndarray):
-            data = torch.Tensor(data)
-            fake_label = torch.zeros_like(data)
-            mask = torch.Tensor(mask)
-            static = torch.Tensor(static)
-            delta = torch.Tensor(delta)
-            data = DataLoader(
-                TensorDataset(
-                    torch.tensor(data),
-                    torch.tensor(fake_label),
-                    torch.tensor(mask),
-                    torch.tensor(static),
-                    torch.tensor(delta),
-                ),
-                batch_size=self.dataset.testbs,
-            )
-
-        return {
-            cv: model_trainer.run_inference(data, with_activation, return_all)
-            for cv, model_trainer in self.model_trainers.items()
-        }
+                    predictions.append(pred.cpu().numpy())
+            
+            all_predictions[cv] = np.concatenate(predictions, axis=0)
+        
+        return all_predictions
 
     def _model_file_name(self, cv) -> pathlib.Path:
         # return self.model_path / f"{self._model_name()}_{cv}.pt"

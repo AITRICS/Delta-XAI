@@ -889,101 +889,278 @@ class IGTimeExplainer(BaseExplainer):
 
 
 class ShapleyValueSamplingExplainer(BaseExplainer):
-    def __init__(self, device, base, n_samples=1000, **kwargs):
-        super().__init__(device)
-        self.data_base = (
-            torch.tensor(base["data"]).type_as(torch.FloatTensor()).to(device)
-        )
-        self.static_base = (
-            torch.tensor(base["age"]).type_as(torch.FloatTensor()).to(device)
-        )
+    def __init__(self, config, base, n_samples=10, **kwargs):
+        super().__init__(config)
+        # import pdb; pdb.set_trace()
+        self.data_base = torch.tensor(base["data"]).type_as(torch.FloatTensor()).to(self.device)
+        self.static_base = torch.tensor(base["age"]).type_as(torch.FloatTensor()).to(self.device)
         self.n_samples = n_samples
         if len(kwargs) > 0:
             log = logging.getLogger(ShapleyValueSamplingExplainer.__name__)
             log.warning(f"kwargs is not empty. Unused kwargs={kwargs}")
 
-    def attribute(self, last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty, static):
+    def _initialize_explainer(self) -> None:
+        self.explainer = ShapleyValueSampling(self.base_model.predict)
+
+    # # def attribute(self, last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty, static):
+    # def attribute(self, data_b, mask_b, data_a, mask_a, delta, static):
+    #     self.base_model.eval()
+    #     self.base_model.zero_grad()
+
+    #     # Move all inputs to device
+    #     data_b, mask_b, data_a, mask_a, delta, static = (
+    #         data_b.to(self.device),
+    #         mask_b.to(self.device),
+    #         data_a.to(self.device),
+    #         mask_a.to(self.device),
+    #         delta.to(self.device),
+    #         static.to(self.device),
+    #     )
+    #     if len(static.shape) == 1:
+    #         static = static.unsqueeze(1)
+    #     elif len(static.shape) == 2 and static.shape[1] != 1:
+    #         static = static[:, 0].unsqueeze(1)
+
+    #     batch_size, num_timesteps, feature_size = data_b.shape
+    #     static_size = 1
+    #     total_attrib = [
+    #         torch.zeros(data_b.shape).to(self.device),
+    #         torch.zeros(static.shape).to(self.device),
+    #     ]
+
+    #     with torch.no_grad():
+    #         data = [data_b, static]  # data_b is already B x T x F
+    #         base = [
+    #             self.data_base.repeat(batch_size, num_timesteps, 1),  # Shape: B x T x F
+    #             self.static_base.repeat(batch_size).unsqueeze(1),     # Shape: B x 1
+    #         ]
+    #         mask = [
+    #             torch.arange(feature_size).to(self.device).repeat(batch_size, 1),  # Shape: B x F
+    #             (feature_size + torch.arange(static_size))
+    #             .to(self.device)
+    #             .repeat(batch_size, 1),  # Shape: B x 1
+    #         ]
+    #         iter_c = 0
+
+    #         # import pdb; pdb.set_trace()
+    #         init_score = self.base_model(
+    #             base[0],  # Shape: B x T x F
+    #             mask_b,   # Shape: B x T x F
+    #             data_a,
+    #             mask_a,
+    #             base[1]   # Shape: B x 1
+    #         )
+
+    #         for perm_list in self._perm_gen(feature_size, self.n_samples):
+    #             pre_score = init_score
+    #             iter_c += 1
+    #             for perm_data, perm_mask in self._perm_data_mask_gen(
+    #                 data, base, mask, perm_list
+    #             ):
+    #                 # perm_data[0] should now be B x T x F
+    #                 cur_score = self.base_model(
+    #                     perm_data[0],
+    #                     mask_b,
+    #                     data_a,
+    #                     mask_a,
+    #                     perm_data[1],
+    #                 )
+    #                 diff = cur_score - pre_score
+    #                 if len(diff.shape) == 1:
+    #                     diff = diff.unsqueeze(1)
+                    
+    #                 # Expand diff to match feature dimensions if needed
+    #                 if len(diff.shape) == 2:  # B x 1
+    #                     diff = diff.unsqueeze(2).expand(-1, num_timesteps, -1)  # B x T x 1
+                    
+    #                 cur_attrib = [diff * temp_mask for temp_mask in perm_mask]
+    #                 total_attrib = [
+    #                     total_attrib[idx] + cur_attrib[idx]
+    #                     for idx in range(len(cur_attrib))
+    #                 ]
+    #                 pre_score = cur_score
+
+    #         feature_attrib = (total_attrib[0].cpu() / iter_c).numpy()
+    #         return feature_attrib
+
+    # def _perm_gen(self, num_features: int, num_samples: int):
+    #     for _ in range(num_samples):
+    #         yield torch.randperm(num_features).tolist()
+
+    def attribute(self, data_b, mask_b, data_a, mask_a, delta, static):
         self.base_model.eval()
         self.base_model.zero_grad()
 
-        last_v, last_ti, last_ty = (
-            last_v.to(self.device),
-            last_ti.to(self.device),
-            last_ty.to(self.device),
+        # Move all inputs to device
+        data_b, mask_b, data_a, mask_a, delta, static = (
+            data_b.to(self.device),
+            mask_b.to(self.device),
+            data_a.to(self.device),
+            mask_a.to(self.device),
+            delta.to(self.device),
+            static.to(self.device),
         )
-        rest_v, rest_ti, rest_ty = (
-            rest_v.to(self.device),
-            rest_ti.to(self.device),
-            rest_ty.to(self.device),
-        )
+        if len(static.shape) == 1:
+            static = static.unsqueeze(1)
+        elif len(static.shape) == 2 and static.shape[1] != 1:
+            static = static[:, 0].unsqueeze(1)
 
-        batch_size, feature_size = last_v.shape
-        _, static_size = static.shape
+        batch_size, num_timesteps, feature_size = data_b.shape
+        static_size = 1
         total_attrib = [
-            torch.zeros(last_v.shape).to(self.device),
+            torch.zeros(data_b.shape).to(self.device),
             torch.zeros(static.shape).to(self.device),
         ]
 
         with torch.no_grad():
-            data = [last_v, static]
+            data = [data_b, static]  # data_b is already B x T x F
             base = [
-                self.data_base.repeat(batch_size, 1),
-                self.static_base.repeat(batch_size, 1),
+                self.data_base.repeat(batch_size, num_timesteps, 1),  # Shape: B x T x F
+                self.static_base.repeat(batch_size).unsqueeze(1),     # Shape: B x 1
             ]
             mask = [
-                torch.arange(feature_size).to(self.device).repeat(batch_size, 1),
+                torch.arange(feature_size).to(self.device).repeat(batch_size, 1),  # Shape: B x F
                 (feature_size + torch.arange(static_size))
                 .to(self.device)
-                .repeat(batch_size, 1),
+                .repeat(batch_size, 1),  # Shape: B x 1
             ]
             iter_c = 0
 
-            init_score, _, _ = self.base_model(
-                base[0], last_ti, last_ty, rest_v, rest_ti, rest_ty, base[1]
+            init_score = self.base_model(
+                base[0],  # Shape: B x T x F
+                mask_b,   # Shape: B x T x F
+                data_a,
+                mask_a,
+                base[1]   # Shape: B x 1
             )
-            for perm_list in self._perm_gen(feature_size + static_size, self.n_samples):
+
+            for perm_list in self._perm_gen(feature_size, self.n_samples):
                 pre_score = init_score
                 iter_c += 1
                 for perm_data, perm_mask in self._perm_data_mask_gen(
                     data, base, mask, perm_list
                 ):
-                    cur_score, _, _ = self.base_model(
+                    # perm_data[0] should now be B x T x F
+                    cur_score = self.base_model(
                         perm_data[0],
-                        last_ti,
-                        last_ty,
-                        rest_v,
-                        rest_ti,
-                        rest_ty,
+                        mask_b,
+                        data_a,
+                        mask_a,
                         perm_data[1],
                     )
                     diff = cur_score - pre_score
                     if len(diff.shape) == 1:
                         diff = diff.unsqueeze(1)
-                    cur_attrib = [diff * temp_mask for temp_mask in perm_mask]
+                    
+                    # Ensure diff has the right shape for multiplication with masks
+                    # If diff is [B, 1], we need to expand it to [B, T, 1] for proper broadcasting
+                    if len(diff.shape) == 2:  # B x 1
+                        diff_expanded = diff.unsqueeze(2).expand(-1, num_timesteps, 1)  # B x T x 1
+                    else:
+                        diff_expanded = diff
+                    
+                    # Apply attributions with proper shape handling
+                    cur_attrib = []
+                    for idx, temp_mask in enumerate(perm_mask):
+                        if idx == 0:  # For time-series data
+                            # Make sure the mask is compatible with the diff
+                            # temp_mask is likely [B, T, F]
+                            # We need diff to be broadcastable to [B, T, F]
+                            # If diff is [B, 1], we expand it
+                            if diff_expanded.shape != temp_mask.shape and len(temp_mask.shape) == 3:
+                                # Expand diff_expanded to match the feature dimension of temp_mask
+                                if diff_expanded.shape[2] == 1 and temp_mask.shape[2] > 1:
+                                    diff_feat_expanded = diff_expanded.expand(-1, -1, temp_mask.shape[2])
+                                    cur_attrib.append(diff_feat_expanded * temp_mask)
+                                else:
+                                    # If dimensions don't match and can't be easily expanded
+                                    # Just use the mask for the last timestep
+                                    last_temp_mask = temp_mask[:, -1:, :]  # Get just the last timestep, keeping dim
+                                    cur_attrib.append(diff_expanded * last_temp_mask)
+                            else:
+                                cur_attrib.append(diff_expanded * temp_mask)
+                        else:  # For static features
+                            # Handle static features differently
+                            if len(temp_mask.shape) == 2:  # [B, 1] or [B, F]
+                                # If diff is [B, T, 1] and temp_mask is [B, 1]
+                                # Just use diff[:, -1, :] (the last timestep) for computation
+                                if len(diff_expanded.shape) == 3 and diff_expanded.shape[1] > 1:
+                                    last_diff = diff_expanded[:, -1, :]  # [B, 1]
+                                    cur_attrib.append(last_diff * temp_mask)
+                                else:
+                                    # diff is already [B, 1], use it directly
+                                    cur_attrib.append(diff * temp_mask)
+                            else:
+                                # Fallback for any other shape
+                                print(f"Unexpected mask shape: {temp_mask.shape}, diff shape: {diff.shape}")
+                                # Just append zeros to maintain the list structure
+                                cur_attrib.append(torch.zeros_like(temp_mask))
+                    
+                    # Update total attributions
                     total_attrib = [
                         total_attrib[idx] + cur_attrib[idx]
                         for idx in range(len(cur_attrib))
                     ]
                     pre_score = cur_score
 
-            total_attrib = np.array([attrib / iter_c for attrib in total_attrib])
-        return total_attrib
+            feature_attrib = (total_attrib[0].cpu() / iter_c).numpy()
+            return feature_attrib
 
     def _perm_gen(self, num_features: int, num_samples: int):
         for _ in range(num_samples):
             yield torch.randperm(num_features).tolist()
 
     def _perm_data_mask_gen(self, data, base, mask, perm_list):
-        cur_data = base
+        cur_data = []
+        for b in base:
+            cur_data.append(b.clone())  # Use clone() instead of copy() for tensors
+        
+        batch_size, num_timesteps, _ = data[0].shape
+        
         for i in range(len(perm_list)):
-            cur_data = [
-                cur * (~(m == perm_list[i])).to(cur.dtype)
-                + d * (m == perm_list[i]).to(d.dtype)
-                for d, cur, m in zip(data, cur_data, mask)
-            ]
-            cur_mask = [m == perm_list[i] for m in mask]
+            feature_masks = []
+            
+            for m_idx, m in enumerate(mask):
+                if m_idx == 0:  # Time-series data
+                    # Create mask for the feature at index perm_list[i]
+                    feature_mask = (m == perm_list[i])  # [B, F]
+                    
+                    # Create mask tensor for all timesteps
+                    expanded_mask = torch.zeros(
+                        (batch_size, num_timesteps, feature_mask.size(1)),
+                        dtype=torch.bool, 
+                        device=feature_mask.device
+                    )
+                    
+                    # Only set the mask for the last timestep
+                    for b in range(batch_size):
+                        expanded_mask[b, -1, :] = feature_mask[b]
+                    
+                    feature_masks.append(expanded_mask)
+                else:  # Static features
+                    feature_mask = (m == perm_list[i])
+                    feature_masks.append(feature_mask)
+            
+            # Apply masks to create new data
+            new_data = []
+            for d_idx, (d, cur) in enumerate(zip(data, cur_data)):
+                mask_tensor = feature_masks[d_idx]
+                
+                # Handle different dimensions appropriately
+                if d_idx == 0:  # Time-series data
+                    # Both d and mask_tensor should be [B, T, F]
+                    new_d = cur.clone()
+                    # Apply mask only at the last timestep to avoid shape issues
+                    new_d[:, -1, :] = cur[:, -1, :] * (~mask_tensor[:, -1, :]).to(cur.dtype) + \
+                                    d[:, -1, :] * mask_tensor[:, -1, :].to(d.dtype)
+                else:  # Static features
+                    # Both should be [B, 1]
+                    new_d = cur * (~mask_tensor).to(cur.dtype) + d * mask_tensor.to(d.dtype)
+                
+                new_data.append(new_d)
+            
+            cur_data = new_data
+            yield (cur_data, feature_masks)
 
-            yield (cur_data, cur_mask)
-
-    def get_name(self):
+    def _get_base_name(self) -> str:
         return "shapley_value_sampling_explainer"

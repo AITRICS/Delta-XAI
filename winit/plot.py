@@ -39,7 +39,6 @@ class BoxPlotter:
         aggregate_method: str,
         x_test: np.ndarray,
         mask_test: np.ndarray,
-        delta_test: np.ndarray,
         static_test: np.ndarray,
         new_xs: Dict[int, np.ndarray],
         new_masks: Dict[int, np.ndarray],
@@ -65,7 +64,6 @@ class BoxPlotter:
         importances = {cv: safe_transpose(importances[cv]) for cv in importances}
         x_test = safe_transpose(x_test)
         mask_test = safe_transpose(mask_test)
-        delta_test = safe_transpose(delta_test)
         static_test = safe_transpose(static_test) if static_test is not None else None
         new_xs = {cv: safe_transpose(new_xs[cv]) for cv in new_xs}
         new_masks = {cv: safe_transpose(new_masks[cv]) for cv in new_masks}
