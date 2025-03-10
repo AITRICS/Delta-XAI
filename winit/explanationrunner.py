@@ -206,7 +206,9 @@ class ExplanationRunner:
             self.log.info(f"Optimal cutoff for CV {cv} = {cutoff:.4f}")
         return optimal_cutoff_dict
 
-    def create_dataloader(self, x, mask, prev_x, prev_mask, label, static, batch_size=32):
+    def create_dataloader(
+        self, x, mask, prev_x, prev_mask, label, static, batch_size=32
+    ):
         """Create a DataLoader from input tensors."""
         # import pdb; pdb.set_trace()
         dataset = TensorDataset(x, mask, prev_x, prev_mask, label, static)
@@ -322,7 +324,10 @@ class ExplanationRunner:
                 )
             elif explainer_name == "shapley_sampling":
                 import pickle
-                config.base_data = pickle.load(open("data/vc/score_delta/base.pkl", "rb"))
+
+                config.base_data = pickle.load(
+                    open("data/vc/score_delta/base.pkl", "rb")
+                )
 
                 explainer = ShapleyValueSamplingExplainer(
                     config,
@@ -499,21 +504,17 @@ class ExplanationRunner:
             for batch in tqdm(dataloader):
                 # Unpack the batch components
                 data_b, mask_b, data_a, mask_a, labels, ages = batch
-                data_b, mask_b, data_a, mask_a, labels, ages = data_b.to(self.device), mask_b.to(self.device), data_a.to(self.device), mask_a.to(self.device), labels.to(self.device), ages.to(self.device)
-                # last_v = batch[0].to(self.device)
-                # last_ti = batch[1].to(self.device)
-                # last_ty = batch[2].to(self.device)
-                # rest_v = batch[3].to(self.device)
-                # rest_ti = batch[4].to(self.device)
-                # rest_ty = batch[5].to(self.device)
-                # static = batch[7].to(self.device)
-
-                delta = torch.linspace(0, 1, data_b.shape[1]) / (data_b.shape[1] - 1)
-
-                # Get attributions with separated components
+                data_b, mask_b, data_a, mask_a, labels, ages = (
+                    data_b.to(self.device),
+                    mask_b.to(self.device),
+                    data_a.to(self.device),
+                    mask_a.to(self.device),
+                    labels.to(self.device),
+                    ages.to(self.device),
+                )
                 start_time = time.time()
                 score = self.explainers[cv].attribute(
-                    data_b, mask_b, data_a, mask_a, delta, ages
+                    data_b, mask_b, data_a, mask_a, labels, ages
                 )
                 end_time = time.time()
                 total_time += end_time - start_time
@@ -687,9 +688,9 @@ class ExplanationRunner:
                 torch.from_numpy(x_prev_test),
                 torch.from_numpy(mask_prev_test),
                 torch.from_numpy(y_test),
-                torch.from_numpy(static_test)
+                torch.from_numpy(static_test),
             ),
-            return_all=False
+            return_all=False,
         )
 
         dfs = {}
@@ -707,7 +708,6 @@ class ExplanationRunner:
             importance_masks = {
                 k: torch.from_numpy(v) for k, v in importance_masks.items()
             }
-            new_statics = {k: torch.from_numpy(static_test) for k in new_xs.keys()}
             # Get predictions with masked data
             new_preds = self.run_inference(
                 self.create_dataloader(
@@ -716,9 +716,9 @@ class ExplanationRunner:
                     x_prev_test,
                     mask_prev_test,
                     y_test,
-                    static_test
+                    static_test,
                 ),
-                return_all=False
+                return_all=False,
             )
 
             # Create plotter with appropriate settings
@@ -779,7 +779,7 @@ class ExplanationRunner:
         and prediction preservation.
         """
         testset = list(self.dataset.test_loader.dataset)
-        
+
         x_test = torch.stack(([x[0] for x in testset])).cpu()
         mask_test = torch.stack(([x[1] for x in testset])).cpu()
         prev_x_test = torch.stack(([x[2] for x in testset])).cpu()
@@ -796,7 +796,7 @@ class ExplanationRunner:
                 y_test,
                 static_test,
             ),
-            return_all=False
+            return_all=False,
         )
 
         dfs = {}
@@ -843,7 +843,7 @@ class ExplanationRunner:
                         y_test,
                         static_test,
                     ),
-                    return_all=False
+                    return_all=False,
                 )
                 all_preds_drop.append(new_preds_drop)
 
@@ -870,7 +870,7 @@ class ExplanationRunner:
                         y_test,
                         static_test,
                     ),
-                    return_all=False
+                    return_all=False,
                 )
                 all_preds_preserve.append(new_preds_preserve)
 
@@ -1110,8 +1110,6 @@ class ExplanationRunner:
         x_other: List[Dict[int, torch.Tensor]] | None = None,
         mask_other: List[Dict[int, torch.Tensor]] | None = None,
         importance_mask_other: List[Dict[int, torch.Tensor]] | None = None,
-        static_other: List[Dict[int, torch.Tensor]] | None = None,
-        delta_other: List[Dict[int, torch.Tensor]] | None = None,
         mask_name: str = "",
     ) -> None:
         """
@@ -1139,7 +1137,7 @@ class ExplanationRunner:
                         torch.from_numpy(y_test),
                         torch.from_numpy(static_test),
                     ),
-                    return_all=False
+                    return_all=False,
                 )
 
                 # Get new predictions
@@ -1152,7 +1150,7 @@ class ExplanationRunner:
                         y_test,
                         static_test,
                     ),
-                    return_all=False
+                    return_all=False,
                 )
 
                 plotter.plot_combined_visualization(

@@ -45,24 +45,22 @@ def get_metrics_table(basedir, dataset, modeltype, explainer_list):
     for explainer in explainer_list:
         # Construct CSV path with .csv extension
         csv_path = f"{basedir}/{modeltype}/{dataset}/{dataset.lower()}_{explainer}_init_vc_new_vc"
-        result_df = get_result(csv_path)
+        try:
+            result_df = get_result(csv_path)
+        except Exception as e:
+            print(f"Error reading {explainer} results: {str(e)}")
+            continue
 
         # Extract metrics
         metrics = {
             "explainer": explainer,
-            "dataset": result_df["dataset"].iloc[0],
-            "date": result_df["date"].iloc[0],
             "elapsed_time": result_df["elapsed_time"].iloc[0],
         }
 
         for _, row in result_df.iterrows():
             eval_type = row["level_0"].split("_mean")[0]  # Remove '_mean' suffix
             # Basic metrics
-            metrics[f"{eval_type}_auc_drop"] = row["auc_drop"]
-            metrics[f"{eval_type}_auprc_drop"] = row["auprc_drop"]
-            metrics[f"{eval_type}_f1_drop"] = row["f1_drop"]
-            metrics[f"{eval_type}_pred_diff"] = row["avg_pred_diff"]
-            metrics[f"{eval_type}_masked_count"] = row["avg_masked_count"]
+            # metrics[f"{eval_type}_masked_count"] = row["avg_masked_count"]
 
             # Cumulative metrics
             metrics[f"{eval_type}_cum_pred_diff"] = row["cum_pred_diff"]
