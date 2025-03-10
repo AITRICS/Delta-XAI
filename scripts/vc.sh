@@ -115,5 +115,5 @@ i=3
 num_max_jobs=20
 
 # test_vc_small
-# test_vc
-test_score_delta_model
+test_vc
+# test_score_delta_model
