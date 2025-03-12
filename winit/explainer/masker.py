@@ -22,6 +22,7 @@ class Masker:
         seed: int,
         absolutize: bool,
         aggregate_method: str = "mean",
+        last_obs_only: bool,
     ):
         """
         Constructor
@@ -60,6 +61,7 @@ class Masker:
         self.importance_threshold = -1000
         self.absolutize = absolutize
         self.aggregate_method = aggregate_method
+        self.last_obs_only = last_obs_only
         self.select_top = True  # Default to selecting top features
         self.mask_value = 0  # Add this line - default mask value is 0
         # assert not balanced or self.local and mask_method in ["std", "end"]
@@ -186,41 +188,63 @@ class Masker:
             new_mask = mask.copy()
             
             # Calculate the number of observed points for each sample in the batch
-            observed_points_count = np.sum(mask, axis=(1, 2))
+            if not self.last_obs_only:
+                observed_points_count = np.sum(mask, axis=(1, 2))
+            else:
+                timewise_count = np.sum(mask, axis=2)
+                timewise_idx = (timewise_count != 0)
+                has_nonzero = timewise_idx.any(axis=1)
+                flip_idx = np.argmax(timewise_idx[:, ::-1], axis=1)
+                last_idx = (timewise_idx.shape[1] - 1) - flip_idx
+                last_idx[~has_nonzero] = 0
+                observed_points_count = timewise_count[np.arange(mask.shape[0]), last_idx]
             
             # Initialize importance mask
             importance_mask = np.zeros((batch_size, seq_len, feat_dim), dtype=bool)
             
             # Reshape importance scores for easier processing
-            batch_scores = importance_scores.reshape(batch_size, -1)
-            
+            if not self.last_obs_only:
+                batch_scores = importance_scores.reshape(batch_size, -1)
+            else:
+                batch_scores = importance_scores
+
             # Calculate max elements to mask for each batch item
             max_to_mask = np.minimum(
-                (batch_scores.shape[1] * self.top // 100),
+                (batch_scores.shape[-1] * self.top // 100),
                 observed_points_count.astype(int)
             )
-            
+
             # Create a mask of valid indices for each batch item
-            valid_mask = np.zeros((batch_size, batch_scores.shape[1]), dtype=bool)
+            valid_mask = np.zeros_like(batch_scores, dtype=bool)
             
             # Get sorted indices for each batch element (either ascending or descending)
             if self.select_top:
                 # Descending order (large values first)
-                sorted_indices = np.argsort(-batch_scores, axis=1)
+                sorted_indices = np.argsort(-batch_scores, axis=-1)
             else:
                 # Ascending order (small values first)
-                sorted_indices = np.argsort(batch_scores, axis=1)
+                sorted_indices = np.argsort(batch_scores, axis=-1)
             
             # For each batch item, mark the top/bottom indices as valid based on max_to_mask
             for b in range(batch_size):
-                valid_mask[b, sorted_indices[b, :max_to_mask[b]]] = True
+                if not self.last_obs_only:
+                    valid_mask[b, sorted_indices[b, :max_to_mask[b]]] = True
+                else:
+                    valid_mask[
+                        b,
+                        last_idx[b],
+                        sorted_indices[b, last_idx[b], :max_to_mask[b]]
+                    ] = True
             
             # Find the coordinates of all valid indices
-            valid_batch_indices, valid_flat_indices = np.where(valid_mask)
-            
-            # Convert flat indices to time and feature indices
-            valid_time_indices = valid_flat_indices // feat_dim
-            valid_feature_indices = valid_flat_indices % feat_dim
+            if not self.last_obs_only:
+                valid_batch_indices, valid_flat_indices = np.where(valid_mask)
+
+                # Convert flat indices to time and feature indices
+                valid_time_indices = valid_flat_indices // feat_dim
+                valid_feature_indices = valid_flat_indices % feat_dim
+            else:
+                valid_batch_indices, valid_time_indices, valid_feature_indices = np.where(valid_mask)
             
             # Set all valid points in the importance mask
             importance_mask[valid_batch_indices, valid_time_indices, valid_feature_indices] = True
