@@ -95,27 +95,13 @@ class FITExplainer(BaseExplainer):
         # No initialization needed for FIT explainer
         pass
 
-    def _model_predict(self, x, mask=None, timesteps=None, static=None):
+    def _model_predict(self, x, mask=None, timesteps=None):
         """
         Run predict on base model. If the output is binary, i.e. num_class = 1, we will make it
         into a probability distribution by append (p, 1-p) to it.
         """
-        # Expand static to match batch size if needed
-        if static is not None:
-            batch_size = x.shape[0]
-            if len(static.shape) == 1:  # If static is 1D
-                static = static[0].repeat(batch_size)  # Take first value and repeat
-            else:  # If static is already batched
-                static = static[0].repeat(batch_size)  # Take first value and repeat
 
-        p = self.base_model.predict(
-            x,
-            mask,
-            None,
-            static,  # Use static as age
-            timesteps=timesteps,
-            return_all=False,
-        )
+        p = self.base_model.predict(x, mask, timesteps, return_all=False)
         if self.base_model.num_states == 1:
             prob_distribution = torch.cat((1 - p, p), dim=1)
             return prob_distribution
@@ -204,11 +190,7 @@ class FITExplainer(BaseExplainer):
         score = np.zeros(list(x.shape))  # Will be B x T x F
 
         # Handle t=0 using appropriate imputation strategy
-        p_y_t = self._model_predict(
-            x[:, :1, :],  # Changed indexing order
-            mask[:, :1, :] if mask is not None else None,  # Changed indexing order
-            timesteps[:, :1],
-        )
+        p_y_t = self._model_predict(x[:, :1, :], mask[:, :1, :], timesteps[:, :1])
 
         for i in range(n_features):
             # Create baseline for t=0 using counterfactuals
@@ -236,11 +218,7 @@ class FITExplainer(BaseExplainer):
             time_hat = timesteps[:, :1].unsqueeze(0).repeat(self.n_samples, 1, 1)
             time_hat = time_hat.reshape(-1, 1)
 
-            y_hat_t = self._model_predict(
-                x_hat,
-                mask_hat,
-                time_hat,
-            )
+            y_hat_t = self._model_predict(x_hat, mask_hat, time_hat)
             y_hat_t = y_hat_t.reshape(self.n_samples, batch_size, y_hat_t.shape[-1])
 
             p_y_t_expanded = p_y_t.unsqueeze(0).expand(self.n_samples, -1, -1)
@@ -258,17 +236,9 @@ class FITExplainer(BaseExplainer):
         # Original attribution for t > 0
         for t in range(1, t_len):
             p_y_t = self._model_predict(
-                x[:, : t + 1, :],  # Changed indexing order
-                (
-                    mask[:, : t + 1, :] if mask is not None else None
-                ),  # Changed indexing order
-                timesteps[:, : t + 1],
+                x[:, : t + 1, :], mask[:, : t + 1, :], timesteps[:, : t + 1]
             )
-            p_tm1 = self._model_predict(
-                x[:, :t, :],  # Changed indexing order
-                mask[:, :t, :] if mask is not None else None,  # Changed indexing order
-                timesteps[:, :t],
-            )
+            p_tm1 = self._model_predict(x[:, :t, :], mask[:, :t, :], timesteps[:, :t])
 
             for i in range(n_features):
                 counterfactuals = self._generate_counterfactuals(

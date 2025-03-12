@@ -643,7 +643,7 @@ def visualize_per_sample_attribution(
 
             # Add vertical reference lines
             plt.axvline(
-                base_value, 0, 1, color="gray", linestyle="--", linewidth=0.5, zorder=-1
+                base_value, -1, 1, color="gray", linestyle="--", linewidth=0.5, zorder=-1
             )
             plt.axvline(
                 predictions[t, sample_idx],
@@ -677,7 +677,7 @@ def visualize_per_sample_attribution(
             title_time = last_observed_time if last_observed_time != -1 else t - 1
             print(f"{last_observed_time=} {t=}")
             plt.title(
-                f"MAES: {base_value:.2f} → {predictions[t, sample_idx]:.2f} (Timestep = {t}) Difference = {pred_diff:+.2f}",
+                f"Score: {base_value:.2f} → {predictions[t, sample_idx]:.2f} (Timestep = {t}) Difference = {pred_diff:+.2f}",
                 fontproperties=times_new_roman_title,
             )
 

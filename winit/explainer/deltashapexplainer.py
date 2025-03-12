@@ -13,18 +13,23 @@ from captum.attr import GradientShap
 # from captum.attr import GradientShap, ShapleyValueSampling
 from captum.attr._utils.attribution import PerturbationAttribution
 from captum._utils.typing import BaselineType, TargetType, TensorOrTupleOfTensorsGeneric
+from captum.log import log_usage
 from captum._utils.common import (
     _expand_additional_forward_args,
     _expand_target,
     _format_additional_forward_args,
     _format_output,
     _format_tensor_into_tuples,
+    _is_tuple,
+)
+from captum._utils.progress import progress
+from captum.attr._utils.common import (
     _find_output_mode_and_verify,
     _format_input_baseline,
     _tensorize_baseline,
-    _is_tuple,
 )
 
+from winit.models import TorchModel
 from winit.explainer.explainers import BaseExplainer
 
 
@@ -159,7 +164,8 @@ class DeltaShapExplainer(BaseExplainer):
         last_data, rest_data = data[:, -1, :].unsqueeze(1), data[:, :-1, :]
         last_mask, rest_mask = mask[:, -1, :].unsqueeze(1), mask[:, :-1, :]
 
-        last_baseline, last_baseline_mask = self.create_baseline(last_data, last_mask)
+        baseline, _ = self.create_baseline(data, mask)
+        last_baseline = baseline[:, -1, :].unsqueeze(1)
         attribution = self.explainer.attribute(
             last_data,
             baselines=last_baseline,

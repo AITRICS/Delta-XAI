@@ -255,7 +255,7 @@ def get_args():
         default=-1,
         help="Number of samples in generating masked features in WinIT",
     )
-    parser.add_argument("--top_p", type=float, default=0)
+    parser.add_argument("--top_p", type=float, default=0.2)
 
     # carryforward_args
     parser.add_argument(
@@ -283,13 +283,13 @@ def get_args():
     parser.add_argument(
         "--top",
         type=int,
-        default=50,
+        default=10,
         help="Number of top X observations to mask per time series",
     )
     parser.add_argument(
         "--toppc",
         type=float,
-        default=0.05,
+        default=0.2,
         help="Percentage of top observations to mask in all time series.",
     )
     parser.add_argument(

@@ -534,7 +534,7 @@ class FOExplainer(BaseExplainer):
             .unsqueeze(0)
             .repeat(batch_size, 1)
         )
-        for t in range(1, t_len):
+        for t in range(t_len):
             # Fixed order of arguments: x, mask, delta, static, timesteps
             p_y_t = self.base_model.predict(
                 x[:, : t + 1, :],
@@ -548,14 +548,15 @@ class FOExplainer(BaseExplainer):
                 if self.config.baseline_type == BaselineType.CARRY_FORWARD:
                     if t == 0:
                         # Set first timestep to normal/median value for this feature
-                        feature_name = [k for k, v in FEATURE_MAP.items() if v == i][0]
-                        x_hat[:, t, i] = NORMAL_VALUE[feature_name]
-                        mask_hat[:, t, i] = 1  # Value exists
+                        # feature_name = [k for k, v in FEATURE_MAP.items() if v == i][0]
+                        # x_hat[:, t, i] = NORMAL_VALUE[feature_name]
+                        x_hat[:, t, i] = 0
+                        mask_hat[:, t, i] = 0  # Value exists
                     else:
                         x_hat[:, t, i] = x_hat[:, t, i - 1]
                         mask_hat[:, t, i] = mask_hat[:, t, i - 1]
                 else:
-                    x_hat[:, t, i] = torch.zeros_like(x_hat[:, t, i])
+                    x_hat[:, t, i] = 0
                     mask_hat[:, t, i] = 0  # Value doesn't exist
 
                 y_hat_t = self.base_model.predict(
@@ -605,7 +606,7 @@ class AFOExplainer(BaseExplainer):
             .unsqueeze(0)
             .repeat(batch_size, 1)
         )
-        for t in range(1, t_len):
+        for t in range(t_len):
             p_y_t = self.base_model.predict(
                 x[:, : t + 1, :],
                 mask[:, : t + 1, :],
@@ -618,9 +619,10 @@ class AFOExplainer(BaseExplainer):
                 if self.config.baseline_type == BaselineType.CARRY_FORWARD:
                     if t == 0:
                         # Set first timestep to normal/median value for this feature
-                        feature_name = [k for k, v in FEATURE_MAP.items() if v == i][0]
-                        x_hat[:, t, i] = NORMAL_VALUE[feature_name]
-                        mask_hat[:, t, i] = 1  # Value exists
+                        # feature_name = [k for k, v in FEATURE_MAP.items() if v == i][0]
+                        # x_hat[:, t, i] = NORMAL_VALUE[feature_name]
+                        x_hat[:, t, i] = 0
+                        mask_hat[:, t, i] = 0  # Value exists
                     else:
                         # Carry forward the previous value
                         x_hat[:, t, i] = x_hat[:, t, i - 1]
@@ -681,6 +683,11 @@ class ShapleyValueTimeExplainer(BaseExplainer):
 
         assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
 
+        timesteps = (
+            torch.linspace(0, 1, t_len, device=x.device)
+            .unsqueeze(0)
+            .repeat(x.shape[0], 1)
+        )
         # Calculate attribution for each timestep
         for t in range(t_len):
             x_hat = x.clone()
@@ -689,8 +696,9 @@ class ShapleyValueTimeExplainer(BaseExplainer):
                 if self.config.baseline_type == BaselineType.CARRY_FORWARD:
                     if t == 0:
                         # Set first timestep to normal/median value for this feature
-                        feature_name = [k for k, v in FEATURE_MAP.items() if v == i][0]
-                        x_hat[:, t, i] = NORMAL_VALUE[feature_name]
+                        # feature_name = [k for k, v in FEATURE_MAP.items() if v == i][0]
+                        # x_hat[:, t, i] = NORMAL_VALUE[feature_name]
+                        x_hat[:, t, i] = 0
                         mask_hat[:, t, i] = 1  # Value exists
                     else:
                         x_hat[:, t, i] = x_hat[:, t, i - 1]
@@ -705,6 +713,7 @@ class ShapleyValueTimeExplainer(BaseExplainer):
                 baselines=x_hat[:, : t + 1, :],
                 additional_forward_args=(
                     mask[:, : t + 1, :],
+                    timesteps[:, : t + 1],
                 ),
                 show_progress=False,
             )
@@ -754,6 +763,11 @@ class DeepLiftTimeExplainer(BaseExplainer):
 
         assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
 
+        timesteps = (
+            torch.linspace(0, 1, t_len, device=x.device)
+            .unsqueeze(0)
+            .repeat(x.shape[0], 1)
+        )
         for t in range(t_len):
             x_hat = x.clone()
             mask_hat = mask.clone()
@@ -761,8 +775,9 @@ class DeepLiftTimeExplainer(BaseExplainer):
                 if self.config.baseline_type == BaselineType.CARRY_FORWARD:
                     if t == 0:
                         # Set first timestep to normal/median value for this feature
-                        feature_name = [k for k, v in FEATURE_MAP.items() if v == i][0]
-                        x_hat[:, t, i] = NORMAL_VALUE[feature_name]
+                        # feature_name = [k for k, v in FEATURE_MAP.items() if v == i][0]
+                        # x_hat[:, t, i] = NORMAL_VALUE[feature_name]
+                        x_hat[:, t, i] = 0
                         mask_hat[:, t, i] = 1  # Value exists
                     else:
                         x_hat[:, t, i] = x_hat[:, t, i - 1]
@@ -776,6 +791,7 @@ class DeepLiftTimeExplainer(BaseExplainer):
                 baselines=x_hat[:, : t + 1, :],
                 additional_forward_args=(
                     mask[:, : t + 1, :],
+                    timesteps[:, : t + 1],
                 ),
             )
             score[:, t, :] = timestep_score.detach().cpu().numpy()[:, -1, :]
@@ -814,6 +830,11 @@ class IGTimeExplainer(BaseExplainer):
 
         assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
 
+        timesteps = (
+            torch.linspace(0, 1, t_len, device=x.device)
+            .unsqueeze(0)
+            .repeat(x.shape[0], 1)
+        )
         # Calculate attribution for each timestep
         for t in range(t_len):
             x_hat = x.clone()
@@ -822,8 +843,9 @@ class IGTimeExplainer(BaseExplainer):
                 if self.config.baseline_type == BaselineType.CARRY_FORWARD:
                     if t == 0:
                         # Set first timestep to normal/median value for this feature
-                        feature_name = [k for k, v in FEATURE_MAP.items() if v == i][0]
-                        x_hat[:, t, i] = NORMAL_VALUE[feature_name]
+                        # feature_name = [k for k, v in FEATURE_MAP.items() if v == i][0]
+                        # x_hat[:, t, i] = NORMAL_VALUE[feature_name]
+                        x_hat[:, t, i] = 0
                         mask_hat[:, t, i] = 1  # Value exists
                     else:
                         x_hat[:, t, i] = x_hat[:, t, i - 1]
@@ -838,6 +860,7 @@ class IGTimeExplainer(BaseExplainer):
                 baselines=x_hat[:, : t + 1, :],
                 additional_forward_args=(
                     mask[:, : t + 1, :],
+                    timesteps[:, : t + 1],
                 ),
             )
             score[:, t, :] = timestep_score.detach().cpu().numpy()[:, -1, :]

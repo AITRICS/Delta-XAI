@@ -149,7 +149,12 @@ class WinITExplainer(BaseExplainer):
             self.log.warning(f"kwargs is not empty. Unused kwargs={kwargs}")
 
     def _model_predict(self, x, mask=None, timesteps=None):
-        p = self.base_model.predict(x, mask, timesteps)
+        """
+        Run predict on base model. If the output is binary, i.e. num_class = 1, we will make it
+        into a probability distribution by append (p, 1-p) to it.
+        """
+
+        p = self.base_model.predict(x, mask, timesteps, return_all=False)
         if self.base_model.num_states == 1:
             prob_distribution = torch.cat((1 - p, p), dim=1)
             return prob_distribution
@@ -180,7 +185,7 @@ class WinITExplainer(BaseExplainer):
 
             scores = []
             x_first = x[:, 0:1, :]
-            p_y = self._model_predict(x_first, mask[:, 0:1, :] if mask is not None else None, timesteps[:, 0:1])
+            p_y = self._model_predict(x_first, mask[:, 0:1, :], timesteps[:, 0:1])
 
             first_score = np.zeros((batch_size, num_features, self.window_size))
             for f in range(num_features):

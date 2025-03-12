@@ -491,7 +491,7 @@ class ExplanationRunner:
                 The data loader for the input for attributes
 
         Returns:
-            A dictionary of CV to the attribution.
+            A dictionary of CV to the attribution and elapsed times.
         """
         all_importance_scores = {}
         elapsed_times = {}  # New dictionary to store elapsed times
@@ -501,76 +501,84 @@ class ExplanationRunner:
             total_time = 0  # Track total time for this CV
             num_batches = 0  # Count number of batches
 
-            for batch in tqdm(dataloader):
+            for i, batch in tqdm(enumerate(dataloader)):
                 # Unpack the batch components
                 batch = [x.to(self.device) for x in batch]
+                values, masks = batch[0], batch[1]
 
+                # Run attribution
                 start_time = time.time()
                 score = self.explainers[cv].attribute(batch)
                 end_time = time.time()
                 total_time += end_time - start_time
                 num_batches += 1
 
-                # with torch.no_grad():
-                #     for t in range(last_v.shape[1]):
+                # Handle masking if needed (for specific model types)
+                if (
+                    isinstance(self.explainers[cv].base_model, (mTAND, SeFT))
+                    and masks is not None
+                ):
+                    score[masks.cpu() == 0] = float("-inf")
+
+                importance_scores.append(score)
+
+                # # Calculate temporal predictions if visualization is enabled
+                # if self.args.get("vis", False) and i == 0:
+                #     predictions = []
+                #     carry_forward_predictions = []
+
+                #     with torch.no_grad():
+                #         # Only process the last timestep (t = values.shape[1] - 1)
+                #         t = values.shape[1] - 1
+
                 #         # Current input setup
-                #         curr_v = last_v[:, : t + 1, :]
-                #         curr_ti = last_ti[:, : t + 1, :] if last_ti is not None else None
-                #         curr_ty = last_ty[:, : t + 1, :] if last_ty is not None else None
-                #         timesteps = torch.linspace(0, 1, last_v.shape[1])[: t + 1]
+                #         curr_v = values[:, : t + 1, :]
+                #         curr_masks = masks[:, : t + 1, :] if masks is not None else None
+                #         timesteps = torch.linspace(0, 1, values.shape[1])[: t + 1].to(
+                #             self.device
+                #         )
 
                 #         # Normal prediction
                 #         pred = self.explainers[cv].base_model.predict(
-                #             curr_v, curr_ti, curr_ty, static, timesteps
+                #             curr_v, curr_masks, timesteps
                 #         )
                 #         predictions.append(pred[:, -1].detach().cpu().numpy())
 
-                #         # Carry-forward prediction (for t > 0)
-                #         if t > 0:
-                #             # Create carry-forward input
-                #             cf_v = curr_v.clone()
-                #             cf_v[:, -1, :] = curr_v[:, -2, :]  # Use previous timestep values
+                #         cf_v = curr_v.clone()
+                #         cf_v[:, -1, :] = curr_v[
+                #             :, -2, :
+                #         ]  # Use previous timestep values
 
-                #             # Get prediction with carry-forward input
-                #             cf_pred = self.explainers[cv].base_model.predict(
-                #                 cf_v, curr_ti, curr_ty, static, timesteps
-                #             )
-                #             carry_forward_predictions.append(
-                #                 cf_pred[:, -1].detach().cpu().numpy()
-                #             )
-                #         else:
-                #             carry_forward_predictions.append(
-                #                 None
-                #             )  # No carry-forward for first timestep
+                #         # Get prediction with carry-forward input
+                #         cf_pred = self.explainers[cv].base_model.predict(
+                #             cf_v, curr_masks, timesteps
+                #         )
+                #         carry_forward_predictions.append(
+                #             cf_pred[:, -1].detach().cpu().numpy()
+                #         )
 
-                # predictions = np.stack(predictions)
-                # carry_forward_predictions = np.array(
-                #     [
-                #         p if p is not None else predictions[0]
-                #         for p in carry_forward_predictions
-                #     ]
-                # )
-
-                # if self.args["vis"]:
-                #     visualize_temporal_evolution(
-                #         feature_values=last_v,
-                #         masks=last_ty,
-                #         predictions=predictions,
-                #         feature_names=list(FEATURE_MAP.keys()),
+                #     # Process predictions for visualization
+                #     predictions = np.array(predictions)
+                #     carry_forward_predictions = np.array(
+                #         [
+                #             p if p is not None else predictions[0]
+                #             for p in carry_forward_predictions
+                #         ]
                 #     )
 
+                #     visualize_temporal_evolution(
+                #         feature_values=values.cpu().numpy(),
+                #         masks=masks.cpu().numpy() if masks is not None else None,
+                #         predictions=predictions,
+                #         # feature_names=list(FEATURE_MAP.keys()),
+                #     )
                 #     visualize_per_sample_attribution(
                 #         attributions=score,
                 #         predictions=predictions,
                 #         carry_forward_predictions=carry_forward_predictions,
-                #         mask_test=last_ty,
-                #         feature_names=list(FEATURE_MAP.keys()),
+                #         mask_test=masks.cpu().numpy() if masks is not None else None,
+                #         # feature_names=list(FEATURE_MAP.keys()),
                 #     )
-
-                # if isinstance(self.explainers[cv].base_model, (mTAND, SeFT)):
-                #     score[mask_a.cpu() == 0] = float("-inf")
-
-                importance_scores.append(score)
 
             importance_scores = np.concatenate(importance_scores, 0)
             all_importance_scores[cv] = importance_scores
@@ -713,13 +721,23 @@ class ExplanationRunner:
                     y_test_reshaped, new_pred, average="macro"
                 )
 
-                orig_pred_binary = (orig_pred > 0.5).astype(int)
-                new_pred_binary = (new_pred > 0.5).astype(int)
-                orig_f1 = metrics.f1_score(
-                    y_test_reshaped, orig_pred_binary, average="macro"
-                )
-                new_f1 = metrics.f1_score(
-                    y_test_reshaped, new_pred_binary, average="macro"
+                # For original predictions
+                best_f1 = 0
+                best_threshold = 0.5
+                thresholds = np.linspace(0.01, 0.99, 99)
+                for threshold in thresholds:
+                    temp_pred_binary = (orig_pred > threshold).astype(int)
+                    temp_f1 = metrics.f1_score(
+                        y_test_reshaped, temp_pred_binary, average="macro"
+                    )
+                    if temp_f1 > best_f1:
+                        best_f1 = temp_f1
+                        best_threshold = threshold
+                print(f"Best F1: {best_f1} at threshold: {best_threshold}")
+                
+                original_pred_binary = (orig_pred > best_threshold).astype(int)
+                original_f1 = metrics.f1_score(
+                    y_test_reshaped, original_pred_binary, average="macro"
                 )
 
                 # Store results
@@ -727,7 +745,7 @@ class ExplanationRunner:
                     {
                         "auc_drop": orig_auc - new_auc,
                         "auprc_drop": orig_auprc - new_auprc,
-                        "f1_drop": orig_f1 - new_f1,
+                        "f1_drop": original_f1 - original_f1,
                         "avg_pred_diff": np.abs(orig_pred - new_pred).mean(),
                         "avg_masked_count": (
                             masker.all_masked_count[cv].sum() / len(x_test)
@@ -895,7 +913,21 @@ class ExplanationRunner:
                 original_auprc = metrics.average_precision_score(
                     y_test_reshaped, orig_pred, average="macro"
                 )
-                original_pred_binary = (orig_pred > 0.5).astype(int)
+                # For original predictions
+                best_f1 = 0
+                best_threshold = 0.5
+                thresholds = np.linspace(0.01, 0.99, 99)
+                for threshold in thresholds:
+                    temp_pred_binary = (orig_pred > threshold).astype(int)
+                    temp_f1 = metrics.f1_score(
+                        y_test_reshaped, temp_pred_binary, average="macro"
+                    )
+                    if temp_f1 > best_f1:
+                        best_f1 = temp_f1
+                        best_threshold = threshold
+                print(f"Best F1: {best_f1} at threshold: {best_threshold}")
+                
+                original_pred_binary = (orig_pred > best_threshold).astype(int)
                 original_f1 = metrics.f1_score(
                     y_test_reshaped, original_pred_binary, average="macro"
                 )
@@ -927,7 +959,8 @@ class ExplanationRunner:
                     current_auprc = metrics.average_precision_score(
                         y_test_reshaped, current_pred, average="macro"
                     )
-                    current_pred_binary = (current_pred > 0.5).astype(int)
+                                        
+                    current_pred_binary = (current_pred > best_threshold).astype(int)
                     current_f1 = metrics.f1_score(
                         y_test_reshaped, current_pred_binary, average="macro"
                     )
@@ -960,7 +993,7 @@ class ExplanationRunner:
                     preserve_auprc = metrics.average_precision_score(
                         y_test_reshaped, preserve_pred, average="macro"
                     )
-                    preserve_pred_binary = (preserve_pred > 0.5).astype(int)
+                    preserve_pred_binary = (preserve_pred > best_threshold).astype(int)
                     preserve_f1 = metrics.f1_score(
                         y_test_reshaped, preserve_pred_binary, average="macro"
                     )

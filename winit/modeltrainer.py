@@ -473,7 +473,7 @@ class ModelTrainer:
             )
 
             # Find optimal cutoff for F1 score
-            thresholds = np.arange(0.1, 1.0, 0.1)
+            thresholds = np.linspace(0.01, 0.99, 99)
             f1_scores = []
             for threshold in thresholds:
                 preds = (all_probs.reshape(-1) >= threshold).astype(int)
