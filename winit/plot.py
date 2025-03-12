@@ -39,7 +39,6 @@ class BoxPlotter:
         aggregate_method: str,
         x_test: np.ndarray,
         mask_test: np.ndarray,
-        static_test: np.ndarray,
         new_xs: Dict[int, np.ndarray],
         new_masks: Dict[int, np.ndarray],
         importance_masks: Dict[int, np.ndarray],
@@ -64,7 +63,6 @@ class BoxPlotter:
         importances = {cv: safe_transpose(importances[cv]) for cv in importances}
         x_test = safe_transpose(x_test)
         mask_test = safe_transpose(mask_test)
-        static_test = safe_transpose(static_test) if static_test is not None else None
         new_xs = {cv: safe_transpose(new_xs[cv]) for cv in new_xs}
         new_masks = {cv: safe_transpose(new_masks[cv]) for cv in new_masks}
         importance_masks = {cv: safe_transpose(importance_masks[cv]) for cv in importance_masks}
@@ -90,19 +88,14 @@ class BoxPlotter:
 
             for i in range(self.num_to_plot):
                 try:
-                    # Convert tensors to numpy arrays if needed
-                    if torch.is_tensor(y_test[i]):
-                        label_val = float(y_test[i].cpu().numpy())
-                    else:
-                        label_val = float(y_test[i])
-
-                    if torch.is_tensor(orig_preds[cv][i]):
-                        orig_pred_val = float(orig_preds[cv][i].cpu().numpy())
+                    # Get label value
+                    label_val = float(y_test[i])
+                    if isinstance(orig_preds[cv], (int, float, np.number)):
+                        orig_pred_val = float(orig_preds[cv])
                     else:
                         orig_pred_val = float(orig_preds[cv][i])
-
-                    if torch.is_tensor(new_preds[cv][i]):
-                        new_pred_val = float(new_preds[cv][i].cpu().numpy())
+                    if isinstance(new_preds[cv], (int, float, np.number)):
+                        new_pred_val = float(new_preds[cv])
                     else:
                         new_pred_val = float(new_preds[cv][i])
 
@@ -111,9 +104,7 @@ class BoxPlotter:
 
                     # Main title with Times New Roman font
                     title_text = f"Sample {i} (Label: {label_val:.0f}, Original Pred: {orig_pred_val:.3f}, Masked Pred: {new_pred_val:.3f})"
-                    fig.suptitle(
-                        title_text, fontproperties=times_new_roman_title, y=0.95
-                    )
+                    fig.suptitle(title_text, fontproperties=times_new_roman_title, y=0.95)
 
                     # Function to add calibrated indices with Times New Roman font
                     def add_calibrated_indices(ax, data):
@@ -132,27 +123,6 @@ class BoxPlotter:
                             # rotation=90,
                         )
                         ax.tick_params(axis="both", which="major", length=0)
-
-                    # Print featurewise values for x_test and mask_test
-                    # print("\nFeaturewise x_test values:")
-                    # for f in range(x_test[i].shape[0]):  # Iterate over features
-                    #     print(f"Feature {f}:", end=" ")
-                    #     for t in range(x_test[i].shape[1]):  # Iterate over time steps
-                    #         val = x_test[i][f,t]
-                    #         if torch.is_tensor(val):
-                    #             val = val.item()
-                    #         print(f"{val:.3f}", end=" ")
-                    #     print()
-
-                    # print("\nFeaturewise mask_test values:")
-                    # for f in range(mask_test[i].shape[0]):  # Iterate over features
-                    #     print(f"Feature {f}:", end=" ")
-                    #     for t in range(mask_test[i].shape[1]):  # Iterate over time steps
-                    #         val = mask_test[i][f,t]
-                    #         if torch.is_tensor(val):
-                    #             val = val.item()
-                    #         print(f"{val:.3f}", end=" ")
-                    #     print()
 
                     # Plot configurations
                     plot_configs = [
@@ -1150,17 +1120,6 @@ def visualize_temporal_evolution(
 #     # ):
 #     #     sample_dir = os.path.join(save_dir, f"sample_{pids[i]}")
 #     #     os.makedirs(sample_dir, exist_ok=True)
-
-#     #     preds, prev_preds, delayed, attributions, n_preds = (
-#     #         np.array(preds),
-#     #         np.array(prev_preds),
-#     #         np.array(delayed),
-#     #         np.array(attributions),
-#     #         np.array(n_preds),
-#     #     )
-
-#     #     print(f"\nProcessing sample {pids[i]}:")
-#     #     print(f"Number of prediction points: {n_preds}")
 
 #     #     # import pdb; pdb.set_trace()
 

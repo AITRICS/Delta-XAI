@@ -459,6 +459,147 @@ class SimulatedSpike(SimulatedData):
         return "spike"
 
 
+class Mimic3o(WinITDataset):
+    def __init__(
+        self,
+        args,
+        data_path,
+        batch_size=100,
+        testbs=None,
+        deterministic=False,
+        cv_to_use=None,
+        seed=None
+    ):
+        super().__init__(
+            data_path=data_path,
+            batch_size=batch_size,
+            testbs=testbs,
+            deterministic=deterministic,
+            cv_to_use=cv_to_use,
+            seed=seed,
+        )
+        self.args = args
+        self.feature_size = 42
+        self.num_timesteps = 48
+
+    def __len__(self):
+        return len(self._data_list)
+
+    def __getitem__(self, index):
+        pid = self._pid_list[index]
+        label = self._label_list[index]
+        data = self._data_list[index]
+        return pid, data, label
+
+    @property
+    def num_classes(self) -> int:
+        return 1
+
+    @property
+    def data_type(self) -> str:
+        return "mimic3o"
+
+    def get_name(self) -> str:
+        return "mimic3o"
+
+    def load_data(self):
+        # Load data from pickle file
+        mini_data_path = os.path.join(self.data_path, "mini_dataset.pkl")
+        if os.path.exists(mini_data_path):
+            with open(mini_data_path, 'rb') as f:
+                test_data_pkl = pickle.load(f)
+        else:
+            with open(os.path.join(self.data_path, "test.pkl"), 'rb') as _f:
+                test_data_pkl = pickle.load(_f)
+
+            pids = np.array(test_data_pkl['pid'])
+            data = np.array(test_data_pkl['data'])
+            mask = np.array(test_data_pkl['mask'])
+            labels = np.array(test_data_pkl['label'])
+
+            positive_indices = np.where(labels == 1)[0][:10]
+            negative_indices = np.where(labels == 0)[0][:10]
+            selected_indices = np.concatenate((positive_indices, negative_indices))
+
+            mini_data = {
+                'pid': pids[selected_indices],
+                'data': data[selected_indices],
+                'mask': mask[selected_indices],
+                'label': labels[selected_indices],
+            }            
+            with open(mini_data_path, 'wb') as f:
+                pickle.dump(mini_data, f)
+            test_data_pkl = mini_data
+
+        # Extract data from pickle
+        test_pid_list = test_data_pkl['pid']
+        test_data_list = np.array(test_data_pkl['data'])
+        test_mask_list = np.array(test_data_pkl['mask'])
+        test_label_list = np.array(test_data_pkl['label'])
+        self.test_loader = DataLoader(
+            TensorDataset(torch.Tensor(test_data_list), torch.Tensor(test_mask_list), torch.Tensor(test_label_list)),
+            batch_size=self.testbs if self.testbs is not None else len(test_data_list),
+            shuffle=False
+        )
+
+        if "afo" in self.args.get("explainer", []):
+            # Load training data from train.pkl
+            train_path = os.path.join(self.data_path, "train.pkl")
+            with open(train_path, 'rb') as f:
+                train_data_pkl = pickle.load(f)
+
+            # Extract training data
+            train_data = np.array(train_data_pkl['data'])
+            train_mask = np.array(train_data_pkl['mask'])
+            train_labels = np.array(train_data_pkl['label'])
+            self.train_loaders = [
+                DataLoader(
+                    TensorDataset(torch.Tensor(train_data), torch.Tensor(train_mask), torch.Tensor(train_labels)),
+                    batch_size=self.batch_size,
+                    shuffle=False
+                )
+            ]
+        else:
+            self.train_loaders = None        
+        self.valid_loaders = None
+
+
+class Physionet19(Mimic3o):
+    """
+    Physionet19 dataset class that inherits from Mimic3o since they share the same structure.
+    Only overrides necessary attributes and methods.
+    """
+    def __init__(
+        self,
+        args,
+        data_path,
+        batch_size=100,
+        testbs=None,
+        deterministic=False,
+        cv_to_use=None,
+        seed=None
+    ):
+        super().__init__(
+            args,
+            data_path=data_path,
+            batch_size=batch_size,
+            testbs=testbs,
+            deterministic=deterministic,
+            cv_to_use=cv_to_use,
+            seed=seed,
+        )
+        # Override feature size and timesteps if different from Mimic3o
+        self.feature_size = 40  # Update if different
+        self.num_timesteps = 48  # Update if different
+
+    @property
+    def data_type(self) -> str:
+        return "physionet19"
+
+    def get_name(self) -> str:
+        return "physionet19"
+
+
 class VitalCareData(abc.ABC):
     def __init__(
         self,
@@ -533,9 +674,6 @@ class VitalCareData(abc.ABC):
             with open(test_path, "rb") as f:
                 test_dicts.append(pickle.load(f))
 
-        # Initialize arrays with known sizes
-        num_samples = sum(len(test_dict["pid"]) for test_dict in test_dicts[:5])
-
         # Initialize arrays for raw data
         all_pids = []
         all_last_v = []
@@ -548,8 +686,8 @@ class VitalCareData(abc.ABC):
         all_ages = []
 
         for i, test_dict in enumerate(test_dicts):
-            if i >= 5:
-                break
+            # if i >= 5:
+            #     break
 
             # Extend lists with data
             all_pids.extend(test_dict["pid"])
@@ -571,18 +709,18 @@ class VitalCareData(abc.ABC):
         all_rest_ty = torch.tensor(np.array(all_rest_ty))
 
         # Convert raw data to processed arrays using convert2arr
-        data_a, data_b, mask_a, mask_b = self.convert2arr(
+        data_curr, data_prev, mask_curr, mask_prev = self.convert2arr(
             all_last_v, all_last_ti, all_last_ty, all_rest_v, all_rest_ti, all_rest_ty
         )
 
         # Create test TensorDataset with the masks from convert2arr
         test_dataset = TensorDataset(
-            data_b,  # Current data
-            mask_b,  # Current data mask from convert2arr
-            data_a,  # Previous data
-            mask_a,  # Previous data mask from convert2arr
-            torch.tensor(all_labels, dtype=torch.float32),  # Labels as float32
+            data_curr,  # Current data
+            data_prev,  # Previous data
+            mask_curr,  # Current data mask from convert2arr
+            mask_prev,  # Previous data mask from convert2arr
             torch.tensor(all_ages, dtype=torch.float32),  # Static features (age)
+            torch.tensor(all_labels, dtype=torch.float32),  # Labels as float32
         )
 
         # Create test loader
@@ -618,10 +756,11 @@ class VitalCareData(abc.ABC):
 
     def convert2arr(self, last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty):
         batch_size = len(last_v)
-        data_a = np.zeros((batch_size, 49, 18))
-        data_b = np.zeros((batch_size, 49, 18))
-        mask_a = np.zeros((batch_size, 49, 18))  # Mask for data_a
-        mask_b = np.zeros((batch_size, 49, 18))  # Mask for data_b
+
+        data_curr = np.zeros((batch_size, 49, 18))
+        data_prev = np.zeros((batch_size, 49, 18))
+        mask_curr = np.zeros((batch_size, 49, 18))
+        mask_prev = np.zeros((batch_size, 49, 18))
 
         for idx in range(batch_size):
             lv, lti, lty = last_v[idx], last_ti[idx], last_ty[idx]
@@ -703,14 +842,15 @@ class VitalCareData(abc.ABC):
                 pre_arr[:, i + 5][np.isnan(pre_arr[:, i + 5])] = v
                 post_arr[:, i + 5][np.isnan(post_arr[:, i + 5])] = v
 
-            data_a[idx] = pre_arr
-            data_b[idx] = post_arr
-            mask_a[idx] = pre_mask
-            mask_b[idx] = post_mask
+            data_curr[idx] = post_arr
+            data_prev[idx] = pre_arr
+            mask_curr[idx] = post_mask
+            mask_prev[idx] = pre_mask
 
-        data_a = torch.tensor(data_a, dtype=torch.float32).to(self.device)
-        data_b = torch.tensor(data_b, dtype=torch.float32).to(self.device)
-        mask_a = torch.tensor(mask_a, dtype=torch.float32).to(self.device)
-        mask_b = torch.tensor(mask_b, dtype=torch.float32).to(self.device)
+        data_prev = torch.tensor(data_prev, dtype=torch.float32).to(self.device)
+        data_curr = torch.tensor(data_curr, dtype=torch.float32).to(self.device)
+        mask_prev = torch.tensor(mask_prev, dtype=torch.float32).to(self.device)
+        mask_curr = torch.tensor(mask_curr, dtype=torch.float32).to(self.device)
 
-        return data_a, data_b, mask_a, mask_b
+        # return mask_prev, data_prev, mask_curr, data_curr
+        return data_curr, data_prev, mask_curr, mask_prev

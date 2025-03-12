@@ -22,17 +22,19 @@ from winit.explainer.explainers import (
     BaselineType,
     BaseExplainer,
     MockExplainer,
+    RandomExplainer,
+    LIMEExplainer,
     IGExplainer,
     DeepLiftExplainer,
+    ShapExplainer,
+    KernelShapExplainer,
+    DeepLiftShapExplainer,
+    GradientShapExplainer,
     FOExplainer,
     AFOExplainer,
-    LIMEExplainer,
-    KernelShapExplainer,
-    ShapleyValueExplainer,
     ShapleyValueTimeExplainer,
     DeepLiftTimeExplainer,
     IGTimeExplainer,
-    ShapleyValueSamplingExplainer,
 )
 from winit.explainer.generator.generator import GeneratorTrainingResults
 from winit.explainer.fitexplainers import FITExplainer
@@ -83,10 +85,14 @@ class ExplanationRunner:
         self.device = device
         self.out_path = out_path
         self.ckpt_path = ckpt_path
+        print(f"{self.ckpt_path=}")
         self.plot_path = plot_path
-        self.out_path.mkdir(parents=True, exist_ok=True)
-        self.ckpt_path.mkdir(parents=True, exist_ok=True)
-        self.plot_path.mkdir(parents=True, exist_ok=True)
+        # if not self.out_path.exists() and not self.out_path.is_file():
+        #     self.out_path.mkdir(parents=True, exist_ok=True)
+        # if not self.ckpt_path.exists() and not self.ckpt_path.is_file():
+        #     self.ckpt_path.mkdir(parents=True, exist_ok=True)
+        # if not self.plot_path.exists() and not self.plot_path.is_file():
+        #     self.plot_path.mkdir(parents=True, exist_ok=True)
         self.log = logging.getLogger(ExplanationRunner.__name__)
 
         self.model_trainers: ModelTrainerWithCv | None = None
@@ -206,34 +212,20 @@ class ExplanationRunner:
             self.log.info(f"Optimal cutoff for CV {cv} = {cutoff:.4f}")
         return optimal_cutoff_dict
 
-    def create_dataloader(
-        self, x, mask, prev_x, prev_mask, label, static, batch_size=32
-    ):
-        """Create a DataLoader from input tensors."""
-        # import pdb; pdb.set_trace()
-        dataset = TensorDataset(x, mask, prev_x, prev_mask, label, static)
-        return DataLoader(dataset, batch_size=batch_size, shuffle=False)
-
     def run_inference(
         self,
         dataloader: DataLoader,
-        with_activation: bool = True,
-        return_all: bool = True,
     ) -> Dict[int, np.ndarray]:
         """
         Run inference using a dataloader.
 
         Args:
             dataloader: DataLoader containing the data
-            with_activation: Whether activation should be used
-            return_all: Whether return all timesteps or last one
 
         Returns:
             Dictionary of CV to numpy arrays of predictions
         """
-        return self.model_trainers.run_inference(
-            dataloader, with_activation, return_all
-        )
+        return self.model_trainers.run_inference(dataloader)
 
     def clean_up(self, clean_importance=True, clean_explainer=True, clean_model=False):
         """
@@ -335,18 +327,20 @@ class ExplanationRunner:
                 )
             else:
                 explainer_map = {
+                    "mock": MockExplainer,
+                    "random": RandomExplainer,
                     "lime": LIMEExplainer,
+                    "shap": ShapExplainer,
                     "kernelshap": KernelShapExplainer,
-                    "shapley": ShapleyValueExplainer,
+                    "deepliftshap": DeepLiftShapExplainer,
+                    "gradientshap": GradientShapExplainer,
                     "deeplift": DeepLiftExplainer,
                     "ig": IGExplainer,
                     "fo": FOExplainer,
                     "afo": AFOExplainer,
-                    "mock": MockExplainer,
                     "shapley_time": ShapleyValueTimeExplainer,
                     "deeplift_time": DeepLiftTimeExplainer,
                     "ig_time": IGTimeExplainer,
-                    "shapley_sampling": ShapleyValueSamplingExplainer,
                 }
                 explainer_class = explainer_map.get(explainer_name)
                 explainer = explainer_class(config)
@@ -503,19 +497,10 @@ class ExplanationRunner:
 
             for batch in tqdm(dataloader):
                 # Unpack the batch components
-                data_b, mask_b, data_a, mask_a, labels, ages = batch
-                data_b, mask_b, data_a, mask_a, labels, ages = (
-                    data_b.to(self.device),
-                    mask_b.to(self.device),
-                    data_a.to(self.device),
-                    mask_a.to(self.device),
-                    labels.to(self.device),
-                    ages.to(self.device),
-                )
+                batch = [x.to(self.device) for x in batch]
+
                 start_time = time.time()
-                score = self.explainers[cv].attribute(
-                    data_b, mask_b, data_a, mask_a, labels, ages
-                )
+                score = self.explainers[cv].attribute(batch)
                 end_time = time.time()
                 total_time += end_time - start_time
                 num_batches += 1
@@ -672,60 +657,28 @@ class ExplanationRunner:
         Evaluate the importances on non simulated dataset by performance drop.
         """
         # Load test data
+        orig_preds = self.run_inference(self.dataset.test_loader)
+
         testset = list(self.dataset.test_loader.dataset)
-        x_test = torch.stack([x[0] for x in testset]).cpu().numpy()
-        mask_test = torch.stack([x[1] for x in testset]).cpu().numpy()
-        x_prev_test = torch.stack([x[2] for x in testset]).cpu().numpy()
-        mask_prev_test = torch.stack([x[3] for x in testset]).cpu().numpy()
-        y_test = torch.stack([x[4] for x in testset]).cpu().numpy()
-        static_test = torch.stack([x[5] for x in testset]).cpu().numpy()
-
-        # Get original predictions
-        orig_preds = self.run_inference(
-            self.create_dataloader(
-                torch.from_numpy(x_test),
-                torch.from_numpy(mask_test),
-                torch.from_numpy(x_prev_test),
-                torch.from_numpy(mask_prev_test),
-                torch.from_numpy(y_test),
-                torch.from_numpy(static_test),
-            ),
-            return_all=False,
-        )
-
+        x_test, mask_test, y_test = torch.stack([x[0] for x in testset]).cpu().numpy(), torch.stack([x[1] for x in testset]).cpu().numpy(), torch.stack([x[-1] for x in testset]).cpu().numpy()
         dfs = {}
         for masker in maskers:
-            self.log.info(f"Beginning performance drop for mask={masker.get_name()}")
-
-            # Get masked data
-            new_xs, new_masks, importance_masks = masker.mask(
-                x_test, mask_test, self.importances
-            )
-
-            # Convert to torch tensors
+            new_xs, new_masks, importance_masks = masker.mask(x_test, mask_test, self.importances)
             new_xs = {k: torch.from_numpy(v) for k, v in new_xs.items()}
             new_masks = {k: torch.from_numpy(v) for k, v in new_masks.items()}
-            importance_masks = {
-                k: torch.from_numpy(v) for k, v in importance_masks.items()
-            }
-            # Get predictions with masked data
-            new_preds = self.run_inference(
-                self.create_dataloader(
-                    new_xs[0],
-                    new_masks[0],
-                    x_prev_test,
-                    mask_prev_test,
-                    y_test,
-                    static_test,
-                ),
-                return_all=False,
-            )
+            importance_masks = {k: torch.from_numpy(v) for k, v in importance_masks.items()}
 
-            # Create plotter with appropriate settings
+            # create new testset
+            masked_testset = [(new_xs[0][i], new_masks[0][i]) + item[2:] for i, item in enumerate(testset)]
+            batch_size = self.dataset.test_loader.batch_size
+            masked_test_loader = DataLoader(masked_testset, batch_size=batch_size, shuffle=False)
+            
+            new_preds = self.run_inference(masked_test_loader)
+
             plotter = BoxPlotter(
                 self.dataset,
                 self.plot_path,
-                num_to_plot=min(20, len(x_test)),  # Limit number of plots
+                num_to_plot=min(20, len(x_test)),
                 explainer_name=self.get_explainer_name(),
             )
 
@@ -734,7 +687,6 @@ class ExplanationRunner:
                 for cv in self.dataset.cv_to_use():
                     cv_x_test = x_test
                     cv_mask_test = mask_test
-                    cv_static_test = static_test
                     cv_new_xs = (
                         new_xs[cv].cpu().numpy()
                         if torch.is_tensor(new_xs[cv])
@@ -759,7 +711,6 @@ class ExplanationRunner:
                         masker.aggregate_method,
                         cv_x_test,
                         cv_mask_test,
-                        cv_static_test,
                         cv_new_xs,
                         cv_new_masks,
                         cv_importance_masks,
@@ -779,25 +730,12 @@ class ExplanationRunner:
         and prediction preservation.
         """
         testset = list(self.dataset.test_loader.dataset)
-
-        x_test = torch.stack(([x[0] for x in testset])).cpu()
-        mask_test = torch.stack(([x[1] for x in testset])).cpu()
-        prev_x_test = torch.stack(([x[2] for x in testset])).cpu()
-        mask_prev_x_test = torch.stack(([x[3] for x in testset])).cpu()
-        y_test = torch.stack(([x[4] for x in testset])).cpu()
-        static_test = torch.stack(([x[5] for x in testset])).cpu()
-
-        orig_preds = self.run_inference(
-            self.create_dataloader(
-                x_test,
-                mask_test,
-                prev_x_test,
-                mask_prev_x_test,
-                y_test,
-                static_test,
-            ),
-            return_all=False,
-        )
+        
+        # Extract test data
+        x_test = torch.stack([x[0] for x in testset]).cpu()
+        mask_test = torch.stack([x[1] for x in testset]).cpu()
+        y_test = torch.stack([x[-1] for x in testset]).cpu()
+        orig_preds = self.run_inference(self.dataset.test_loader)
 
         dfs = {}
         for masker in maskers:
@@ -831,47 +769,25 @@ class ExplanationRunner:
                 new_masks_drop = {
                     k: torch.from_numpy(v) for k, v in new_masks_drop.items()
                 }
-                # new_statics_drop = {
-                #     k: torch.from_numpy(static_test) for k in new_xs_drop.keys()
-                # }
-                new_preds_drop = self.run_inference(
-                    self.create_dataloader(
-                        new_xs_drop[0],
-                        new_masks_drop[0],
-                        prev_x_test,
-                        mask_prev_x_test,
-                        y_test,
-                        static_test,
-                    ),
-                    return_all=False,
-                )
+                
+                # Create masked dataset and loader for performance drop
+                masked_drop_testset = [(new_xs_drop[0][i], new_masks_drop[0][i]) + item[2:] for i, item in enumerate(testset)]
+                batch_size = self.dataset.test_loader.batch_size
+                masked_drop_loader = DataLoader(masked_drop_testset, batch_size=batch_size, shuffle=False)
+                
+                new_preds_drop = self.run_inference(masked_drop_loader)
                 all_preds_drop.append(new_preds_drop)
 
                 # For prediction preservation (lowest attributions)
                 masker.select_top = False  # Select lowest attributions
-                new_xs_preserve, new_masks_preserve, importance_masks_preserve = (
-                    masker.mask(x_test, mask_test, self.importances)
-                )
-                new_xs_preserve = {
-                    k: torch.from_numpy(v) for k, v in new_xs_preserve.items()
-                }
-                new_masks_preserve = {
-                    k: torch.from_numpy(v) for k, v in new_masks_preserve.items()
-                }
-                # new_statics_preserve = {
-                #     k: torch.from_numpy(static_test) for k in new_xs_preserve.keys()
-                # }
-                new_preds_preserve = self.run_inference(
-                    self.create_dataloader(
-                        new_xs_preserve[0],
-                        new_masks_preserve[0],
-                        prev_x_test,
-                        mask_prev_x_test,
-                        y_test,
-                        static_test,
-                    ),
-                    return_all=False,
-                )
+                new_xs_preserve, new_masks_preserve, importance_masks_preserve = masker.mask(x_test, mask_test, self.importances)
+                new_xs_preserve = {k: torch.from_numpy(v) for k, v in new_xs_preserve.items()}
+                new_masks_preserve = {k: torch.from_numpy(v) for k, v in new_masks_preserve.items()}
+                
+                masked_preserve_testset = [(new_xs_preserve[0][i], new_masks_preserve[0][i]) + item[2:] for i, item in enumerate(testset)]
+                masked_preserve_loader = DataLoader(masked_preserve_testset, batch_size=batch_size, shuffle=False)
+                
+                new_preds_preserve = self.run_inference(masked_preserve_loader)
                 all_preds_preserve.append(new_preds_preserve)
 
                 if i == total - 1:  # Store last iteration values
@@ -899,7 +815,6 @@ class ExplanationRunner:
                         masker.aggregate_method,
                         x_test,
                         mask_test,
-                        static_test,
                         last_new_xs_drop,
                         last_new_masks_drop,
                         last_importance_masks_drop,
@@ -914,7 +829,6 @@ class ExplanationRunner:
                         masker.aggregate_method,
                         x_test,
                         mask_test,
-                        static_test,
                         last_new_xs_preserve,
                         last_new_masks_preserve,
                         last_importance_masks_preserve,
@@ -1037,7 +951,7 @@ class ExplanationRunner:
                     # Store preservation metrics
                     pred_preserve_list.append(pred_preserve)
                     auc_preserve_list.append(auc_preserve)
-                    auprc_preserve_list.append(auprc_preserve)
+                    auprc_preserve_list.append(auc_preserve)
                     f1_preserve_list.append(f1_preserve)
 
                 # Convert lists to arrays
@@ -1120,38 +1034,21 @@ class ExplanationRunner:
 
         if self.importances is not None and x_other is not None:
             for aggregate_method in aggregate_methods:
-                # Get original data and predictions
                 testset = list(self.dataset.test_loader.dataset)
                 x_test = torch.stack([x[0] for x in testset]).cpu().numpy()
                 mask_test = torch.stack([x[1] for x in testset]).cpu().numpy()
-                x_prev_test = torch.stack([x[2] for x in testset]).cpu().numpy()
-                mask_prev_test = torch.stack([x[3] for x in testset]).cpu().numpy()
-                y_test = torch.stack([x[4] for x in testset]).cpu().numpy()
-                static_test = torch.stack([x[5] for x in testset]).cpu().numpy()
-                orig_preds = self.run_inference(
-                    self.create_dataloader(
-                        torch.from_numpy(x_test),
-                        torch.from_numpy(mask_test),
-                        torch.from_numpy(x_prev_test),
-                        torch.from_numpy(mask_prev_test),
-                        torch.from_numpy(y_test),
-                        torch.from_numpy(static_test),
-                    ),
-                    return_all=False,
-                )
-
-                # Get new predictions
-                new_preds = self.run_inference(
-                    self.create_dataloader(
-                        x_other[0],
-                        mask_other[0],
-                        x_prev_test,
-                        mask_prev_test,
-                        y_test,
-                        static_test,
-                    ),
-                    return_all=False,
-                )
+                y_test = torch.stack([x[-1] for x in testset]).cpu().numpy()
+                
+                # Get original predictions
+                orig_preds = self.run_inference(self.dataset.test_loader)
+                
+                # Create masked testset for inference
+                masked_testset = [(x_other[0][i], mask_other[0][i]) + item[2:] for i, item in enumerate(testset)]
+                batch_size = self.dataset.test_loader.batch_size
+                masked_test_loader = DataLoader(masked_testset, batch_size=batch_size, shuffle=False)
+                
+                # Get predictions with masked data
+                new_preds = self.run_inference(masked_test_loader)
 
                 plotter.plot_combined_visualization(
                     self.importances,

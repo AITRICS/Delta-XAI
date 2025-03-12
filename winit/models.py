@@ -1,7 +1,7 @@
 import math
 import abc
-
 import pdb
+
 import numpy as np
 import pandas as pd
 import torch
@@ -615,10 +615,10 @@ class SeFT(TorchModel):
 
         # Register modality indices buffer
         modality_indices = torch.arange(feature_size)
-        self.register_buffer("modality_indices", modality_indices)
+        self.register_buffer('modality_indices', modality_indices)
 
         # Calculate input dimension
-        self.input_dim = self.pos_dim + 1 + self.feature_size  # time + value + modality
+        self.input_dim = self.pos_dim + 1 + self.feature_size # time + value + modality
 
         # Set attention layer
         self.attention = SetAttentionLayer(
@@ -637,84 +637,67 @@ class SeFT(TorchModel):
             nn.Linear(nhid, self.output_dim),
         )
 
-    def forward(self, input, mask, timesteps=None, return_all=False):
+    def forward(self, input, mask=None, timestep=None, static=None, timesteps=None, ignore_static=False, return_all=False):
         batch_size, seq_len, _ = input.shape
         device = input.device
 
         # Create time values and reshape input/mask
-        values = input  # [B, T, F]
-        masks = mask  # [B, T, F]
+        values = input
+        masks = mask
 
         if timesteps is None:
-            times = torch.linspace(0, 1, seq_len, device=device)  # [T]
-            times = times.unsqueeze(0).repeat(batch_size, 1)  # [B, T]
+            times = torch.linspace(0, 1, seq_len, device=device)
+            times = times.unsqueeze(0).repeat(batch_size, 1)
         else:
             times = timesteps
 
         # Reshape values and masks
-        values_reshaped = values.reshape(batch_size, -1)  # [B, T*F]
-        masks_reshaped = masks.reshape(batch_size, -1)  # [B, T*F]
+        values_reshaped = values.reshape(batch_size, -1)
+        masks_reshaped = masks.reshape(batch_size, -1)
 
         # Now repeat times for each feature
         times_repeated = times.unsqueeze(-1).repeat(
-            1, 1, self.feature_size
-        )  # [B, T, F]
-        times_reshaped = times_repeated.reshape(batch_size, -1)  # [B, T*F]
+            1, 1, self.feature_size)
+        times_repeated = times_repeated.reshape(batch_size, -1)
 
         # Apply masking
         values_masked = values_reshaped * (masks_reshaped > 0).float()
-        times_masked = times_reshaped * (masks_reshaped > 0).float()
+        times_masked = times_repeated * (masks_reshaped > 0).float()
 
         # Get time encoding using masked times
         times_for_encoding = times_masked.reshape(
-            batch_size, seq_len, self.feature_size
-        )  # [B, T, F]
+            batch_size, seq_len, self.feature_size)
         transformed_times = self.pos_encoder(
-            times_for_encoding.unsqueeze(-1)
-        )  # [B, T, F, pos_dim]
+            times_for_encoding.unsqueeze(-1))
 
         # One-hot encode modalities
         modality_encoding = F.one_hot(
             torch.arange(self.feature_size, device=device),
-            num_classes=self.feature_size,
-        )  # [F, F]
+            num_classes=self.feature_size)
         modality_encoding = (
-            modality_encoding.unsqueeze(0)
-            .unsqueeze(0)
-            .expand(batch_size, seq_len, -1, -1)
-        )  # [B, T, F, F]
+            modality_encoding.unsqueeze(0).unsqueeze(0).expand(batch_size, seq_len, -1, -1)
+        )
 
         # Prepare values for concatenation
         values_for_concat = values_masked.reshape(
-            batch_size, seq_len, self.feature_size, 1
-        )  # [B, T, F, 1]
+            batch_size, seq_len, self.feature_size, 1)
 
         # Combine features
         combined_values = torch.cat(
-            [
-                transformed_times,  # [B, T, F, pos_dim]
-                values_for_concat,  # [B, T, F, 1]
-                modality_encoding,  # [B, T, F, F]
-            ],
-            dim=-1,
-        )
+            [transformed_times, values_for_concat, modality_encoding], dim=-1)
 
         # Reshape to set format
         combined_values = combined_values.reshape(
-            batch_size, seq_len * self.feature_size, -1
-        )
-
+            batch_size, seq_len * self.feature_size, -1)
         attention_mask = masks_reshaped > 0
 
         # Apply attention
         attention_weights, encoded = self.attention(combined_values, attention_mask)
-        encoded_expanded = encoded.unsqueeze(1)  # [B, 1, T*F, hidden]
+        encoded_expanded = encoded.unsqueeze(1)
 
         if return_all:
-            # Create time step masks for all steps at once [T, T*F]
             time_masks = torch.zeros(
-                seq_len, seq_len * self.feature_size, device=device
-            )
+                seq_len, seq_len * self.feature_size, device=device)
             feature_blocks = torch.arange(seq_len, device=device) * self.feature_size
             time_masks.scatter_(
                 1,
@@ -723,164 +706,117 @@ class SeFT(TorchModel):
                 1.0,
             )
 
-            # Expand masks for batch and heads
-            time_masks = time_masks.unsqueeze(0).unsqueeze(1)  # [1, 1, T, T*F]
+            time_masks = time_masks.unsqueeze(0).unsqueeze(1)
             time_masks = time_masks.expand(
-                batch_size, self.num_heads, -1, -1
-            )  # [B, h, T, T*F]
+                batch_size, self.num_heads, -1, -1)
 
-            # Apply masked attention for all time steps at once
-            attention_expanded = attention_weights.unsqueeze(2)  # [B, h, 1, T*F]
-            masked_attention = attention_expanded * time_masks  # [B, h, T, T*F]
+            attention_expanded = attention_weights.unsqueeze(2)
+            masked_attention = attention_expanded * time_masks
 
-            # Process all time steps in parallel
-            encoded_expanded = encoded.unsqueeze(1).unsqueeze(
-                2
-            )  # [B, 1, 1, T*F, hidden]
+            encoded_expanded = encoded.unsqueeze(1).unsqueeze(2)
             time_attended = (
-                masked_attention.unsqueeze(-1) * encoded_expanded
-            )  # [B, h, T, T*F, hidden]
-            time_features = time_attended.sum(dim=3)  # [B, h, T, hidden]
+                masked_attention.unsqueeze(-1) * encoded_expanded)
+            time_features = time_attended.sum(dim=3)
 
-            # Prepare features for output network
-            time_combined = time_features.permute(0, 2, 1, 3)  # [B, T, h, hidden]
-            time_combined = time_combined.reshape(
-                batch_size * seq_len, -1
-            )  # [B*T, h*hidden]
+            time_combined = time_features.permute(0, 2, 1, 3)
+            time_combined = time_combined.reshape(batch_size * seq_len, -1)
 
-            # Get predictions for all time steps
-            output = self.output_net(time_combined)  # [B*T, output_dim]
-            output = output.reshape(batch_size, seq_len, -1)  # [B, T, output_dim]
+            output = self.output_net(time_combined)
+            output = output.reshape(batch_size, seq_len, -1)
         else:
-            # Single prediction using all time steps
-            attended = encoded_expanded * attention_weights.unsqueeze(
-                -1
-            )  # [B, h, T*F, hidden]
-            head_features = attended.sum(dim=2)  # [B, h, hidden]
-            combined_features = head_features.reshape(batch_size, -1)  # [B, h*hidden]
+            attended = encoded_expanded * attention_weights.unsqueeze(-1)
+            head_features = attended.sum(dim=2)
+            combined_features = head_features.reshape(batch_size, -1)
             output = self.output_net(combined_features)
-
         return output
 
-    def encoding(self, input, mask=None, timesteps=None, return_all=True):
+    def encoding(self, input, mask=None, timestep=None, static=None, timesteps=None, ignore_static=False, return_all=False):
         batch_size, seq_len, _ = input.shape
         device = input.device
 
-        # Create time values and reshape input/mask
-        values = input  # [B, T, F]
-        masks = mask  # [B, T, F]
+        values = input
+        masks = mask
 
         if timesteps is None:
-            times = torch.linspace(0, 1, seq_len, device=device)  # [T]
-            times = times.unsqueeze(0).repeat(batch_size, 1)  # [B, T]
+            times = torch.linspace(0, 1, seq_len, device=device)
+            times = times.unsqueeze(0).repeat(batch_size, 1)
         else:
             times = timesteps
 
-        # Reshape values and masks
-        values_reshaped = values.reshape(batch_size, -1)  # [B, T*F]
-        masks_reshaped = masks.reshape(batch_size, -1)  # [B, T*F]
+        values_reshaped = values.reshape(batch_size, -1)
+        masks_reshaped = masks.reshape(batch_size, -1)
 
-        # Now repeat times for each feature
         times_repeated = times.unsqueeze(-1).repeat(
-            1, 1, self.feature_size
-        )  # [B, T, F]
-        times_reshaped = times_repeated.reshape(batch_size, -1)  # [B, T*F]
+            1, 1, self.feature_size)
+        times_reshaped = times_repeated.reshape(batch_size, -1)
 
-        # Apply masking
         values_masked = values_reshaped * (masks_reshaped > 0).float()
         times_masked = times_reshaped * (masks_reshaped > 0).float()
 
-        # Get time encoding using masked times
         times_for_encoding = times_masked.reshape(
-            batch_size, seq_len, self.feature_size
-        )  # [B, T, F]
+            batch_size, seq_len, self.feature_size)
         transformed_times = self.pos_encoder(
-            times_for_encoding.unsqueeze(-1)
-        )  # [B, T, F, pos_dim]
+            times_for_encoding.unsqueeze(-1))
 
-        # One-hot encode modalities
         modality_encoding = F.one_hot(
             torch.arange(self.feature_size, device=device),
-            num_classes=self.feature_size,
-        )  # [F, F]
+            num_classes=self.feature_size,)
         modality_encoding = (
             modality_encoding.unsqueeze(0)
             .unsqueeze(0)
-            .expand(batch_size, seq_len, -1, -1)
-        )  # [B, T, F, F]
+            .expand(batch_size, seq_len, -1, -1))
 
-        # Prepare values for concatenation
         values_for_concat = values_masked.reshape(
-            batch_size, seq_len, self.feature_size, 1
-        )  # [B, T, F, 1]
+            batch_size, seq_len, self.feature_size, 1)
 
-        # Combine features
         combined_values = torch.cat(
             [
-                transformed_times,  # [B, T, F, pos_dim]
-                values_for_concat,  # [B, T, F, 1]
-                modality_encoding,  # [B, T, F, F]
+                transformed_times,
+                values_for_concat,
+                modality_encoding,
             ],
             dim=-1,
         )
 
-        # Reshape to set format
         combined_values = combined_values.reshape(
-            batch_size, seq_len * self.feature_size, -1
-        )
+            batch_size, seq_len * self.feature_size, -1)
 
         attention_mask = masks_reshaped > 0
 
-        # Apply attention
         attention_weights, encoded = self.attention(combined_values, attention_mask)
-        encoded_expanded = encoded.unsqueeze(1)  # [B, 1, T*F, hidden]
+        encoded_expanded = encoded.unsqueeze(1)
 
         if return_all:
-            # Create time step masks for all steps at once [T, T*F]
             time_masks = torch.zeros(
                 seq_len, seq_len * self.feature_size, device=device
             )
             feature_blocks = torch.arange(seq_len, device=device) * self.feature_size
             time_masks.scatter_(
-                1,
-                feature_blocks.unsqueeze(1).expand(-1, self.feature_size)
+                1, feature_blocks.unsqueeze(1).expand(-1, self.feature_size)
                 + torch.arange(self.feature_size, device=device),
-                1.0,
-            )
+                1.0,)
 
-            # Expand masks for batch and heads
-            time_masks = time_masks.unsqueeze(0).unsqueeze(1)  # [1, 1, T, T*F]
+            time_masks = time_masks.unsqueeze(0).unsqueeze(1)
             time_masks = time_masks.expand(
-                batch_size, self.num_heads, -1, -1
-            )  # [B, h, T, T*F]
+                batch_size, self.num_heads, -1, -1)
 
-            # Apply masked attention for all time steps at once
-            attention_expanded = attention_weights.unsqueeze(2)  # [B, h, 1, T*F]
-            masked_attention = attention_expanded * time_masks  # [B, h, T, T*F]
+            attention_expanded = attention_weights.unsqueeze(2)
+            masked_attention = attention_expanded * time_masks
 
-            # Process all time steps in parallel
-            encoded_expanded = encoded.unsqueeze(1).unsqueeze(
-                2
-            )  # [B, 1, 1, T*F, hidden]
+            encoded_expanded = encoded.unsqueeze(1).unsqueeze(2)
             time_attended = (
-                masked_attention.unsqueeze(-1) * encoded_expanded
-            )  # [B, h, T, T*F, hidden]
-            time_features = time_attended.sum(dim=3)  # [B, h, T, hidden]
+                masked_attention.unsqueeze(-1) * encoded_expanded)
+            time_features = time_attended.sum(dim=3)
 
-            # Prepare features for output network
-            time_combined = time_features.permute(0, 2, 1, 3)  # [B, T, h, hidden]
+            time_combined = time_features.permute(0, 2, 1, 3)
 
             encoding = time_combined.reshape(batch_size, seq_len, -1)
         else:
-            # Single prediction using all time steps
-            attended = encoded_expanded * attention_weights.unsqueeze(
-                -1
-            )  # [B, h, T*F, hidden]
-            head_features = attended.sum(dim=2)  # [B, h, hidden]
-            combined_features = head_features.reshape(batch_size, -1)  # [B, h*hidden]
+            attended = encoded_expanded * attention_weights.unsqueeze(-1)
+            head_features = attended.sum(dim=2)
+            combined_features = head_features.reshape(batch_size, -1)
 
             encoding = combined_features
-
         return encoding
 
 
@@ -1168,100 +1104,31 @@ class LSTM_VC(TorchModel):
         return final_input
 
 
-class ScoreDeltaModel(TorchModel):
-    def __init__(self, ModelA, ModelB, device):
-        super().__init__()
-        self.ModelA = ModelA
-        self.ModelB = ModelB
-        self.median_list = [1.0, 1.0, 0.008, 0.035, 0.04, 0.3, 0.52857143, 0.28, 0.28, 0.45, 0.07, 0.24, 0.00166667]
-        self.device = device
+class LSTM(nn.Module):
+    def __init__(self, num_inputs, num_classes):
+        super(LSTM, self).__init__()
 
-    # def forward(self, last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty, age):
-    def forward(self, curr_data, curr_mask, prev_data, prev_mask, age):
-        prev_score, curr_score = self.ModelA(prev_data, age), self.ModelB(curr_data, age)
-        return curr_score - prev_score, prev_score, curr_score
+        print(f"{num_inputs=}")
+        print(f"{num_classes=}")
 
+        self.lstm = nn.LSTM(num_inputs, 10, 1, batch_first=True, bidirectional=True)
+        self.fc1 = nn.Linear(20, 64)
+        self.relu = nn.ReLU()
+        self.bn = nn.BatchNorm1d(64)
+        self.fc2 = nn.Linear(64, num_classes)
+        self.dropout = nn.Dropout(0.5)
+        self.sigmoid = nn.Sigmoid()
+        self.num_states = num_classes
 
-class ScoreDeltaEnsembleModel(TorchModel):
-    def __init__(self, feature_size, num_timesteps, num_states, model_list, device):
-        super().__init__(feature_size, num_states, 64, device)
+    def forward(self, x, mask=None, timestep=None, static=None, timesteps=None, ignore_static=False, return_all=False):
+        h, _ = self.lstm(x)
+        h = torch.mean(h, 1)
+        output = self.fc1(h)
+        output = self.relu(output)
+        output = self.bn(output)
+        output = self.dropout(output)
+        output = self.fc2(output)
+        return output
 
-        self.model_list = model_list
-        self.median_list = [
-            1.0,
-            1.0,
-            0.008,
-            0.035,
-            0.04,
-            0.3,
-            0.52857143,
-            0.28,
-            0.28,
-            0.45,
-            0.07,
-            0.24,
-            0.00166667,
-        ]
-        self.device = device
-
-    def forward(self, curr_data, curr_mask, prev_data, prev_mask, age):
-        delta_list = []
-        prev_score_list = []
-        curr_score_list = []
-
-        for model in self.model_list:
-            curr_score = model(curr_data, age)
-            prev_score = model(prev_data, age)
-            delta = curr_score - prev_score
-            delta_list.append(delta)
-            prev_score_list.append(prev_score)
-            curr_score_list.append(curr_score)
-
-        # Apply sigmoid after stacking
-        stacked_deltas = torch.sigmoid(torch.stack(delta_list, 1))
-        stacked_prev_scores = torch.sigmoid(torch.stack(prev_score_list, 1))
-        stacked_curr_scores = torch.sigmoid(torch.stack(curr_score_list, 1))
-        
-        # Apply sigmoid after mean
-        deltas = torch.sigmoid(torch.mean(stacked_deltas, 1))
-        prev_scores = torch.sigmoid(torch.mean(stacked_prev_scores, 1))
-        curr_scores = torch.sigmoid(torch.mean(stacked_curr_scores, 1))
-        
-        return curr_scores
-
-    def predict(
-        self, curr_data, curr_mask, prev_data, prev_mask, age
-    ):
-        return self.activation(
-            self.forward(curr_data, curr_mask, prev_data, prev_mask, age)
-        )
-
-    # TODO: change this
-    def encoding(
-        self, curr_data, curr_mask, prev_data, prev_mask, age
-    ):
-        # DataA, DataB = self.convert2arr(
-        #     last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty
-        # )
-        delta_list = []
-        prev_score_list = []
-        curr_score_list = []
-        for model in self.model_list:
-            delta, prev_score, curr_score = model(curr_data, curr_mask, prev_data, prev_mask, age)
-            delta_list.append(delta)
-            prev_score_list.append(prev_score)
-            curr_score_list.append(curr_score)
-
-
-        # Apply sigmoid after stacking
-        stacked_deltas = torch.sigmoid(torch.stack(delta_list, 1))
-        stacked_prev_scores = torch.sigmoid(torch.stack(prev_score_list, 1))
-        stacked_curr_scores = torch.sigmoid(torch.stack(curr_score_list, 1))
-        
-        # Apply sigmoid after mean
-        deltas = torch.sigmoid(torch.mean(stacked_deltas, 1))
-        prev_scores = torch.sigmoid(torch.mean(stacked_prev_scores, 1))
-        curr_scores = torch.sigmoid(torch.mean(stacked_curr_scores, 1))
-        
-        # return deltas, prev_scores, curr_scores
-        return curr_scores
+    def predict(self, x, mask=None, static=None, timesteps=None, ignore_static=False, return_all=False):
+        return self.sigmoid(self.forward(x, mask, static, timesteps, ignore_static, return_all))

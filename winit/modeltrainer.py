@@ -25,10 +25,11 @@ from winit.models import (
     mTAND,
     SeFT,
     TransformerGRUD,
+    LSTM,
     LSTM_VC,
     EnsembleModel,
-    ScoreDeltaModel,
-    ScoreDeltaEnsembleModel,
+    # ScoreDeltaModel,
+    # ScoreDeltaEnsembleModel,
 )
 from winit.utils import resolve_device
 
@@ -107,7 +108,8 @@ class ModelTrainer:
         self.model: TorchModel | None = None
         self.num_ensemble = num_ensemble
 
-        if model_type in ["GRU", "LSTM"] or model_type is None:
+        # if model_type in ["GRU", "LSTM"] or model_type is None:
+        if model_type == "GRU" or model_type is None:
             self.model = StateClassifier(
                 feature_size=self.feature_size,
                 num_states=self.num_classes,
@@ -161,6 +163,11 @@ class ModelTrainer:
                 num_states=1,
                 device=self.device,
             )
+        elif model_type == "LSTM":
+            self.model = LSTM(
+                num_inputs=self.feature_size,
+                num_classes=self.num_classes,
+            )
         elif model_type == "SCOREDELTAMODEL":
             model_list = []
             num_ensemble = getattr(
@@ -188,7 +195,7 @@ class ModelTrainer:
         self.verbose_eval = verbose_eval
         self.early_stopping = early_stopping
         self.model_file_name = model_file_name
-        self.model_file_name.parent.mkdir(parents=True, exist_ok=True)
+        # self.model_file_name.parent.mkdir(parents=True, exist_ok=True)
         self.log = logging.getLogger(ModelTrainer.__name__)
 
     def train_model(
@@ -273,19 +280,23 @@ class ModelTrainer:
         """
         Load the model for the file.
         """
-        for i in range(len(self.model.model_list)):
-            checkpoint = torch.load(
-                f"ckpt/LSTM_VC/VitalCare/model.dtr.{i}.pth.tar",
-                map_location=self.device,
-            )
-            self.model.model_list[i].load_state_dict(checkpoint["model_state"])
-            self.model.model_list[i].to(self.device)
-            self.model.model_list[i].eval()
-            # self.model.load_state_dict(
-            #     torch.load(
-            #         str(self.model_file_name), map_location=torch.device(self.device)
-            #     )["model_state"]
-            # )
+        # import pdb; pdb.set_trace()
+        checkpoint = torch.load(str(self.model_file_name), map_location=self.device)
+        self.model.load_state_dict(checkpoint["model_state"])
+
+        # for i in range(len(self.model.model_list)):
+        #     checkpoint = torch.load(
+        #         f"ckpt/LSTM_VC/VitalCare/model.dtr.{i}.pth.tar",
+        #         map_location=self.device,
+        #     )
+        #     self.model.model_list[i].load_state_dict(checkpoint["model_state"])
+        #     self.model.model_list[i].to(self.device)
+        #     self.model.model_list[i].eval()
+        #     self.model.load_state_dict(
+        #         torch.load(
+        #             str(self.model_file_name), map_location=torch.device(self.device)
+        #         )["model_state"]
+        #     )
 
     def get_test_results(self, test_loader, use_all_times: bool) -> EpochResult:
         """
@@ -332,24 +343,9 @@ class ModelTrainer:
         outputs = []
 
         for batch in data:
-            # Unpack the batch
-            last_v = torch.Tensor(batch[0].float()).to(self.device)
-            last_ti = torch.Tensor(batch[1].float()).to(self.device)
-            last_ty = torch.Tensor(batch[2].float()).to(self.device)
-            rest_v = torch.Tensor(batch[3].float()).to(self.device)
-            rest_ti = torch.Tensor(batch[4].float()).to(self.device)
-            rest_ty = torch.Tensor(batch[5].float()).to(self.device)
-            labels = torch.Tensor(
-                batch[6].float() if not self.num_classes > 2 else batch[6].long()
-            ).to(self.device)
-            statics = torch.Tensor(batch[7].float()).to(self.device)
-
-            # Pass separated signals to model
-            logits = self.model(
-                last_v, last_ti, last_ty,
-                rest_v, rest_ti, rest_ty,
-                statics
-            )
+            x, mask, _ = batch
+            x, mask = x.to(self.device), mask.to(self.device)
+            logits = self.model(x, mask)
 
             # For binary classification, output is shape [B, 1]
             if self.num_classes <= 2:
@@ -394,14 +390,18 @@ class ModelTrainer:
         all_labels, all_probs = [], []
         for batch in dataloader:
             # Unpack the batch
-            data_b, mask_b, data_a, mask_a, labels, ages = batch
-            data_b, mask_b, data_a, mask_a, labels, ages = data_b.to(self.device), mask_b.to(self.device), data_a.to(self.device), mask_a.to(self.device), labels.to(self.device), ages.to(self.device)
+            x, mask, labels = batch
+            x, mask, labels = (
+                x.to(self.device),
+                mask.to(self.device),
+                labels.to(self.device),
+            )
 
             if run_train:
                 optimizer.zero_grad()
 
             # Pass separated signals to model
-            logits = self.model(data_b, mask_b, data_a, mask_a, ages)
+            logits = self.model(x, mask)
 
             if not multiclass:
                 # Binary classification case (including num_classes=2)
@@ -523,10 +523,14 @@ class ModelTrainer:
             statics = torch.Tensor(batch[7].float()).to(self.device)
 
             output = self.model(
-                last_v, last_ti, last_ty,
-                rest_v, rest_ti, rest_ty,
+                last_v,
+                last_ti,
+                last_ty,
+                rest_v,
+                rest_ti,
+                rest_ty,
                 # masks, deltas,
-                statics
+                statics,
             )
             prob = self.model.activation(output)
 
@@ -654,9 +658,15 @@ class ModelTrainerWithCv:
                The ckeckpoint path.
         """
         self.dataset = dataset
-        self.model_path = ckpt_path / dataset.get_name()
-        self.model_path.mkdir(parents=True, exist_ok=True)
-        self.device = device if device is not None else torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+        # self.model_path = ckpt_path / dataset.get_name()
+        # self.model_path.mkdir(parents=True, exist_ok=True)
+        self.model_path = ckpt_path
+        print(f"{self.model_path=}")
+        self.device = (
+            device
+            if device is not None
+            else torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        )
         self.model_args = {
             "batch_size": dataset.batch_size,
             "hidden_size": hidden_size,
@@ -676,7 +686,9 @@ class ModelTrainerWithCv:
                 hidden_size,
                 dropout,
                 num_layers,
-                self._model_file_name(cv),
+                # self._model_file_name(cv),
+                # self.model_path / f"model.{cv}.pth.tar",
+                self.model_path,
                 model_type,
                 device,
                 verbose_eval,
@@ -764,8 +776,6 @@ class ModelTrainerWithCv:
     def run_inference(
         self,
         dataloader: DataLoader,
-        with_activation: bool = True,
-        return_all: bool = True,
     ) -> Dict[int, np.ndarray]:
         """
         Run inference using a dataloader.
@@ -778,35 +788,4 @@ class ModelTrainerWithCv:
         Returns:
             Dictionary of CV to numpy arrays of predictions
         """
-        all_predictions = {}
-        
-        for cv in self.dataset.cv_to_use():
-            predictions = []
-            self.model_trainers[cv].model.eval()
-            
-            with torch.no_grad():
-                for batch in dataloader:
-                    # Unpack batch components
-                    test_x = batch[0].to(self.device)
-                    test_mask = batch[1].to(self.device)
-                    test_prev_x = batch[2].to(self.device)
-                    test_prev_mask = batch[3].to(self.device)
-                    test_y = batch[4].to(self.device)
-                    test_static = batch[5].to(self.device)
-                    
-                    pred = self.model_trainers[cv].model(
-                        test_x,
-                        test_mask,
-                        test_prev_x,
-                        test_prev_mask,
-                        test_static
-                    )
-                    predictions.append(pred.cpu().numpy())
-            
-            all_predictions[cv] = np.concatenate(predictions, axis=0)
-        
-        return all_predictions
-
-    def _model_file_name(self, cv) -> pathlib.Path:
-        # return self.model_path / f"{self._model_name()}_{cv}.pt"
-        return self.model_path / f"model.0.pth.tar"
+        return self.model_trainers[0].run_inference(dataloader)

@@ -7,10 +7,9 @@ import time
 from datetime import datetime
 from typing import Dict, Any, List
 import warnings
-import numpy as np
-
 warnings.filterwarnings(action="ignore")
 
+import numpy as np
 import pandas as pd
 import torch.cuda
 
@@ -22,6 +21,8 @@ from winit.dataloader import (
     WinITDataset,
     SimulatedData,
     VitalCareData,
+    Mimic3o,
+    Physionet19,
 )
 from winit.explainer.explainers import BaseExplainer
 from winit.explainer.fitexplainers import FITExplainer
@@ -95,31 +96,32 @@ class Params:
             "cv_to_use": cv_to_use,
             "deterministic": not nondeterministic,
         }
+        if data_path is not None:
+            kwargs["data_path"] = data_path
 
         if data == "spike":
             kwargs["testbs"] = 300 if testbs == -1 else testbs
             delay = self.argdict["delay"]
             return SimulatedSpike(delay=delay, **kwargs)
-
-        if data_path is not None:
-            kwargs["data_path"] = data_path
-
-        if data == "mimic":
+        elif data == "mimic":
             kwargs["testbs"] = 1000 if testbs == -1 else testbs
             return Mimic(**kwargs)
-
-        if data == "switch":
+        elif data == "switch":
             kwargs["testbs"] = 300 if testbs == -1 else testbs
             return SimulatedSwitch(**kwargs)
-
-        if data == "state":
+        elif data == "state":
             kwargs["testbs"] = 300 if testbs == -1 else testbs
             return SimulatedState(**kwargs)
-
-        if data == "vitalcare":
+        elif data == "vitalcare":
             kwargs["testbs"] = 300 if testbs == -1 else testbs
             data_path = self.argdict["datapath"]
             return VitalCareData(self.argdict, **kwargs)
+        elif data == "mimic3o":
+            kwargs["testbs"] = 300 if testbs == -1 else testbs
+            return Mimic3o(self.argdict, **kwargs)
+        elif data == "physionet19":
+            kwargs["testbs"] = 300 if testbs == -1 else testbs
+            return Physionet19(self.argdict, **kwargs)
 
         raise ValueError(f"Unknown data {data}")
 
@@ -246,9 +248,12 @@ class Params:
         base_out_path = pathlib.Path(self.argdict["outpath"])
         base_ckpt_path = pathlib.Path(self.argdict["ckptpath"])
         base_plot_path = pathlib.Path(self.argdict["plotpath"])
-        self._outpath = self._resolve_path(base_out_path, model_type, num_layers)
-        self._ckptpath = self._resolve_path(base_ckpt_path, model_type, num_layers)
-        self._plotpath = self._resolve_path(base_plot_path, model_type, num_layers)
+        self._outpath = base_out_path
+        self._ckptpath = base_ckpt_path
+        self._plotpath = base_plot_path
+        # self._outpath = self._resolve_path(base_out_path, model_type, num_layers)
+        # self._ckptpath = self._resolve_path(base_ckpt_path, model_type, num_layers)
+        # self._plotpath = self._resolve_path(base_plot_path, model_type, num_layers)
 
     def _init_logging(self) -> logging.Logger:
         format = "%(asctime)s %(levelname)8s %(name)25s: %(message)s"
@@ -408,6 +413,8 @@ if __name__ == "__main__":
 
     all_df = []
     try:
+        # import pdb; pdb.set_trace()
+
         # load data and train model
         dataset.load_data()
         runner = ExplanationRunner(

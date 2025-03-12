@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Optional, Dict, Any, Tuple
 import logging
-import pathlib
 import pdb
 
 import numpy as np
@@ -13,17 +12,18 @@ import pandas as pd
 import torch
 import torch.nn as nn
 from captum.attr import (
-    KernelShap,
-    ShapleyValueSampling,
-    DeepLift,
-    IntegratedGradients,
-    Lime,
     Attribution,
+    Lime,
+    ShapleyValueSampling,
+    KernelShap,
+    DeepLiftShap,
+    GradientShap,
+    IntegratedGradients,
+    DeepLift,
 )
 
 from winit.models import TorchModel
 from winit.explainer.generator.generator import GeneratorTrainingResults
-from winit.utils import resolve_device
 from winit.config import NORMAL_VALUE, FEATURE_MAP
 from winit.utils import resolve_device
 
@@ -54,14 +54,11 @@ class BaseExplainer(abc.ABC):
         self.config = config
         self.explainer: Optional[Attribution] = None
 
-    def create_baseline(
-        self, x: torch.Tensor, mask: torch.Tensor
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+    def create_baseline(self, x, mask) -> Tuple:
         """Create baseline with forward-backward filling using pandas.
 
         Args:
-            x: Input tensor of shape (batch, time, features)
-            mask: Binary mask tensor of same shape as x
+            input_list: List of input tensors of shape (batch, time, features)
 
         Returns:
             Tuple of (baseline_values, baseline_mask), both tensors of same shape as input
@@ -77,14 +74,13 @@ class BaseExplainer(abc.ABC):
             baseline[:, 1:, :] = x[:, :-1, :]
             baseline_mask[:, 1:, :] = mask[:, :-1, :]
 
-        # Fill first timestep with normal values
-        for feature, idx in FEATURE_MAP.items():
-            baseline[:, 0, idx] = NORMAL_VALUE[feature]
-            baseline_mask[:, 0, idx] = 1
-
+            # # Fill first timestep with normal values
+            # for feature, idx in FEATURE_MAP.items():
+            #     baseline[:, 0, idx] = NORMAL_VALUE[feature]
+            #     baseline_mask[:, 0, idx] = 1
         return baseline, baseline_mask
 
-    def setup_attribution(self, x: torch.Tensor) -> None:
+    def setup_attribution(self) -> None:
         """Common setup for attribution"""
         self.base_model.zero_grad()
         self.base_model.eval()
@@ -109,22 +105,16 @@ class BaseExplainer(abc.ABC):
         """Initialize the specific explainer implementation"""
 
     @abc.abstractmethod
-    def attribute(
-        self,
-        x: torch.Tensor,
-        mask: torch.Tensor,
-        delta: torch.Tensor,
-        static: torch.Tensor,
-    ) -> np.ndarray:
+    def attribute(self, x) -> np.ndarray:
         """Compute attributions"""
-
-    def get_name(self) -> str:
-        """Return explainer name with baseline type"""
-        return self._get_base_name()
 
     @abc.abstractmethod
     def _get_base_name(self) -> str:
         """Return base name of the explainer"""
+
+    def get_name(self) -> str:
+        """Return the full name of the explainer, including baseline type"""
+        return self._get_base_name()
 
     def train_generators(
         self, train_loader, valid_loader, num_epochs=300
@@ -180,17 +170,29 @@ class MockExplainer(BaseExplainer):
     def _initialize_explainer(self) -> None:
         pass
 
-    def attribute(
-        self,
-        x: torch.Tensor,
-        mask: torch.Tensor,
-        delta: torch.Tensor,
-        static: torch.Tensor,
-    ) -> np.ndarray:
+    def attribute(self, x) -> np.ndarray:
         return np.zeros(x.shape)
 
     def _get_base_name(self) -> str:
         return "Mock"
+
+
+class RandomExplainer(BaseExplainer):
+    """
+    Class for random explainer. The random explainer returns random attributes.
+    """
+
+    def __init__(self, config: ExplainerConfig):
+        super().__init__(config)
+
+    def _initialize_explainer(self) -> None:
+        pass
+
+    def attribute(self, x) -> np.ndarray:
+        return np.random.randn(*x.shape)
+
+    def _get_base_name(self) -> str:
+        return "Random"
 
 
 class LIMEExplainer(BaseExplainer):
@@ -240,13 +242,7 @@ class LIMEExplainer(BaseExplainer):
         x_restored = x_cleaned.reshape(x.shape)
         return x_restored
 
-    def attribute(
-        self,
-        x: torch.Tensor,
-        mask: torch.Tensor,
-        delta: torch.Tensor,
-        static: torch.Tensor,
-    ) -> np.ndarray:
+    def attribute(self, input) -> np.ndarray:
         self.base_model.zero_grad()
         self.base_model.eval()
 
@@ -254,15 +250,16 @@ class LIMEExplainer(BaseExplainer):
         orig_cudnn_setting = torch.backends.cudnn.enabled
         torch.backends.cudnn.enabled = False
 
+        x, mask, _ = input
         x = self.preprocess_tensor(x).to(self.device)
 
         baseline, baseline_mask = self.create_baseline(x, mask)
         score = self.explainer.attribute(
             inputs=x,
             baselines=baseline,
-            additional_forward_args=(mask, delta, static, None, False),
-            n_samples=self.config.n_samples,
-            perturbations_per_eval=1,
+            additional_forward_args=(mask, ),
+            # n_samples=self.config.n_samples,
+            # perturbations_per_eval=1,
             show_progress=False,
         )
         torch.backends.cudnn.enabled = orig_cudnn_setting
@@ -272,7 +269,7 @@ class LIMEExplainer(BaseExplainer):
         return "LIME"
 
 
-class ShapleyValueExplainer(BaseExplainer):
+class ShapExplainer(BaseExplainer):
     """
     The explainer for Shapley Values using carry-forward as the baseline and the captum
     implementation. Multiclass case is not implemented.
@@ -285,28 +282,23 @@ class ShapleyValueExplainer(BaseExplainer):
     def _initialize_explainer(self) -> None:
         self.explainer = ShapleyValueSampling(self.base_model.predict)
 
-    def attribute(
-        self,
-        x: torch.Tensor,
-        mask: torch.Tensor,
-        delta: torch.Tensor,
-        static: torch.Tensor,
-    ) -> np.ndarray:
+    def attribute(self, input) -> np.ndarray:
         self.base_model.zero_grad()
         self.base_model.eval()
 
         orig_cudnn_setting = torch.backends.cudnn.enabled
         torch.backends.cudnn.enabled = False
 
+        x, mask, _ = input
         x = x.to(self.device)
         assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
 
         baseline, baseline_mask = self.create_baseline(x, mask)
         score = self.explainer.attribute(
             x,
-            n_samples=10,
+            # n_samples=10,
             baselines=baseline,
-            additional_forward_args=(mask, delta, static, None, False),
+            additional_forward_args=(mask, ),
             show_progress=False,
         )
 
@@ -330,13 +322,7 @@ class KernelShapExplainer(BaseExplainer):
     def _initialize_explainer(self) -> None:
         self.explainer = KernelShap(self.base_model.predict)
 
-    def attribute(
-        self,
-        x: torch.Tensor,
-        mask: torch.Tensor,
-        delta: torch.Tensor,
-        static: torch.Tensor,
-    ) -> np.ndarray:
+    def attribute(self, input) -> np.ndarray:
         self.base_model.zero_grad()
         self.base_model.eval()
 
@@ -344,20 +330,133 @@ class KernelShapExplainer(BaseExplainer):
         orig_cudnn_setting = torch.backends.cudnn.enabled
         torch.backends.cudnn.enabled = False
 
+        x, mask, _ = input
         x = x.to(self.device)
         assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
         baseline, baseline_mask = self.create_baseline(x, mask)
         score = self.explainer.attribute(
             x,
-            n_samples=10,
+            # n_samples=10,
             baselines=baseline,
-            additional_forward_args=(mask, delta, static, None, False),
+            additional_forward_args=(mask, ),
         )
         torch.backends.cudnn.enabled = orig_cudnn_setting
         return score.detach().cpu().numpy()
 
     def _get_base_name(self) -> str:
         return "KernelSHAP"
+
+
+class DeepLiftShapExplainer(BaseExplainer):
+    """
+    The explainer for DeepLiftSHAP using zeros as the baseline and the captum
+    implementation. Multiclass case is not implemented.
+    """
+
+    def __init__(self, config: ExplainerConfig):
+        super().__init__(config)
+        self.explainer = None
+
+    def _initialize_explainer(self) -> None:
+        # Wrap the predict method in a module if it's a function
+        class ModelWrapper(nn.Module):
+            def __init__(self, predict_func):
+                super().__init__()
+                self.predict = predict_func
+
+            def forward(self, x, mask, *args, **kwargs):
+                return self.predict(x, mask, *args, **kwargs)
+
+        wrapped_model = ModelWrapper(self.base_model.predict)
+        self.explainer = DeepLiftShap(wrapped_model)
+
+    def attribute(self, input) -> np.ndarray:
+        self.base_model.zero_grad()
+        self.base_model.eval()
+
+        # Save and restore cudnn enabled
+        orig_cudnn_setting = torch.backends.cudnn.enabled
+        torch.backends.cudnn.enabled = False
+
+        x, mask, _ = input
+        x = x.to(self.device)
+        assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
+        baseline, baseline_mask = self.create_baseline(x, mask)
+        score = self.explainer.attribute(
+            x,
+            # n_samples=10,
+            baselines=baseline,
+            additional_forward_args=(mask, ),
+        )
+        torch.backends.cudnn.enabled = orig_cudnn_setting
+        return score.detach().cpu().numpy()
+
+    def _get_base_name(self) -> str:
+        return "DeepLiftSHAP"
+
+
+class GradientShapExplainer(BaseExplainer):
+    """
+    The explainer for GradientSHAP using zeros as the baseline and the captum
+    implementation. Multiclass case is not implemented.
+    """
+
+    def __init__(self, config: ExplainerConfig):
+        super().__init__(config)
+        self.explainer = None
+
+    def _initialize_explainer(self) -> None:
+        self.explainer = GradientShap(self.base_model.predict)
+
+    def attribute(self, input) -> np.ndarray:
+        self.base_model.zero_grad()
+        self.base_model.eval()
+
+        # Save and restore cudnn enabled
+        orig_cudnn_setting = torch.backends.cudnn.enabled
+        torch.backends.cudnn.enabled = False
+
+        x, mask, _ = input
+        x = x.to(self.device)
+        assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
+        baseline, baseline_mask = self.create_baseline(x, mask)
+        score = self.explainer.attribute(
+            x,
+            # n_samples=10,
+            baselines=baseline,
+            additional_forward_args=(mask, ),
+        )
+        torch.backends.cudnn.enabled = orig_cudnn_setting
+        return score.detach().cpu().numpy()
+
+    def _get_base_name(self) -> str:
+        return "GradientSHAP"
+
+
+class IGExplainer(BaseExplainer):
+    """
+    The explainer for integrated gradients using configurable baseline and the captum
+    implementation. Multiclass case is not implemented.
+    """
+
+    def _initialize_explainer(self) -> None:
+        self.explainer = IntegratedGradients(self.base_model.predict)
+
+    def attribute(self, input) -> np.ndarray:
+        self.setup_attribution()
+        x, mask, _ = input
+        baseline, baseline_mask = self.create_baseline(x, mask)
+        score = self.explainer.attribute(
+            x,
+            baselines=baseline,
+            additional_forward_args=(mask, ),
+        )
+
+        self.cleanup_attribution()
+        return score.detach().cpu().numpy()
+
+    def _get_base_name(self) -> str:
+        return "IG"
 
 
 class DeepLiftExplainer(BaseExplainer):
@@ -377,19 +476,13 @@ class DeepLiftExplainer(BaseExplainer):
                 super().__init__()
                 self.predict = predict_func
 
-            def forward(self, x, mask, delta, static, *args, **kwargs):
-                return self.predict(x, mask, delta, static, *args, **kwargs)
+            def forward(self, x, mask, *args, **kwargs):
+                return self.predict(x, mask, *args, **kwargs)
 
         wrapped_model = ModelWrapper(self.base_model.predict)
         self.explainer = DeepLift(wrapped_model)
 
-    def attribute(
-        self,
-        x: torch.Tensor,
-        mask: torch.Tensor,
-        delta: torch.Tensor,
-        static: torch.Tensor,
-    ) -> np.ndarray:
+    def attribute(self, input) -> np.ndarray:
         self.base_model.zero_grad()
         self.base_model.eval()
 
@@ -401,20 +494,12 @@ class DeepLiftExplainer(BaseExplainer):
         ), "TODO: Implement retrospective for > 1 class"
 
         # Create baseline
+        x, mask, _ = input
         baseline, baseline_mask = self.create_baseline(x, mask)
-
-        # Get model prediction for baseline
-        with torch.no_grad():
-            base_pred = self.base_model(baseline, mask, delta, static, None, False)
-            base_value = base_pred[
-                0, -1
-            ].item()  # Get last timestep prediction for first instance
-
-        # Get attributions
         score = self.explainer.attribute(
             x,
             baselines=baseline,
-            additional_forward_args=(mask, delta, static, None, False),
+            additional_forward_args=(mask, ),
         )
 
         torch.backends.cudnn.enabled = orig_cudnn_setting
@@ -422,42 +507,6 @@ class DeepLiftExplainer(BaseExplainer):
 
     def _get_base_name(self) -> str:
         return "DeepLIFT"
-
-
-class IGExplainer(BaseExplainer):
-    """
-    The explainer for integrated gradients using configurable baseline and the captum
-    implementation. Multiclass case is not implemented.
-    """
-
-    def _initialize_explainer(self) -> None:
-        self.explainer = IntegratedGradients(self.base_model.predict)
-
-    def attribute(
-        self,
-        x: torch.Tensor,
-        mask: torch.Tensor,
-        delta: torch.Tensor,
-        static: torch.Tensor,
-    ) -> np.ndarray:
-        self.setup_attribution(x)
-        x = x.to(self.device)
-
-        # Create baseline based on configuration
-        baseline, baseline_mask = self.create_baseline(x, mask)
-
-        # Get attributions
-        score = self.explainer.attribute(
-            x,
-            baselines=baseline,
-            additional_forward_args=(mask, delta, static, None, False),
-        )
-
-        self.cleanup_attribution()
-        return score.detach().cpu().numpy()
-
-    def _get_base_name(self) -> str:
-        return "IG"
 
 
 class FOExplainer(BaseExplainer):
@@ -473,17 +522,11 @@ class FOExplainer(BaseExplainer):
     def _initialize_explainer(self) -> None:
         pass
 
-    def attribute(
-        self,
-        x: torch.Tensor,
-        mask: torch.Tensor,
-        delta: torch.Tensor,
-        static: torch.Tensor,
-    ) -> np.ndarray:
+    def attribute(self, input) -> np.ndarray:
         self.base_model.eval()
         self.base_model.zero_grad()
 
-        x = x.to(self.device)
+        x, mask, _ = input
         batch_size, t_len, n_features = x.shape
         score = np.zeros(x.shape)
 
@@ -497,10 +540,7 @@ class FOExplainer(BaseExplainer):
             p_y_t = self.base_model.predict(
                 x[:, : t + 1, :],
                 mask[:, : t + 1, :],
-                delta[:, : t + 1, :],
-                static,
                 timesteps[:, : t + 1],
-                return_all=False,
             )
             for i in range(n_features):
                 x_hat = x[:, : t + 1, :].clone()
@@ -522,10 +562,7 @@ class FOExplainer(BaseExplainer):
                 y_hat_t = self.base_model.predict(
                     x_hat,
                     mask_hat,
-                    delta[:, : t + 1, :],
-                    static,
                     timesteps[:, : t + 1],
-                    return_all=False,
                 )
                 kl = torch.abs(y_hat_t - p_y_t)
                 kl_score = np.mean(kl.detach().cpu().numpy(), -1)
@@ -556,17 +593,11 @@ class AFOExplainer(BaseExplainer):
         """Initialize the AFO explainer."""
         pass
 
-    def attribute(
-        self,
-        x: torch.Tensor,
-        mask: torch.Tensor,
-        delta: torch.Tensor,
-        static: torch.Tensor,
-    ) -> np.ndarray:
+    def attribute(self, input) -> np.ndarray:
         self.base_model.eval()
         self.base_model.zero_grad()
 
-        x = x.to(self.device)
+        x, mask, _ = input
         batch_size, t_len, n_features = x.shape
         score = np.zeros(x.shape)
 
@@ -579,10 +610,7 @@ class AFOExplainer(BaseExplainer):
             p_y_t = self.base_model.predict(
                 x[:, : t + 1, :],
                 mask[:, : t + 1, :],
-                delta[:, : t + 1, :],
-                static,
                 timesteps[:, : t + 1],
-                return_all=False,
             )
             for i in range(n_features):
                 x_hat = x[:, : t + 1, :].clone()
@@ -614,8 +642,6 @@ class AFOExplainer(BaseExplainer):
                 y_hat_t = self.base_model.predict(
                     x_hat,
                     mask_hat[:, : t + 1, :],
-                    delta[:, : t + 1, :],
-                    static,
                     timesteps[:, : t + 1],
                     return_all=False,
                 )
@@ -643,20 +669,14 @@ class ShapleyValueTimeExplainer(BaseExplainer):
     def _initialize_explainer(self) -> None:
         self.explainer = ShapleyValueSampling(self.base_model.predict)
 
-    def attribute(
-        self,
-        x: torch.Tensor,
-        mask: torch.Tensor,
-        delta: torch.Tensor,
-        static: torch.Tensor,
-    ) -> np.ndarray:
+    def attribute(self, input) -> np.ndarray:
         self.base_model.zero_grad()
         self.base_model.eval()
 
         orig_cudnn_setting = torch.backends.cudnn.enabled
         torch.backends.cudnn.enabled = False
 
-        x = x.to(self.device)
+        x, mask, _ = input
         _, t_len, n_features = x.shape
         score = np.zeros(x.shape)
 
@@ -682,14 +702,10 @@ class ShapleyValueTimeExplainer(BaseExplainer):
 
             timestep_score = self.explainer.attribute(
                 x[:, : t + 1, :],
-                n_samples=10,
+                # n_samples=10,
                 baselines=x_hat[:, : t + 1, :],
                 additional_forward_args=(
                     mask[:, : t + 1, :],
-                    delta[:, : t + 1, :],
-                    static,
-                    None,
-                    False,
                 ),
                 show_progress=False,
             )
@@ -726,20 +742,14 @@ class DeepLiftTimeExplainer(BaseExplainer):
         wrapped_model = ModelWrapper(self.base_model.predict)
         self.explainer = DeepLift(wrapped_model)
 
-    def attribute(
-        self,
-        x: torch.Tensor,
-        mask: torch.Tensor,
-        delta: torch.Tensor,
-        static: torch.Tensor,
-    ) -> np.ndarray:
+    def attribute(self, input) -> np.ndarray:
         self.base_model.zero_grad()
         self.base_model.eval()
 
         orig_cudnn_setting = torch.backends.cudnn.enabled
         torch.backends.cudnn.enabled = False
 
-        x = x.to(self.device)
+        x, mask, _ = input
         _, t_len, n_features = x.shape
         score = np.zeros(x.shape)
 
@@ -767,10 +777,6 @@ class DeepLiftTimeExplainer(BaseExplainer):
                 baselines=x_hat[:, : t + 1, :],
                 additional_forward_args=(
                     mask[:, : t + 1, :],
-                    delta[:, : t + 1, :],
-                    static,
-                    None,
-                    False,
                 ),
             )
             score[:, t, :] = timestep_score.detach().cpu().numpy()[:, -1, :]
@@ -796,20 +802,14 @@ class IGTimeExplainer(BaseExplainer):
     def _initialize_explainer(self) -> None:
         self.explainer = IntegratedGradients(self.base_model.predict)
 
-    def attribute(
-        self,
-        x: torch.Tensor,
-        mask: torch.Tensor,
-        delta: torch.Tensor,
-        static: torch.Tensor,
-    ) -> np.ndarray:
+    def attribute(self, input) -> np.ndarray:
         self.base_model.zero_grad()
         self.base_model.eval()
 
         orig_cudnn_setting = torch.backends.cudnn.enabled
         torch.backends.cudnn.enabled = False
 
-        x = x.to(self.device)
+        x, mask, _ = input
         _, t_len, n_features = x.shape
         score = np.zeros(x.shape)
 
@@ -839,10 +839,6 @@ class IGTimeExplainer(BaseExplainer):
                 baselines=x_hat[:, : t + 1, :],
                 additional_forward_args=(
                     mask[:, : t + 1, :],
-                    delta[:, : t + 1, :],
-                    static,
-                    None,
-                    False,
                 ),
             )
             score[:, t, :] = timestep_score.detach().cpu().numpy()[:, -1, :]
@@ -852,217 +848,3 @@ class IGTimeExplainer(BaseExplainer):
 
     def _get_base_name(self) -> str:
         return "IG (Timewise)"
-
-
-class ShapleyValueSamplingExplainer(BaseExplainer):
-    def __init__(self, config, base, n_samples=10, **kwargs):
-        super().__init__(config)
-        # import pdb; pdb.set_trace()
-        self.data_base = (
-            torch.tensor(base["data"]).type_as(torch.FloatTensor()).to(self.device)
-        )
-        self.static_base = (
-            torch.tensor(base["age"]).type_as(torch.FloatTensor()).to(self.device)
-        )
-        self.n_samples = n_samples
-        if len(kwargs) > 0:
-            log = logging.getLogger(ShapleyValueSamplingExplainer.__name__)
-            log.warning(f"kwargs is not empty. Unused kwargs={kwargs}")
-
-    def _initialize_explainer(self) -> None:
-        self.explainer = ShapleyValueSampling(self.base_model.predict)
-
-    def attribute(self, data_b, mask_b, data_a, mask_a, delta, static):
-        self.base_model.eval()
-        self.base_model.zero_grad()
-
-        # Move all inputs to device
-        data_b, mask_b, data_a, mask_a, delta, static = (
-            data_b.to(self.device),
-            mask_b.to(self.device),
-            data_a.to(self.device),
-            mask_a.to(self.device),
-            delta.to(self.device),
-            static.to(self.device),
-        )
-        if len(static.shape) == 1:
-            static = static.unsqueeze(1)
-        elif len(static.shape) == 2 and static.shape[1] != 1:
-            static = static[:, 0].unsqueeze(1)
-
-        batch_size, num_timesteps, feature_size = data_b.shape
-        static_size = 1
-        total_attrib = [
-            torch.zeros(data_b.shape).to(self.device),
-            torch.zeros(static.shape).to(self.device),
-        ]
-
-        with torch.no_grad():
-            data = [data_b, static]  # data_b is already B x T x F
-            base = [
-                self.data_base.repeat(batch_size, num_timesteps, 1),  # Shape: B x T x F
-                self.static_base.repeat(batch_size).unsqueeze(1),  # Shape: B x 1
-            ]
-            mask = [
-                torch.arange(feature_size)
-                .to(self.device)
-                .repeat(batch_size, 1),  # Shape: B x F
-                (feature_size + torch.arange(static_size))
-                .to(self.device)
-                .repeat(batch_size, 1),  # Shape: B x 1
-            ]
-            iter_c = 0
-
-            init_score = self.base_model(
-                base[0],  # Shape: B x T x F
-                mask_b,  # Shape: B x T x F
-                data_a,
-                mask_a,
-                base[1],  # Shape: B x 1
-            )
-
-            # Generate all permutations at once
-            all_perm_lists = self._parallel_perm_gen(feature_size, self.n_samples)
-            
-            # Generate all data and masks in parallel
-            all_data, all_masks = self._parallel_data_mask_gen(data, base, mask, all_perm_lists)
-            
-            # Process all permutations
-            for perm_data, perm_masks in zip(all_data, all_masks):
-                pre_score = init_score
-                iter_c += 1
-                
-                # Process each permutation's data
-                cur_score = self.base_model(
-                    perm_data[0],
-                    mask_b,
-                    data_a,
-                    mask_a,
-                    perm_data[1],
-                )
-                
-                # Rest of the attribution calculation remains the same
-                diff = cur_score - pre_score
-                if len(diff.shape) == 1:
-                    diff = diff.unsqueeze(1)
-                
-                # Apply attributions with proper shape handling
-                cur_attrib = []
-                for idx, temp_mask in enumerate(perm_masks):
-                    if idx == 0:  # For time-series data
-                        # Make sure the mask is compatible with the diff
-                        # temp_mask is likely [B, T, F]
-                        # We need diff to be broadcastable to [B, T, F]
-                        # If diff is [B, 1], we expand it
-                        if (
-                            diff.shape != temp_mask.shape
-                            and len(temp_mask.shape) == 3
-                        ):
-                            # Expand diff to match the feature dimension of temp_mask
-                            if (
-                                diff.shape[2] == 1
-                                and temp_mask.shape[2] > 1
-                            ):
-                                diff_feat_expanded = diff.expand(
-                                    -1, -1, temp_mask.shape[2]
-                                )
-                                cur_attrib.append(diff_feat_expanded * temp_mask)
-                            else:
-                                # If dimensions don't match and can't be easily expanded
-                                # Just use the mask for the last timestep
-                                last_temp_mask = temp_mask[
-                                    :, -1:, :
-                                ]  # Get just the last timestep, keeping dim
-                                cur_attrib.append(diff * last_temp_mask)
-                        else:
-                            cur_attrib.append(diff * temp_mask)
-                    else:  # For static features
-                        # Handle static features differently
-                        if len(temp_mask.shape) == 2:  # [B, 1] or [B, F]
-                            # If diff is [B, T, 1] and temp_mask is [B, 1]
-                            # Just use diff[:, -1, :] (the last timestep) for computation
-                            if (
-                                len(diff.shape) == 3
-                                and diff.shape[1] > 1
-                            ):
-                                last_diff = diff[:, -1, :]  # [B, 1]
-                                cur_attrib.append(last_diff * temp_mask)
-                            else:
-                                # diff is already [B, 1], use it directly
-                                cur_attrib.append(diff * temp_mask)
-                        else:
-                            # Fallback for any other shape
-                            print(
-                                f"Unexpected mask shape: {temp_mask.shape}, diff shape: {diff.shape}"
-                            )
-                            # Just append zeros to maintain the list structure
-                            cur_attrib.append(torch.zeros_like(temp_mask))
-
-                # Update total attributions
-                total_attrib = [
-                    total_attrib[idx] + cur_attrib[idx]
-                    for idx in range(len(cur_attrib))
-                ]
-                pre_score = cur_score
-
-            feature_attrib = (total_attrib[0].cpu() / iter_c).numpy()
-            return feature_attrib
-
-    def _parallel_perm_gen(self, num_features: int, num_samples: int):
-        # Generate all permutations at once using parallel torch operations
-        all_perms = torch.stack([torch.randperm(num_features) for _ in range(num_samples)])
-        return all_perms.tolist()
-
-    def _parallel_data_mask_gen(self, data, base, mask, all_perm_lists):
-        batch_size, num_timesteps, _ = data[0].shape
-        num_perms = len(all_perm_lists)
-        
-        # Pre-allocate tensors for all permutations
-        all_data = []
-        all_masks = []
-        
-        # Process all permutations in parallel
-        for perm_list in all_perm_lists:
-            cur_data = [b.clone() for b in base]
-            
-            for i in range(len(perm_list)):
-                feature_masks = []
-                
-                # Process time-series and static features in parallel
-                for m_idx, m in enumerate(mask):
-                    if m_idx == 0:  # Time-series data
-                        feature_mask = m == perm_list[i]  # [B, F]
-                        expanded_mask = torch.zeros(
-                            (batch_size, num_timesteps, feature_mask.size(1)),
-                            dtype=torch.bool,
-                            device=feature_mask.device
-                        )
-                        expanded_mask[:, -1, :] = feature_mask  # Set last timestep for all batches at once
-                        feature_masks.append(expanded_mask)
-                    else:  # Static features
-                        feature_mask = m == perm_list[i]
-                        feature_masks.append(feature_mask)
-                
-                # Apply masks to create new data in parallel
-                new_data = []
-                for d_idx, (d, cur) in enumerate(zip(data, cur_data)):
-                    mask_tensor = feature_masks[d_idx]
-                    
-                    if d_idx == 0:  # Time-series data
-                        new_d = cur.clone()
-                        new_d[:, -1, :] = cur[:, -1, :] * (~mask_tensor[:, -1, :]).to(cur.dtype) + \
-                                         d[:, -1, :] * mask_tensor[:, -1, :].to(d.dtype)
-                    else:  # Static features
-                        new_d = cur * (~mask_tensor).to(cur.dtype) + d * mask_tensor.to(d.dtype)
-                    
-                    new_data.append(new_d)
-                
-                cur_data = new_data
-                
-            all_data.append(cur_data)
-            all_masks.append(feature_masks)
-        
-        return all_data, all_masks
-
-    def _get_base_name(self) -> str:
-        return "shapley_value_sampling_explainer"

@@ -7,7 +7,7 @@ test_vc_small() {
     cv=0
     num_ensemble=1
 
-    # explainer_list="shapley lime kernelshap ig deeplift fo afo fit winit shapley_time ig_time"
+    # explainer_list="shap lime kernelshap ig deeplift fo afo fit winit shapley_time ig_time"
     explainer_list="afo"
     for explainer in ${explainer_list}; do
         CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
@@ -42,7 +42,7 @@ test_vc() {
     # num_ensemble=10
     num_ensemble=1
 
-    # explainer_list="shapley lime kernelshap ig deeplift fo afo fit winit shapley_time ig_time"
+    # explainer_list="shap lime kernelshap ig deeplift fo afo fit winit shapley_time ig_time"
     # explainer_list="lime deeplift fo afo"
     explainer_list="shapley_time ig_time deeplift_time"
     for explainer in ${explainer_list}; do
@@ -76,7 +76,7 @@ test_score_delta_model() {
     cv=0
     num_ensemble=1
 
-    explainer_list="shapley_sampling"
+    explainer_list="shap"
     # explainer_list="dynamask"
 
     for explainer in ${explainer_list}; do
@@ -101,6 +101,59 @@ test_score_delta_model() {
     done
 }
 
+
+run_mimic3o_p19() {
+    # data=mimic3o
+    # datapath=data/mimic3o
+    # modeltype=LSTM
+    # ckptpath=ckpt/LSTM/mimic3o/model.best.pth.tar
+
+    # data=physionet19
+    # datapath=data/physionet19
+    # modeltype=LSTM
+    # ckptpath=ckpt/LSTM/physionet19/model.best.pth.tar
+
+    # data=mimic3o
+    # datapath=data/mimic3o
+    # modeltype=SEFT
+    # ckptpath=ckpt/SEFT/mimic3o/model.best.pth.tar
+
+    data=physionet19
+    datapath=data/physionet19
+    modeltype=SEFT
+    ckptpath=ckpt/SEFT/physionet19/model.best.pth.tar
+
+    cv=0
+    num_ensemble=1
+    plotpath=plots/mimic3o
+
+    # explainer_list="shap lime kernelshap ig deeplift fo afo fit winit shapley_time ig_time"
+    # explainer_list="fo afo shap kernelshap deeplift ig lime fit winit"
+    explainer_list="deepliftshap"
+
+    for explainer in ${explainer_list}; do
+        CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
+            --eval \
+            --cv ${cv} \
+            --data ${data} \
+            --datapath ${datapath} \
+            --modeltype ${modeltype} \
+            --ckptpath ${ckptpath} \
+            --explainer ${explainer} \
+            --logpath logs/${data}_${explainer} \
+            --outpath output/${data}_${explainer} \
+            --plotpath plots/${data}_${explainer} \
+            --logfile ${data}_${explainer} \
+            --resultfile ${data}_${explainer} \
+            --testbs 200 \
+            --numensemble ${num_ensemble} \
+            2>&1
+        wait_n
+        i=$((i + 1))
+    done
+}
+
+
 wait_n() {
     background=($(jobs -p))
     echo ${num_max_jobs}
@@ -116,4 +169,5 @@ num_max_jobs=20
 
 # test_vc_small
 # test_vc
-test_score_delta_model
+# test_score_delta_model
+run_mimic3o_p19

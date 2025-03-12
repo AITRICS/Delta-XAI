@@ -24,7 +24,7 @@ class FITExplainer(BaseExplainer):
         feature_size: int,
         data_name: str,
         path: pathlib.Path,
-        num_samples: int = 1,
+        num_samples: int = 10,
         counterfactual_strategy: str = "carry_forward",
         feature_strategies: dict = None,
         **kwargs,
@@ -51,24 +51,25 @@ class FITExplainer(BaseExplainer):
                 There should be no additional kwargs.
         """
         # Create a config object for BaseExplainer
-        config = type('Config', (), {'device': device})()
+        config = type("Config", (), {"device": device})()
         super().__init__(config)
-        
+
         # Initialize logger first
         self.log = logging.getLogger(FITExplainer.__name__)
-        
+
         self.generator: JointFeatureGenerator | None = None
         self.feature_size = feature_size
         self.n_samples = num_samples
         self.data_name = data_name
         self.path = path
-        
+
         # Set counterfactual strategy
         self.counterfactual_strategy = (
-            "carry_forward" if path is None and counterfactual_strategy == "generator"
+            "carry_forward"
+            if path is None and counterfactual_strategy == "generator"
             else counterfactual_strategy
         )
-        
+
         # Set counterfactual strategies per feature
         if feature_strategies is None:
             # Use same strategy for all features
@@ -82,7 +83,7 @@ class FITExplainer(BaseExplainer):
                 if strategy not in valid_strategies:
                     raise ValueError(f"Invalid strategy '{strategy}' for feature {i}")
             self.feature_strategies = feature_strategies
-        
+
         if len(kwargs) > 0:
             self.log.warning(f"kwargs is not empty. Unused kwargs={kwargs}")
 
@@ -108,12 +109,12 @@ class FITExplainer(BaseExplainer):
                 static = static[0].repeat(batch_size)  # Take first value and repeat
 
         p = self.base_model.predict(
-            x, 
-            mask, 
+            x,
+            mask,
             None,
             static,  # Use static as age
             timesteps=timesteps,
-            return_all=False
+            return_all=False,
         )
         if self.base_model.num_states == 1:
             prob_distribution = torch.cat((1 - p, p), dim=1)
@@ -127,7 +128,9 @@ class FITExplainer(BaseExplainer):
             return
 
         if self.path is None:
-            self.log.warning("Path not provided for generator strategy. Falling back to carry_forward.")
+            self.log.warning(
+                "Path not provided for generator strategy. Falling back to carry_forward."
+            )
             # Update all generator strategies to carry_forward
             self.feature_strategies = {
                 f: "carry_forward" if s == "generator" else s
@@ -170,20 +173,28 @@ class FITExplainer(BaseExplainer):
         if self.generator is not None:  # Add check before calling load_generator
             self.generator.load_generator()
 
-    def attribute(self, x, mask=None, delta=None, static=None):
+    def attribute(self, batch):
         """
+        Compute feature attributions for a batch of data.
+
         Args:
-            x: Input tensor of shape (batch_size, time_steps, features)
-            mask: Optional mask tensor of same shape as x
-            delta: Optional delta tensor (unused)
-            static: Optional static tensor (unused)
+            batch: A tuple/list containing:
+                - x: Input tensor of shape (batch_size, time_steps, features)
+                - mask: Mask tensor of same shape as x
+                - static: Static features tensor
+                - y: Target tensor
+
+        Returns:
+            numpy.ndarray: Feature importance scores of shape (batch_size, time_steps, features)
         """
+        x, mask, _ = batch
         if self.generator is not None:
             self.generator.eval()
             self.generator.to(self.device)
 
         x = x.to(self.device)
-        batch_size, t_len, n_features = x.shape  # Changed order of dimensions
+        mask = mask.to(self.device)
+        batch_size, t_len, n_features = x.shape
         timesteps = (
             torch.linspace(0, 1, t_len, device=x.device)
             .unsqueeze(0)
@@ -191,41 +202,47 @@ class FITExplainer(BaseExplainer):
         )
 
         score = np.zeros(list(x.shape))  # Will be B x T x F
-        
+
         # Handle t=0 using appropriate imputation strategy
         p_y_t = self._model_predict(
             x[:, :1, :],  # Changed indexing order
             mask[:, :1, :] if mask is not None else None,  # Changed indexing order
             timesteps[:, :1],
-            static=static
         )
-        
+
         for i in range(n_features):
             # Create baseline for t=0 using counterfactuals
-            counterfactuals = self._generate_counterfactuals(1, x[:, :1, :], None)  # Changed indexing order
+            counterfactuals = self._generate_counterfactuals(
+                1, x[:, :1, :], None
+            )  # Changed indexing order
             x_hat = x[:, :1, :].clone().unsqueeze(0).repeat(self.n_samples, 1, 1, 1)
-            x_hat = x_hat.reshape(self.n_samples * batch_size, 1, n_features)  # Changed shape order
-            counterfactuals_reshaped = counterfactuals[i].reshape(self.n_samples * batch_size, 1)
+            x_hat = x_hat.reshape(
+                self.n_samples * batch_size, 1, n_features
+            )  # Changed shape order
+            counterfactuals_reshaped = counterfactuals[i].reshape(
+                self.n_samples * batch_size, 1
+            )
             x_hat[:, 0, i] = counterfactuals_reshaped[:, 0]  # Changed indexing order
-            
+
             mask_hat = None
             if mask is not None:
                 # import pdb; pdb.set_trace()
-                mask_hat = mask[:, :1, :].unsqueeze(0).repeat(self.n_samples, 1, 1, 1)  # Changed indexing order
+                mask_hat = (
+                    mask[:, :1, :].unsqueeze(0).repeat(self.n_samples, 1, 1, 1)
+                )  # Changed indexing order
                 mask_hat[:, 0, :, i] = 1  # Changed indexing order
                 mask_hat = mask_hat.reshape(-1, 1, n_features)  # Changed shape order
-            
+
             time_hat = timesteps[:, :1].unsqueeze(0).repeat(self.n_samples, 1, 1)
             time_hat = time_hat.reshape(-1, 1)
-            
+
             y_hat_t = self._model_predict(
                 x_hat,
                 mask_hat,
                 time_hat,
-                static=static
             )
             y_hat_t = y_hat_t.reshape(self.n_samples, batch_size, y_hat_t.shape[-1])
-            
+
             p_y_t_expanded = p_y_t.unsqueeze(0).expand(self.n_samples, -1, -1)
             diff = torch.sum(
                 torch.nn.KLDivLoss(reduction="none")(
@@ -234,40 +251,61 @@ class FITExplainer(BaseExplainer):
                 -1,
             )
             E_diff = torch.mean(diff, dim=0).detach().cpu().numpy()
-            score[:, 0, i] = 2.0 / (1 + np.exp(-5 * E_diff)) - 1  # Changed indexing order
+            score[:, 0, i] = (
+                2.0 / (1 + np.exp(-5 * E_diff)) - 1
+            )  # Changed indexing order
 
         # Original attribution for t > 0
         for t in range(1, t_len):
             p_y_t = self._model_predict(
-                x[:, :t+1, :],  # Changed indexing order
-                mask[:, :t+1, :] if mask is not None else None,  # Changed indexing order
-                timesteps[:, :t+1],
-                static=static
+                x[:, : t + 1, :],  # Changed indexing order
+                (
+                    mask[:, : t + 1, :] if mask is not None else None
+                ),  # Changed indexing order
+                timesteps[:, : t + 1],
             )
             p_tm1 = self._model_predict(
                 x[:, :t, :],  # Changed indexing order
                 mask[:, :t, :] if mask is not None else None,  # Changed indexing order
                 timesteps[:, :t],
-                static=static
             )
 
             for i in range(n_features):
-                counterfactuals = self._generate_counterfactuals(1, x[:, :t, :], x[:, t:t+1, :])  # Changed indexing order
-                x_hat = x[:, :t+1, :].clone().unsqueeze(0).repeat(self.n_samples, 1, 1, 1)
-                x_hat = x_hat.reshape(self.n_samples * batch_size, t+1, n_features)  # Changed shape order
-                counterfactuals_reshaped = counterfactuals[i].reshape(self.n_samples * batch_size, 1)
-                x_hat[:, t, i] = counterfactuals_reshaped[:, 0]  # Changed indexing order
+                counterfactuals = self._generate_counterfactuals(
+                    1, x[:, :t, :], x[:, t : t + 1, :]
+                )  # Changed indexing order
+                x_hat = (
+                    x[:, : t + 1, :]
+                    .clone()
+                    .unsqueeze(0)
+                    .repeat(self.n_samples, 1, 1, 1)
+                )
+                x_hat = x_hat.reshape(
+                    self.n_samples * batch_size, t + 1, n_features
+                )  # Changed shape order
+                counterfactuals_reshaped = counterfactuals[i].reshape(
+                    self.n_samples * batch_size, 1
+                )
+                x_hat[:, t, i] = counterfactuals_reshaped[
+                    :, 0
+                ]  # Changed indexing order
 
                 mask_hat = None
                 if mask is not None:
-                    mask_hat = mask[:, :t+1, :].unsqueeze(0).repeat(self.n_samples, 1, 1, 1)  # Changed indexing order
+                    mask_hat = (
+                        mask[:, : t + 1, :].unsqueeze(0).repeat(self.n_samples, 1, 1, 1)
+                    )  # Changed indexing order
                     mask_hat[:, :, t, i] = 1  # Changed indexing order
-                    mask_hat = mask_hat.reshape(-1, t+1, n_features)  # Changed shape order
+                    mask_hat = mask_hat.reshape(
+                        -1, t + 1, n_features
+                    )  # Changed shape order
 
-                time_hat = timesteps[:, :t+1].unsqueeze(0).repeat(self.n_samples, 1, 1)
-                time_hat = time_hat.reshape(-1, t+1)
+                time_hat = (
+                    timesteps[:, : t + 1].unsqueeze(0).repeat(self.n_samples, 1, 1)
+                )
+                time_hat = time_hat.reshape(-1, t + 1)
 
-                y_hat_t = self._model_predict(x_hat, mask_hat, time_hat, static=static)
+                y_hat_t = self._model_predict(x_hat, mask_hat, time_hat)
                 y_hat_t = y_hat_t.reshape(self.n_samples, batch_size, y_hat_t.shape[-1])
 
                 first_term = torch.sum(
@@ -283,7 +321,9 @@ class FITExplainer(BaseExplainer):
                 div = first_term.unsqueeze(0) - second_term
                 E_div = torch.mean(div, dim=0).detach().cpu().numpy()
 
-                score[:, t, i] = 2.0 / (1 + np.exp(-5 * E_div)) - 1  # Changed indexing order
+                score[:, t, i] = (
+                    2.0 / (1 + np.exp(-5 * E_div)) - 1
+                )  # Changed indexing order
 
         self.log.info("attribute done")
         return score
@@ -291,20 +331,17 @@ class FITExplainer(BaseExplainer):
     def get_name(self) -> str:
         """Get the full name of the explainer including strategies."""
         base_name = self._get_base_name()
-        
+
         # For compatibility, use the most common strategy as the main strategy
         strategy_counts = {"generator": 0, "carry_forward": 0, "zero": 0}
         for strategy in self.feature_strategies.values():
             strategy_counts[strategy] += 1
-        
+
         main_strategy = max(strategy_counts.items(), key=lambda x: x[1])[0]
         return f"{base_name}_{main_strategy}"
 
     def _generate_counterfactuals(
-        self, 
-        time_forward: int,
-        x_in: torch.Tensor,
-        x_current: torch.Tensor = None
+        self, time_forward: int, x_in: torch.Tensor, x_current: torch.Tensor = None
     ) -> torch.Tensor:
         """
         Args:
@@ -319,12 +356,14 @@ class FITExplainer(BaseExplainer):
         )
 
         # Generate generator-based counterfactuals
-        generator_features = [f for f, s in self.feature_strategies.items() if s == "generator"]
+        generator_features = [
+            f for f, s in self.feature_strategies.items() if s == "generator"
+        ]
         if generator_features and self.generator is not None:
             # Transpose x_in to B x F x T for generator
             x_in_gen = x_in.transpose(1, 2)
             x_current_gen = x_current.transpose(1, 2) if x_current is not None else None
-            
+
             mu_z, std_z = self.generator.get_z_mu_std(x_in_gen)
             x_hat_t, _ = self.generator.forward_conditional_multisample_from_z_mu_std(
                 x_in_gen, x_current_gen, generator_features, mu_z, std_z, self.n_samples
@@ -335,30 +374,15 @@ class FITExplainer(BaseExplainer):
         # Handle carry_forward and zero features
         last_observation = x_in[:, -1, :]  # Changed indexing order
         is_timestep_zero = num_time == 1
-        
-        # Create reverse mapping from index to feature name
-        index_to_feature = {idx: name for name, idx in FEATURE_MAP.items()}
-        
+
         for f, strategy in self.feature_strategies.items():
-            if strategy == "carry_forward":
-                if is_timestep_zero:
-                    # Get feature name and its normal value
-                    feature_name = index_to_feature.get(f)
-                    if feature_name in NORMAL_VALUE:
-                        normal_value = NORMAL_VALUE[feature_name]
-                        counterfactuals[f, :, :, :] = torch.full_like(
-                            counterfactuals[f, :, :, :], 
-                            normal_value, 
-                            device=self.device
-                        )
-                    else:
-                        # Fallback to zero if feature not found
-                        counterfactuals[f, :, :, :] = 0
-                else:
-                    counterfactuals[f, :, :, :] = last_observation[:, f].unsqueeze(0).unsqueeze(-1).repeat(
-                        self.n_samples, 1, time_forward
-                    )
+            if strategy == "carry_forward" and not is_timestep_zero:
+                counterfactuals[f, :, :, :] = (
+                    last_observation[:, f]
+                    .unsqueeze(0)
+                    .unsqueeze(-1)
+                    .repeat(self.n_samples, 1, time_forward)
+                )
             elif strategy == "zero":
                 counterfactuals[f, :, :, :] = 0
-
         return counterfactuals

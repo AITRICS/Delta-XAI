@@ -148,55 +148,30 @@ class WinITExplainer(BaseExplainer):
         if len(kwargs):
             self.log.warning(f"kwargs is not empty. Unused kwargs={kwargs}")
 
-    def _model_predict(self, x, mask=None, timesteps=None, static=None):
-        """
-        Run predict on base model. If the output is binary, i.e. num_class = 1, we will make it
-        into a probability distribution by append (p, 1-p) to it.
-        """
-        assert timesteps is not None
-        # Expand static to match batch size if needed
-        if static is not None:
-            batch_size = x.shape[0]
-            if len(static.shape) == 1:  # If static is 1D
-                static = static[0].repeat(batch_size)  # Take first value and repeat
-            else:  # If static is already batched
-                static = static[0].repeat(batch_size)  # Take first value and repeat
-
-        p = self.base_model.predict(
-            x,
-            mask,
-            None,
-            static,  # Use static as age
-            timesteps=timesteps,
-            return_all=False,
-        )
+    def _model_predict(self, x, mask=None, timesteps=None):
+        p = self.base_model.predict(x, mask, timesteps)
         if self.base_model.num_states == 1:
             prob_distribution = torch.cat((1 - p, p), dim=1)
             return prob_distribution
         return p
 
-    def attribute(self, x, mask=None, delta=None, static=None):
+    def attribute(self, input) -> np.ndarray:
         """
         Compute WinIT attribution.
 
         Args:
-            x: Input tensor of shape (batch_size, time_steps, features)
-            mask: Optional mask tensor of same shape as x
-            delta: Optional delta tensor
-            static: Optional static features tensor
+            input: Tuple of (x, mask, label) where:
+                x: Input tensor of shape (batch_size, time_steps, features)
+                mask: Optional mask tensor of same shape as x
+                label: Optional label tensor
         """
+        x, mask, _ = input
         self.base_model.eval()
         self.base_model.zero_grad()
 
         batch_size, num_timesteps, num_features = x.shape
-
-        # Initialize score tensor with correct shape
         score = np.zeros((batch_size, num_features, num_timesteps))
-
         with torch.no_grad():
-            tic = time()
-
-            batch_size, num_timesteps, num_features = x.shape
             timesteps = (
                 torch.linspace(0, 1, num_timesteps, device=x.device)
                 .unsqueeze(0)
@@ -204,46 +179,20 @@ class WinITExplainer(BaseExplainer):
             )
 
             scores = []
-
-            # Create reverse mapping from index to feature name
-            index_to_feature = {idx: name for name, idx in FEATURE_MAP.items()}
-
-            # Handle first timestep (t=0) separately
             x_first = x[:, 0:1, :]
-            p_y = self._model_predict(
-                x_first,
-                mask[:, 0:1, :] if mask is not None else None,
-                timesteps[:, 0:1],
-                static=static,
-            )
+            p_y = self._model_predict(x_first, mask[:, 0:1, :] if mask is not None else None, timesteps[:, 0:1])
 
             first_score = np.zeros((batch_size, num_features, self.window_size))
             for f in range(num_features):
-                # Create baseline for feature f
                 x_baseline = x_first.clone()
-                if self.first_timestep_strategies[f] == "zero":
-                    x_baseline[:, 0, f] = 0.0
-                else:  # normal value imputation
-                    feature_name = index_to_feature.get(f)
-                    if feature_name in NORMAL_VALUE:
-                        x_baseline[:, 0, f] = NORMAL_VALUE[feature_name]
-                    else:
-                        x_baseline[:, 0, f] = (
-                            0.0  # fallback to zero if feature not found
-                        )
+                x_baseline[:, 0, f] = 0.0
 
-                # Update mask if needed
                 mask_baseline = None
                 if mask is not None:
                     mask_baseline = mask[:, 0:1, :].clone()
                     mask_baseline[:, 0, f] = 1
 
-                # Get prediction with baseline
-                p_y_baseline = self._model_predict(
-                    x_baseline, mask_baseline, timesteps[:, 0:1], static=static
-                )
-
-                # Compute attribution score for first timestep
+                p_y_baseline = self._model_predict(x_baseline, mask_baseline, timesteps[:, 0:1])
                 if self.metric == "kl":
                     score = torch.sum(
                         torch.nn.KLDivLoss(reduction="none")(
@@ -260,82 +209,40 @@ class WinITExplainer(BaseExplainer):
                     score = torch.sum((lhs + rhs) / 2, -1)
                 else:  # pd
                     score = torch.sum(torch.abs(p_y_baseline - p_y), -1)
-
                 first_score[:, f, 0] = score.detach().cpu().numpy()
 
             scores.append(first_score)
-
-            # Handle remaining timesteps as before
             for t in range(1, num_timesteps):
                 window_size = min(t, self.window_size)
                 if t == 0:
-                    scores.append(
-                        np.zeros((batch_size, num_features, self.window_size))
-                    )
+                    scores.append(np.zeros((batch_size, num_features, self.window_size)))
                     continue
 
-                p_y = self._model_predict(
-                    x[:, : t + 1, :],
-                    mask[:, : t + 1, :],
-                    timesteps[:, : t + 1],
-                    static=static,
-                )
-                iS_array = np.zeros(
-                    (num_features, window_size, batch_size), dtype=float
-                )
+                p_y = self._model_predict(x[:, : t + 1, :], mask[:, : t + 1, :], timesteps[:, : t + 1])
+                iS_array = np.zeros((num_features, window_size, batch_size), dtype=float)
                 for n in range(window_size):
                     time_past = t - n
                     time_forward = n + 1
-                    counterfactuals = self._generate_counterfactuals(
-                        time_forward, x[:, :time_past, :], x[:, time_past : t + 1, :]
-                    )
+                    counterfactuals = self._generate_counterfactuals(time_forward, x[:, :time_past, :], x[:, time_past : t + 1, :])
 
-                    # counterfactual shape = (num_feat, num_samples, batch_size, time_forward)
                     for f in range(num_features):
-                        # repeat input for num samples
-                        x_hat_in = (
-                            x[:, : t + 1, :]
-                            .unsqueeze(0)
-                            .repeat(self.num_samples, 1, 1, 1)
-                        )  # (ns, bs, time, f)
-                        # replace unknown with counterfactuals
-                        x_hat_in[:, :, time_past : t + 1, f] = counterfactuals[
-                            f, :, :, :
-                        ]
+                        x_hat_in = x[:, : t + 1, :].unsqueeze(0).repeat(self.num_samples, 1, 1, 1)
+                        x_hat_in[:, :, time_past : t + 1, f] = counterfactuals[f, :, :, :]
 
-                        mask_hat_in = (
-                            mask[:, : t + 1, :]
-                            .unsqueeze(0)
-                            .repeat(self.num_samples, 1, 1, 1)
-                        )
+                        mask_hat_in = mask[:, : t + 1, :].unsqueeze(0).repeat(self.num_samples, 1, 1, 1)
                         mask_hat_in[:, :, time_past : t + 1, f] = 1  # Values exist
 
-                        time_hat_in = (
-                            timesteps[:, : t + 1]
-                            .unsqueeze(0)
-                            .repeat(self.num_samples, 1, 1)
-                        )
+                        time_hat_in = timesteps[:, : t + 1].unsqueeze(0).repeat(self.num_samples, 1, 1)
 
                         p_y_hat = self._model_predict(
-                            x_hat_in.reshape(
-                                self.num_samples * batch_size, t + 1, num_features
-                            ),
-                            mask_hat_in.reshape(
-                                self.num_samples * batch_size, t + 1, num_features
-                            ),
+                            x_hat_in.reshape(self.num_samples * batch_size, t + 1, num_features),
+                            mask_hat_in.reshape(self.num_samples * batch_size, t + 1, num_features),
                             time_hat_in.reshape(self.num_samples * batch_size, t + 1),
-                            static=static,
                         )
-                        p_y_exp = (
-                            p_y.unsqueeze(0)
-                            .repeat(self.num_samples, 1, 1)
-                            .reshape(self.num_samples * batch_size, p_y.shape[-1])
-                        )
-                        iSab_sample = self._compute_metric(p_y_exp, p_y_hat).reshape(
-                            self.num_samples, batch_size
-                        )
+                        p_y_exp = p_y.unsqueeze(0).repeat(self.num_samples, 1, 1).reshape(self.num_samples * batch_size, p_y.shape[-1])
+
+                        iSab_sample = self._compute_metric(p_y_exp, p_y_hat).reshape(self.num_samples, batch_size)
                         iSab = torch.mean(iSab_sample, dim=0).detach().cpu().numpy()
-                        # For KL, the metric can be unbounded. We clip it for numerical stability.
                         iSab = np.clip(iSab, -1e6, 1e6)
                         iS_array[f, n, :] = iSab
 
@@ -343,21 +250,12 @@ class WinITExplainer(BaseExplainer):
                 b = iS_array[:, 1:, :] - iS_array[:, :-1, :]
                 iS_array[:, 1:, :] = b
 
-                score = iS_array[:, ::-1, :].transpose(2, 0, 1)  # (bs, nfeat, time)
-                # Pad the scores when time forward is less than window size.
+                score = iS_array[:, ::-1, :].transpose(2, 0, 1)
                 if score.shape[2] < self.window_size:
-                    score = np.pad(
-                        score, ((0, 0), (0, 0), (self.window_size - score.shape[2], 0))
-                    )
+                    score = np.pad(score, ((0, 0), (0, 0), (self.window_size - score.shape[2], 0)))
                 scores.append(score)
-            print(f"{np.stack(scores).shape=}")
-            self.log.info(f"Batch done: Time elapsed: {(time() - tic):.4f}")
 
-            scores = np.stack(scores).transpose(
-                (1, 0, 2, 3)
-            )  # (bs, fts, ts, window_size)
-
-            # Aggregate scores using the specified method
+            scores = np.stack(scores).transpose((1, 0, 2, 3))
             return self.aggregate_scores(scores, self.aggregate_method)
 
     def _compute_metric(
