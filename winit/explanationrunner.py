@@ -36,10 +36,11 @@ from winit.explainer.explainers import (
     DeepLiftTimeExplainer,
     IGTimeExplainer,
 )
-from winit.explainer.generator.generator import GeneratorTrainingResults
+from winit.explainer.deltashapexplainer import DeltaShapExplainer
 from winit.explainer.fitexplainers import FITExplainer
 from winit.explainer.winitexplainers import WinITExplainer
 from winit.explainer.dynamaskexplainer import DynamaskExplainer
+from winit.explainer.generator.generator import GeneratorTrainingResults
 from winit.modeltrainer import ModelTrainerWithCv
 from winit.plot import (
     BoxPlotter,
@@ -275,7 +276,7 @@ class ExplanationRunner:
 
         config = ExplainerConfig(
             device=self.device,
-            n_samples=50,
+            # n_samples=50,
             baseline_type=BaselineType.CARRY_FORWARD,
             additional_args=explainer_dict,
         )
@@ -324,6 +325,11 @@ class ExplanationRunner:
                 explainer = ShapleyValueSamplingExplainer(
                     config,
                     config.base_data,
+                )
+            elif explainer_name == "deltashap":
+                explainer = DeltaShapExplainer(
+                    config,
+                    self.model_trainers.model_trainers[cv].model,
                 )
             else:
                 explainer_map = {
@@ -660,30 +666,92 @@ class ExplanationRunner:
         orig_preds = self.run_inference(self.dataset.test_loader)
 
         testset = list(self.dataset.test_loader.dataset)
-        x_test, mask_test, y_test = torch.stack([x[0] for x in testset]).cpu().numpy(), torch.stack([x[1] for x in testset]).cpu().numpy(), torch.stack([x[-1] for x in testset]).cpu().numpy()
+        x_test, mask_test, y_test = (
+            torch.stack([x[0] for x in testset]).cpu().numpy(),
+            torch.stack([x[1] for x in testset]).cpu().numpy(),
+            torch.stack([x[-1] for x in testset]).cpu().numpy(),
+        )
         dfs = {}
         for masker in maskers:
-            new_xs, new_masks, importance_masks = masker.mask(x_test, mask_test, self.importances)
+            new_xs, new_masks, importance_masks = masker.mask(
+                x_test, mask_test, self.importances
+            )
             new_xs = {k: torch.from_numpy(v) for k, v in new_xs.items()}
             new_masks = {k: torch.from_numpy(v) for k, v in new_masks.items()}
-            importance_masks = {k: torch.from_numpy(v) for k, v in importance_masks.items()}
+            importance_masks = {
+                k: torch.from_numpy(v) for k, v in importance_masks.items()
+            }
 
             # create new testset
-            masked_testset = [(new_xs[0][i], new_masks[0][i]) + item[2:] for i, item in enumerate(testset)]
+            masked_testset = [
+                (new_xs[0][i], new_masks[0][i]) + item[2:]
+                for i, item in enumerate(testset)
+            ]
             batch_size = self.dataset.test_loader.batch_size
-            masked_test_loader = DataLoader(masked_testset, batch_size=batch_size, shuffle=False)
-            
-            new_preds = self.run_inference(masked_test_loader)
-
-            plotter = BoxPlotter(
-                self.dataset,
-                self.plot_path,
-                num_to_plot=min(20, len(x_test)),
-                explainer_name=self.get_explainer_name(),
+            masked_test_loader = DataLoader(
+                masked_testset, batch_size=batch_size, shuffle=False
             )
 
-            # Plot for each CV
+            new_preds = self.run_inference(masked_test_loader)
+
+            # Create DataFrame for this masker
+            df = pd.DataFrame()
+            for cv in self.dataset.cv_to_use():
+                orig_pred = orig_preds[cv]
+                orig_pred = orig_pred.reshape(-1)
+                y_test_reshaped = y_test.reshape(-1)
+                new_pred = new_preds[cv].reshape(-1)
+
+                # Calculate metrics
+                orig_auc = metrics.roc_auc_score(
+                    y_test_reshaped, orig_pred, average="macro"
+                )
+                new_auc = metrics.roc_auc_score(
+                    y_test_reshaped, new_pred, average="macro"
+                )
+
+                orig_auprc = metrics.average_precision_score(
+                    y_test_reshaped, orig_pred, average="macro"
+                )
+                new_auprc = metrics.average_precision_score(
+                    y_test_reshaped, new_pred, average="macro"
+                )
+
+                orig_pred_binary = (orig_pred > 0.5).astype(int)
+                new_pred_binary = (new_pred > 0.5).astype(int)
+                orig_f1 = metrics.f1_score(
+                    y_test_reshaped, orig_pred_binary, average="macro"
+                )
+                new_f1 = metrics.f1_score(
+                    y_test_reshaped, new_pred_binary, average="macro"
+                )
+
+                # Store results
+                df[cv] = pd.Series(
+                    {
+                        "auc_drop": orig_auc - new_auc,
+                        "auprc_drop": orig_auprc - new_auprc,
+                        "f1_drop": orig_f1 - new_f1,
+                        "avg_pred_diff": np.abs(orig_pred - new_pred).mean(),
+                        "avg_masked_count": (
+                            masker.all_masked_count[cv].sum() / len(x_test)
+                        ).item(),
+                    }
+                )
+
+            df = df.transpose()
+            df.index.name = "cv"
+            dfs[masker.get_name()] = df
+
+            # Visualization code remains unchanged
             if self.args["vis"]:
+                plotter = BoxPlotter(
+                    self.dataset,
+                    self.plot_path,
+                    num_to_plot=min(20, len(x_test)),
+                    explainer_name=self.get_explainer_name(),
+                )
+
                 for cv in self.dataset.cv_to_use():
                     cv_x_test = x_test
                     cv_mask_test = mask_test
@@ -729,13 +797,16 @@ class ExplanationRunner:
         Evaluate the importances on non simulated dataset by cumulative performance drop
         and prediction preservation.
         """
+        orig_preds = [
+            self.run_inference(self.dataset.test_loader)
+            for cv in self.dataset.cv_to_use()
+        ]
         testset = list(self.dataset.test_loader.dataset)
-        
-        # Extract test data
-        x_test = torch.stack([x[0] for x in testset]).cpu()
-        mask_test = torch.stack([x[1] for x in testset]).cpu()
-        y_test = torch.stack([x[-1] for x in testset]).cpu()
-        orig_preds = self.run_inference(self.dataset.test_loader)
+        x_test, mask_test, y_test = (
+            torch.stack([x[0] for x in testset]).cpu().numpy(),
+            torch.stack([x[1] for x in testset]).cpu().numpy(),
+            torch.stack([x[-1] for x in testset]).cpu().numpy(),
+        )
 
         dfs = {}
         for masker in maskers:
@@ -769,24 +840,41 @@ class ExplanationRunner:
                 new_masks_drop = {
                     k: torch.from_numpy(v) for k, v in new_masks_drop.items()
                 }
-                
+
                 # Create masked dataset and loader for performance drop
-                masked_drop_testset = [(new_xs_drop[0][i], new_masks_drop[0][i]) + item[2:] for i, item in enumerate(testset)]
+                masked_drop_testset = [
+                    (new_xs_drop[0][i], new_masks_drop[0][i]) + item[2:]
+                    for i, item in enumerate(testset)
+                ]
                 batch_size = self.dataset.test_loader.batch_size
-                masked_drop_loader = DataLoader(masked_drop_testset, batch_size=batch_size, shuffle=False)
-                
+                masked_drop_loader = DataLoader(
+                    masked_drop_testset, batch_size=batch_size, shuffle=False
+                )
+
                 new_preds_drop = self.run_inference(masked_drop_loader)
                 all_preds_drop.append(new_preds_drop)
 
                 # For prediction preservation (lowest attributions)
                 masker.select_top = False  # Select lowest attributions
-                new_xs_preserve, new_masks_preserve, importance_masks_preserve = masker.mask(x_test, mask_test, self.importances)
-                new_xs_preserve = {k: torch.from_numpy(v) for k, v in new_xs_preserve.items()}
-                new_masks_preserve = {k: torch.from_numpy(v) for k, v in new_masks_preserve.items()}
-                
-                masked_preserve_testset = [(new_xs_preserve[0][i], new_masks_preserve[0][i]) + item[2:] for i, item in enumerate(testset)]
-                masked_preserve_loader = DataLoader(masked_preserve_testset, batch_size=batch_size, shuffle=False)
-                
+                new_xs_preserve, new_masks_preserve, importance_masks_preserve = (
+                    masker.mask(x_test, mask_test, self.importances)
+                )
+                new_xs_preserve = {
+                    k: torch.from_numpy(v) for k, v in new_xs_preserve.items()
+                }
+                new_masks_preserve = {
+                    k: torch.from_numpy(v) for k, v in new_masks_preserve.items()
+                }
+
+                # Create masked dataset and loader for prediction preservation
+                masked_preserve_testset = [
+                    (new_xs_preserve[0][i], new_masks_preserve[0][i]) + item[2:]
+                    for i, item in enumerate(testset)
+                ]
+                masked_preserve_loader = DataLoader(
+                    masked_preserve_testset, batch_size=batch_size, shuffle=False
+                )
+
                 new_preds_preserve = self.run_inference(masked_preserve_loader)
                 all_preds_preserve.append(new_preds_preserve)
 
@@ -799,50 +887,23 @@ class ExplanationRunner:
                     last_new_masks_preserve = new_masks_preserve
                     last_importance_masks_preserve = importance_masks_preserve
 
-            # Create plotter
-            plotter = BoxPlotter(
-                self.dataset,
-                pathlib.Path(self.plot_path),
-                num_to_plot=min(20, len(x_test)),
-                explainer_name=self.get_explainer_name(),
-            )
-
-            # Plot for both drop and preserve cases
-            for cv in self.dataset.cv_to_use():
-                for i in range(plotter.num_to_plot):
-                    plotter.plot_combined_visualization(
-                        self.importances,
-                        masker.aggregate_method,
-                        x_test,
-                        mask_test,
-                        last_new_xs_drop,
-                        last_new_masks_drop,
-                        last_importance_masks_drop,
-                        orig_preds,
-                        all_preds_drop[-1],
-                        y_test,
-                        f"{masker.get_name()}_drop",
-                    )
-
-                    plotter.plot_combined_visualization(
-                        self.importances,
-                        masker.aggregate_method,
-                        x_test,
-                        mask_test,
-                        last_new_xs_preserve,
-                        last_new_masks_preserve,
-                        last_importance_masks_preserve,
-                        orig_preds,
-                        all_preds_preserve[-1],
-                        y_test,
-                        f"{masker.get_name()}_preserve",
-                    )
-
             df = pd.DataFrame()
             for cv in self.dataset.cv_to_use():
                 orig_pred = orig_preds[cv]
-                orig_pred = orig_pred.reshape(-1)
-                y_test_reshaped = y_test.reshape(-1)
+                # Debug shape information
+                self.log.info(
+                    f"Original shapes - orig_pred: {orig_pred.shape}, y_test: {y_test.shape}"
+                )
+
+                # Ensure consistent reshaping
+                if len(orig_pred.shape) > 1:
+                    orig_pred = orig_pred.reshape(orig_pred.shape[0], -1)
+                orig_pred = orig_pred.flatten()
+                y_test_reshaped = np.array(y_test).flatten()
+
+                self.log.info(
+                    f"After reshape - orig_pred: {orig_pred.shape}, y_test_reshaped: {y_test_reshaped.shape}"
+                )
 
                 # Calculate original scores
                 original_auc = metrics.roc_auc_score(
@@ -874,9 +935,7 @@ class ExplanationRunner:
                 f1_preserve_list = []
 
                 for i in range(total):
-                    # Process performance drop metrics
-                    current_pred = all_preds_drop[i][cv]
-                    current_pred = current_pred.reshape(-1)
+                    current_pred = all_preds_drop[i].flatten()
 
                     # Calculate current scores
                     current_auc = metrics.roc_auc_score(
@@ -909,8 +968,7 @@ class ExplanationRunner:
                     before_f1 = current_f1
 
                     # Process prediction preservation metrics
-                    preserve_pred = all_preds_preserve[i][cv]
-                    preserve_pred = preserve_pred.reshape(-1)
+                    preserve_pred = all_preds_preserve[i].flatten()
 
                     # Calculate preservation scores
                     preserve_auc = metrics.roc_auc_score(
@@ -924,13 +982,12 @@ class ExplanationRunner:
                         y_test_reshaped, preserve_pred_binary, average="macro"
                     )
 
-                    # Calculate changes for preservation (comparing with previous timestep)
                     if i == 0:
                         pred_preserve = np.abs(orig_pred - preserve_pred).mean().item()
                         auc_preserve = original_auc - preserve_auc
                         auprc_preserve = original_auprc - preserve_auprc
                         f1_preserve = original_f1 - preserve_f1
-                        # Store previous values for next iteration
+
                         prev_preserve_pred = preserve_pred
                         prev_preserve_auc = preserve_auc
                         prev_preserve_auprc = preserve_auprc
@@ -942,7 +999,7 @@ class ExplanationRunner:
                         auc_preserve = prev_preserve_auc - preserve_auc
                         auprc_preserve = prev_preserve_auprc - preserve_auprc
                         f1_preserve = prev_preserve_f1 - preserve_f1
-                        # Update previous values for next iteration
+
                         prev_preserve_pred = preserve_pred
                         prev_preserve_auc = preserve_auc
                         prev_preserve_auprc = preserve_auprc
@@ -951,7 +1008,9 @@ class ExplanationRunner:
                     # Store preservation metrics
                     pred_preserve_list.append(pred_preserve)
                     auc_preserve_list.append(auc_preserve)
-                    auprc_preserve_list.append(auc_preserve)
+                    auprc_preserve_list.append(
+                        auprc_preserve
+                    )  # Fixed from auc_preserve
                     f1_preserve_list.append(f1_preserve)
 
                 # Convert lists to arrays
@@ -1012,9 +1071,45 @@ class ExplanationRunner:
             df.index.name = "cv"
             dfs[masker.get_name()] = df
 
+            if self.args["vis"]:
+                plotter = BoxPlotter(
+                    self.dataset,
+                    pathlib.Path(self.plot_path),
+                    num_to_plot=min(20, len(x_test)),
+                    explainer_name=self.get_explainer_name(),
+                )
+
+                for i in range(plotter.num_to_plot):
+                    plotter.plot_combined_visualization(
+                        self.importances,
+                        masker.aggregate_method,
+                        x_test,
+                        mask_test,
+                        last_new_xs_drop,
+                        last_new_masks_drop,
+                        last_importance_masks_drop,
+                        orig_preds,
+                        all_preds_drop[-1],
+                        y_test,
+                        f"{masker.get_name()}_drop",
+                    )
+
+                    plotter.plot_combined_visualization(
+                        self.importances,
+                        masker.aggregate_method,
+                        x_test,
+                        mask_test,
+                        last_new_xs_preserve,
+                        last_new_masks_preserve,
+                        last_importance_masks_preserve,
+                        orig_preds,
+                        all_preds_preserve[-1],
+                        y_test,
+                        f"{masker.get_name()}_preserve",
+                    )
+
         dfs = pd.concat(dfs, axis=0)
         dfs.index.name = "mask method"
-
         return dfs
 
     def _plot_boxes(
@@ -1038,16 +1133,20 @@ class ExplanationRunner:
                 x_test = torch.stack([x[0] for x in testset]).cpu().numpy()
                 mask_test = torch.stack([x[1] for x in testset]).cpu().numpy()
                 y_test = torch.stack([x[-1] for x in testset]).cpu().numpy()
-                
+
                 # Get original predictions
                 orig_preds = self.run_inference(self.dataset.test_loader)
-                
+
                 # Create masked testset for inference
-                masked_testset = [(x_other[0][i], mask_other[0][i]) + item[2:] for i, item in enumerate(testset)]
+                masked_testset = [
+                    (x_other[0][i], mask_other[0][i]) + item[2:]
+                    for i, item in enumerate(testset)
+                ]
                 batch_size = self.dataset.test_loader.batch_size
-                masked_test_loader = DataLoader(masked_testset, batch_size=batch_size, shuffle=False)
-                
-                # Get predictions with masked data
+                masked_test_loader = DataLoader(
+                    masked_testset, batch_size=batch_size, shuffle=False
+                )
+
                 new_preds = self.run_inference(masked_test_loader)
 
                 plotter.plot_combined_visualization(

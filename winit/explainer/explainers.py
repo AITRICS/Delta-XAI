@@ -296,7 +296,6 @@ class ShapExplainer(BaseExplainer):
         baseline, baseline_mask = self.create_baseline(x, mask)
         score = self.explainer.attribute(
             x,
-            # n_samples=10,
             baselines=baseline,
             additional_forward_args=(mask, ),
             show_progress=False,

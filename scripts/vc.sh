@@ -105,31 +105,35 @@ test_score_delta_model() {
 run_mimic3o_p19() {
     # data=mimic3o
     # datapath=data/mimic3o
+    # plotpath=plots/mimic3o
     # modeltype=LSTM
     # ckptpath=ckpt/LSTM/mimic3o/model.best.pth.tar
 
     # data=physionet19
     # datapath=data/physionet19
+    # plotpath=plots/physionet19
     # modeltype=LSTM
     # ckptpath=ckpt/LSTM/physionet19/model.best.pth.tar
 
     # data=mimic3o
     # datapath=data/mimic3o
+    # plotpath=plots/mimic3o
     # modeltype=SEFT
     # ckptpath=ckpt/SEFT/mimic3o/model.best.pth.tar
 
     data=physionet19
     datapath=data/physionet19
+    # plotpath=plots/physionet19
     modeltype=SEFT
     ckptpath=ckpt/SEFT/physionet19/model.best.pth.tar
 
     cv=0
     num_ensemble=1
-    plotpath=plots/mimic3o
 
     # explainer_list="shap lime kernelshap ig deeplift fo afo fit winit shapley_time ig_time"
     # explainer_list="fo afo shap kernelshap deeplift ig lime fit winit"
-    explainer_list="deepliftshap"
+    # explainer_list="deepliftshap"
+    explainer_list="deltashap"
 
     for explainer in ${explainer_list}; do
         CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
@@ -146,6 +150,7 @@ run_mimic3o_p19() {
             --logfile ${data}_${explainer} \
             --resultfile ${data}_${explainer} \
             --testbs 200 \
+            --vis False \
             --numensemble ${num_ensemble} \
             2>&1
         wait_n
