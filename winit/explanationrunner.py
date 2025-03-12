@@ -511,10 +511,6 @@ class ExplanationRunner:
                 total_time += end_time - start_time
                 num_batches += 1
 
-                # # Get normal predictions
-                # predictions = []
-                # carry_forward_predictions = []
-
                 # with torch.no_grad():
                 #     for t in range(last_v.shape[1]):
                 #         # Current input setup
@@ -889,21 +885,8 @@ class ExplanationRunner:
 
             df = pd.DataFrame()
             for cv in self.dataset.cv_to_use():
-                orig_pred = orig_preds[cv]
-                # Debug shape information
-                self.log.info(
-                    f"Original shapes - orig_pred: {orig_pred.shape}, y_test: {y_test.shape}"
-                )
-
-                # Ensure consistent reshaping
-                if len(orig_pred.shape) > 1:
-                    orig_pred = orig_pred.reshape(orig_pred.shape[0], -1)
-                orig_pred = orig_pred.flatten()
+                orig_pred = orig_preds[cv].flatten()
                 y_test_reshaped = np.array(y_test).flatten()
-
-                self.log.info(
-                    f"After reshape - orig_pred: {orig_pred.shape}, y_test_reshaped: {y_test_reshaped.shape}"
-                )
 
                 # Calculate original scores
                 original_auc = metrics.roc_auc_score(

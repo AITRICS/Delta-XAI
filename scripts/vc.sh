@@ -103,11 +103,11 @@ test_score_delta_model() {
 
 
 run_mimic3o_p19() {
-    # data=mimic3o
-    # datapath=data/mimic3o
-    # plotpath=plots/mimic3o
-    # modeltype=LSTM
-    # ckptpath=ckpt/LSTM/mimic3o/model.best.pth.tar
+    data=mimic3o
+    datapath=data/mimic3o
+    plotpath=plots/mimic3o
+    modeltype=LSTM
+    ckptpath=ckpt/LSTM/mimic3o/model.best.pth.tar
 
     # data=physionet19
     # datapath=data/physionet19
@@ -121,11 +121,11 @@ run_mimic3o_p19() {
     # modeltype=SEFT
     # ckptpath=ckpt/SEFT/mimic3o/model.best.pth.tar
 
-    data=physionet19
-    datapath=data/physionet19
+    # data=physionet19
+    # datapath=data/physionet19
     # plotpath=plots/physionet19
-    modeltype=SEFT
-    ckptpath=ckpt/SEFT/physionet19/model.best.pth.tar
+    # modeltype=SEFT
+    # ckptpath=ckpt/SEFT/physionet19/model.best.pth.tar
 
     cv=0
     num_ensemble=1
