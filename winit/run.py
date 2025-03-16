@@ -7,11 +7,11 @@ import time
 from datetime import datetime
 from typing import Dict, Any, List
 import warnings
+
 warnings.filterwarnings(action="ignore")
 
 import numpy as np
 import pandas as pd
-import torch.cuda
 
 from winit.dataloader import (
     Mimic,
@@ -31,6 +31,7 @@ from winit.explainer.masker import Masker
 from winit.explanationrunner import ExplanationRunner
 from winit.utils import append_df_to_csv, set_seed
 from winit.config import get_args
+
 
 class Params:
     def __init__(self, argdict: Dict[str, Any]):
@@ -315,10 +316,18 @@ class Params:
                 top = self.argdict["toppc"]
                 balanced = False
 
+            print(f"{top=} in get_maskers")
+
             for mask_method in mask_methods:
                 maskers.append(
                     Masker(
-                        mask_method, top, balanced, seed, absolutize, aggregate_method
+                        mask_method,
+                        top,
+                        balanced,
+                        seed,
+                        absolutize,
+                        aggregate_method,
+                        last_obs_only=True,
                     )
                 )
         return maskers
@@ -391,7 +400,8 @@ if __name__ == "__main__":
     if cum and "global" in parser.drop:
         parser.drop.remove("global")
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    # device = "cuda" if torch.cuda.is_available() else "cpu"
+    device = parser.device
 
     # parse the arg
     params = Params(parser.__dict__)
@@ -402,7 +412,6 @@ if __name__ == "__main__":
     out_path = params.outpath
     ckpt_path = params.ckptpath
     plot_path = params.plotpath
-    print(f"{plot_path=}")
 
     start_time = time.time()
     log = logging.getLogger("Base")
@@ -413,9 +422,6 @@ if __name__ == "__main__":
 
     all_df = []
     try:
-        # import pdb; pdb.set_trace()
-
-        # load data and train model
         dataset.load_data()
         runner = ExplanationRunner(
             parser.__dict__, dataset, device, out_path, ckpt_path, plot_path
@@ -428,6 +434,8 @@ if __name__ == "__main__":
             runner.load_model(use_all_times)
         log.info("Load data and train/load model done.")
 
+        import pdb; pdb.set_trace()
+
         # train generators
         if train_gen:
             generators_to_train = params.generators_to_train
@@ -436,12 +444,6 @@ if __name__ == "__main__":
                     runner.get_explainers(
                         parser.__dict__, explainer_name, explainer_dict=explainer_dict
                     )
-                    if (
-                        "forecast" in explainer_name
-                        or "counterfactual" in explainer_name
-                    ):
-                        runner.set_model_for_explainer(set_eval=False)
-
                     log.info(
                         f"Training Generator...Data={dataset.get_name()}, Explainer={explainer_name}"
                     )

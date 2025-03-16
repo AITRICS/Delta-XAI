@@ -1,32 +1,18 @@
-# train_winit() {
-#     CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
-#         --data mimic \
-#         --traingen \
-#         --skipexplain
-# }
+train_joint() {
+    data=mimic3o
+    datapath=data/mimic3o
+    modeltype=LSTM
+    ckptpath=ckpt/LSTM/mimic3o/model.best.pth.tar
 
-# train_joint() {
-#     CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
-#         --data mimic \
-#         --traingen \
-#         --skipexplain \
-#         --explainer fit
-# }
-
-train_forecastor() {
-    forecastor_list="linear mlp"
-    
-    for forecastor in ${forecastor_list}; do
-        CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
-            --data mimic \
-            --traingen \
-            --skipexplain \
-            --forecastor ${forecastor} \
-            --explainer deeplift_forecast \
-            2>&1 &
-        wait_n
-        i=$((i + 1))
-    done
+    CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
+        --traingen \
+        --data ${data} \
+        --datapath ${datapath} \
+        --modeltype ${modeltype} \
+        --ckptpath ${ckptpath} \
+        --cv 0 \
+        --explainer fit \
+        --skipexplain
 }
 
 wait_n() {
@@ -37,12 +23,9 @@ wait_n() {
     fi
 }
 
-
 GPUS=(0 1 2 3)
 NUM_GPUS=${#GPUS[@]}
 i=0
 num_max_jobs=4
 
-# train_winit
-# train_joint
-train_forecastor
+train_joint

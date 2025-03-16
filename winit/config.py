@@ -328,4 +328,11 @@ def get_args():
         help="Visualize explanations",
     )
 
+    parser.add_argument(
+        "--device",
+        type=str,
+        default="cuda",
+        help="Device to run the model on",
+    )
+
     return parser.parse_args()

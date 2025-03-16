@@ -482,6 +482,9 @@ class Mimic3o(WinITDataset):
         self.feature_size = 42
         self.num_timesteps = 48
 
+        print(f"{cv_to_use=}")
+        print(f"{self.cv_to_use=}")
+
     def __len__(self):
         return len(self._data_list)
 
@@ -503,65 +506,207 @@ class Mimic3o(WinITDataset):
         return "mimic3o"
 
     def load_data(self):
-        # Load data from pickle file
-        mini_data_path = os.path.join(self.data_path, "mini_dataset.pkl")
-        if os.path.exists(mini_data_path):
-            with open(mini_data_path, 'rb') as f:
-                test_data_pkl = pickle.load(f)
-        else:
-            with open(os.path.join(self.data_path, "test.pkl"), 'rb') as _f:
-                test_data_pkl = pickle.load(_f)
+        test_data_pkl = pickle.load(open(os.path.join(self.data_path, "test.pkl"), 'rb'))
 
-            pids = np.array(test_data_pkl['pid'])
-            data = np.array(test_data_pkl['data'])
-            mask = np.array(test_data_pkl['mask'])
-            labels = np.array(test_data_pkl['label'])
+        # # Load data from pickle file
+        # mini_data_path = os.path.join(self.data_path, "mini_dataset.pkl")
+        # if os.path.exists(mini_data_path):
+        #     with open(mini_data_path, 'rb') as f:
+        #         test_data_pkl = pickle.load(f)
+        # else:
+        #     with open(os.path.join(self.data_path, "test.pkl"), 'rb') as _f:
+        #         test_data_pkl = pickle.load(_f)
 
-            positive_indices = np.where(labels == 1)[0][:10]
-            negative_indices = np.where(labels == 0)[0][:10]
-            selected_indices = np.concatenate((positive_indices, negative_indices))
+        #     pids = np.array(test_data_pkl['pid'])
+        #     data = np.array(test_data_pkl['data'])
+        #     mask = np.array(test_data_pkl['mask'])
+        #     labels = np.array(test_data_pkl['label'])
 
-            mini_data = {
-                'pid': pids[selected_indices],
-                'data': data[selected_indices],
-                'mask': mask[selected_indices],
-                'label': labels[selected_indices],
-            }            
-            with open(mini_data_path, 'wb') as f:
-                pickle.dump(mini_data, f)
-            test_data_pkl = mini_data
+        #     positive_indices = np.where(labels == 1)[0][:10]
+        #     negative_indices = np.where(labels == 0)[0][:10]
+        #     selected_indices = np.concatenate((positive_indices, negative_indices))
+
+        #     mini_data = {
+        #         'pid': pids[selected_indices],
+        #         'data': data[selected_indices],
+        #         'mask': mask[selected_indices],
+        #         'label': labels[selected_indices],
+        #     }            
+        #     with open(mini_data_path, 'wb') as f:
+        #         pickle.dump(mini_data, f)
+        #     test_data_pkl = mini_data
 
         # Extract data from pickle
-        test_pid_list = test_data_pkl['pid']
+        # test_pid_list = test_data_pkl['pid']
         test_data_list = np.array(test_data_pkl['data'])
         test_mask_list = np.array(test_data_pkl['mask'])
         test_label_list = np.array(test_data_pkl['label'])
+        
+        # Print statistics about the test data
+        print(f"Test data shape: {test_data_list.shape}")
+        print(f"Test mask shape: {test_mask_list.shape}")
+        print(f"Test label shape: {test_label_list.shape}")
+        print(f"Positive samples: {np.sum(test_label_list == 1)}")
+        print(f"Negative samples: {np.sum(test_label_list == 0)}")
+        
+        # Create a histogram of mask counts
+        try:
+            import matplotlib.pyplot as plt
+            
+            # Create output directory for plots if it doesn't exist
+            plot_dir = os.path.join(self.data_path, "feature_histograms")
+            os.makedirs(plot_dir, exist_ok=True)
+            
+            # Count the number of observed features for each time step of each instance
+            num_instances, num_timesteps, num_features = test_mask_list.shape
+            mask_counts = np.sum(test_mask_list, axis=2)  # Sum over features
+            
+            # Only consider the last time step for each instance
+            last_timestep_counts = []
+            
+            for i in range(num_instances):
+                # Find the last non-zero mask count for this instance
+                non_zero_indices = np.where(mask_counts[i] > 0)[0]
+                if len(non_zero_indices) > 0:
+                    # Get the last non-zero time step
+                    last_non_zero = non_zero_indices[-1]
+                    last_timestep_counts.append(mask_counts[i, last_non_zero])
+            
+            # Convert to numpy array
+            last_timestep_counts = np.array(last_timestep_counts)
+            
+            print(f"Total instances: {num_instances}")
+            print(f"Instances with at least one non-zero time step: {len(last_timestep_counts)}")
+            
+            # Calculate statistics on last time step counts
+            if len(last_timestep_counts) > 0:
+                min_val = np.min(last_timestep_counts)  # 0%
+                q1 = np.percentile(last_timestep_counts, 25)  # 25%
+                median = np.median(last_timestep_counts)  # 50%
+                q3 = np.percentile(last_timestep_counts, 75)  # 75%
+                max_val = np.max(last_timestep_counts)  # 100%
+                mean_val = np.mean(last_timestep_counts)  # Mean
+                
+                # Count occurrences of each value
+                max_count = int(np.max(last_timestep_counts))
+                count_values = np.arange(1, max_count + 1)  # 1, 2, ..., max_count (exclude 0)
+                count_frequencies = np.zeros(max_count, dtype=int)
+                
+                for count in last_timestep_counts:
+                    count_idx = int(count) - 1  # Adjust index (1 -> idx 0)
+                    if count_idx >= 0:  # Should always be true since we excluded zeros
+                        count_frequencies[count_idx] += 1
+                
+                # Create bar chart
+                plt.figure(figsize=(12, 8))
+                bars = plt.bar(count_values, count_frequencies, width=0.8, align='center')
+                plt.xlabel('Number of Observed Features')
+                plt.ylabel('Frequency (Number of Instances)')
+                plt.title('Distribution of Observed Features at Last Time Step')
+                plt.grid(axis='y', alpha=0.75)
+                
+                # Set x-axis ticks to be integers
+                plt.xticks(count_values)
+                
+                # If there are too many x-ticks, show only a subset
+                if max_count > 20:
+                    plt.xticks(np.arange(1, max_count + 1, 5))
+                
+                # Add vertical lines for the statistics
+                plt.axvline(x=min_val, color='red', linestyle='--', alpha=0.7)
+                plt.axvline(x=q1, color='orange', linestyle='--', alpha=0.7)
+                plt.axvline(x=median, color='green', linestyle='--', alpha=0.7)
+                plt.axvline(x=q3, color='purple', linestyle='--', alpha=0.7)
+                plt.axvline(x=max_val, color='brown', linestyle='--', alpha=0.7)
+                plt.axvline(x=mean_val, color='blue', linestyle='-', alpha=0.7)
+                
+                # Add legend with statistics
+                legend_text = [
+                    f'Min (0%): {min_val:.1f}',
+                    f'Q1 (25%): {q1:.1f}',
+                    f'Median (50%): {median:.1f}',
+                    f'Q3 (75%): {q3:.1f}',
+                    f'Max (100%): {max_val:.1f}',
+                    f'Mean: {mean_val:.1f}'
+                ]
+                
+                # Create custom legend handles
+                from matplotlib.lines import Line2D
+                legend_handles = [
+                    Line2D([0], [0], color='red', linestyle='--', alpha=0.7),
+                    Line2D([0], [0], color='orange', linestyle='--', alpha=0.7),
+                    Line2D([0], [0], color='green', linestyle='--', alpha=0.7),
+                    Line2D([0], [0], color='purple', linestyle='--', alpha=0.7),
+                    Line2D([0], [0], color='brown', linestyle='--', alpha=0.7),
+                    Line2D([0], [0], color='blue', linestyle='-', alpha=0.7)
+                ]
+                
+                plt.legend(legend_handles, legend_text, loc='upper right')
+                
+                plt.savefig(os.path.join(plot_dir, 'last_timestep_histogram.png'))
+                plt.close()
+                
+                # Print some statistics about the last time step counts
+                print(f"Statistics for last time step:")
+                print(f"Average observed features: {mean_val:.2f}")
+                print(f"Median observed features: {median:.2f}")
+                print(f"Min observed features: {min_val}")
+                print(f"Max observed features: {max_val}")
+                print(f"25th percentile: {q1:.2f}")
+                print(f"75th percentile: {q3:.2f}")
+                print(f"Histogram saved to {plot_dir}/last_timestep_histogram.png")
+            else:
+                print("No instances with non-zero time steps found. Cannot generate histogram.")
+            
+        except ImportError:
+            print("Matplotlib not available. Skipping histogram.")
+        except Exception as e:
+            print(f"Error generating histogram: {e}")
+        
         self.test_loader = DataLoader(
             TensorDataset(torch.Tensor(test_data_list), torch.Tensor(test_mask_list), torch.Tensor(test_label_list)),
             batch_size=self.testbs if self.testbs is not None else len(test_data_list),
             shuffle=False
         )
+        
+        # TODO: debugging (remove)
+        self.train_loaders = self.valid_loaders = [self.test_loader]
 
-        if "afo" in self.args.get("explainer", []):
-            # Load training data from train.pkl
-            train_path = os.path.join(self.data_path, "train.pkl")
-            with open(train_path, 'rb') as f:
-                train_data_pkl = pickle.load(f)
+        # if self.args.get("train", False) or self.args.get("traingen", False) or "afo" in self.args.get("explainer", []):
+        #     train_path = os.path.join(self.data_path, "train.pkl")
+        #     with open(train_path, 'rb') as f:
+        #         train_data_pkl = pickle.load(f)
 
-            # Extract training data
-            train_data = np.array(train_data_pkl['data'])
-            train_mask = np.array(train_data_pkl['mask'])
-            train_labels = np.array(train_data_pkl['label'])
-            self.train_loaders = [
-                DataLoader(
-                    TensorDataset(torch.Tensor(train_data), torch.Tensor(train_mask), torch.Tensor(train_labels)),
-                    batch_size=self.batch_size,
-                    shuffle=False
-                )
-            ]
-        else:
-            self.train_loaders = None        
-        self.valid_loaders = None
+        #     # Extract training data
+        #     train_data = np.array(train_data_pkl['data'])
+        #     train_mask = np.array(train_data_pkl['mask'])
+        #     train_labels = np.array(train_data_pkl['label'])
+        #     self.train_loaders = [
+        #         DataLoader(
+        #             TensorDataset(torch.Tensor(train_data), torch.Tensor(train_mask), torch.Tensor(train_labels)),
+        #             batch_size=self.batch_size,
+        #             shuffle=False
+        #         )
+        #     ]
+
+        #     valid_path = os.path.join(self.data_path, "val.pkl")
+        #     with open(valid_path, 'rb') as f:
+        #         valid_data_pkl = pickle.load(f)
+
+        #     # Extract validation data
+        #     valid_data = np.array(valid_data_pkl['data'])
+        #     valid_mask = np.array(valid_data_pkl['mask'])
+        #     valid_labels = np.array(valid_data_pkl['label'])
+        #     self.valid_loaders = [
+        #         DataLoader(
+        #             TensorDataset(torch.Tensor(valid_data), torch.Tensor(valid_mask), torch.Tensor(valid_labels)),
+        #             batch_size=self.batch_size,
+        #             shuffle=False
+        #         )
+        #     ]
+        # else:
+        #     self.train_loaders = None
+        #     self.valid_loaders = None
 
 
 class Physionet19(Mimic3o):

@@ -9,7 +9,6 @@ import torch
 from winit.explainer.explainers import BaseExplainer
 from winit.explainer.generator.generator import GeneratorTrainingResults
 from winit.explainer.generator.jointgenerator import JointFeatureGenerator
-from winit.config import FEATURE_MAP, NORMAL_VALUE
 
 
 class FITExplainer(BaseExplainer):

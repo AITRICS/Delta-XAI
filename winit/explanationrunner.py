@@ -32,9 +32,6 @@ from winit.explainer.explainers import (
     GradientShapExplainer,
     FOExplainer,
     AFOExplainer,
-    ShapleyValueTimeExplainer,
-    DeepLiftTimeExplainer,
-    IGTimeExplainer,
 )
 from winit.explainer.deltashapexplainer import DeltaShapExplainer
 from winit.explainer.fitexplainers import FITExplainer
@@ -86,20 +83,21 @@ class ExplanationRunner:
         self.device = device
         self.out_path = out_path
         self.ckpt_path = ckpt_path
-        print(f"{self.ckpt_path=}")
         self.plot_path = plot_path
+
         # if not self.out_path.exists() and not self.out_path.is_file():
         #     self.out_path.mkdir(parents=True, exist_ok=True)
         # if not self.ckpt_path.exists() and not self.ckpt_path.is_file():
         #     self.ckpt_path.mkdir(parents=True, exist_ok=True)
         # if not self.plot_path.exists() and not self.plot_path.is_file():
         #     self.plot_path.mkdir(parents=True, exist_ok=True)
-        self.log = logging.getLogger(ExplanationRunner.__name__)
 
         self.model_trainers: ModelTrainerWithCv | None = None
         self.explainers: Dict[int, BaseExplainer] | None = None
         self.importances: Dict[int, np.ndarray] | None = None
         self.elapsed_times: Dict[int, float] | None = None
+
+        self.log = logging.getLogger(ExplanationRunner.__name__)
 
     def init_model(
         self,
@@ -315,17 +313,6 @@ class ExplanationRunner:
                     ),
                     args=args,
                 )
-            elif explainer_name == "shapley_sampling":
-                import pickle
-
-                config.base_data = pickle.load(
-                    open("data/vc/score_delta/base.pkl", "rb")
-                )
-
-                explainer = ShapleyValueSamplingExplainer(
-                    config,
-                    config.base_data,
-                )
             elif explainer_name == "deltashap":
                 explainer = DeltaShapExplainer(
                     config,
@@ -344,9 +331,6 @@ class ExplanationRunner:
                     "ig": IGExplainer,
                     "fo": FOExplainer,
                     "afo": AFOExplainer,
-                    "shapley_time": ShapleyValueTimeExplainer,
-                    "deeplift_time": DeepLiftTimeExplainer,
-                    "ig_time": IGTimeExplainer,
                 }
                 explainer_class = explainer_map.get(explainer_name)
                 explainer = explainer_class(config)

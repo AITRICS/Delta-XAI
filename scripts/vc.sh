@@ -67,40 +67,6 @@ test_vc() {
     done
 }
 
-test_score_delta_model() {
-    data=vitalcare
-    datapath=data/vc/score_delta
-    modeltype=ScoreDeltaModel
-    plotpath=plots/vital_care_small
-    ckptpath=ckpt
-    cv=0
-    num_ensemble=1
-
-    explainer_list="shap"
-    # explainer_list="dynamask"
-
-    for explainer in ${explainer_list}; do
-        CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
-            --eval \
-            --cv ${cv} \
-            --data ${data} \
-            --datapath ${datapath} \
-            --modeltype ${modeltype} \
-            --ckptpath ${ckptpath} \
-            --explainer ${explainer} \
-            --logpath logs/new_vc_score_delta_test \
-            --outpath output/new_vc_score_delta_test \
-            --plotpath plots/new_vc_score_delta_test \
-            --logfile ${data}_${explainer}_init_vc_new_vc_score_delta_test \
-            --resultfile ${data}_${explainer}_init_vc_new_vc_score_delta_test \
-            --testbs 2000 \
-            --numensemble ${num_ensemble} \
-            2>&1
-        wait_n
-        i=$((i + 1))
-    done
-}
-
 
 run_mimic3o_p19() {
     data=mimic3o
@@ -140,18 +106,18 @@ run_mimic3o_p19() {
             --eval \
             --cv ${cv} \
             --data ${data} \
+            --testbs 1000 \
             --datapath ${datapath} \
             --modeltype ${modeltype} \
+            --numensemble ${num_ensemble} \
             --ckptpath ${ckptpath} \
             --explainer ${explainer} \
-            --logpath logs/${data}_${explainer} \
             --outpath output/${data}_${explainer} \
-            --plotpath plots/${data}_${explainer} \
-            --logfile ${data}_${explainer} \
             --resultfile ${data}_${explainer} \
-            --testbs 200 \
+            --logpath logs/${data}_${explainer} \
+            --logfile ${data}_${explainer} \
+            --plotpath plots/${data}_${explainer} \
             --vis False \
-            --numensemble ${num_ensemble} \
             2>&1
         wait_n
         i=$((i + 1))
