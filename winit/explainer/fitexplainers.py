@@ -19,12 +19,13 @@ class FITExplainer(BaseExplainer):
 
     def __init__(
         self,
+        config,
         device,
         feature_size: int,
         data_name: str,
         path: pathlib.Path,
         num_samples: int = 10,
-        counterfactual_strategy: str = "carry_forward",
+        counterfactual_strategy: str = "zero",
         feature_strategies: dict = None,
         **kwargs,
     ):
@@ -50,7 +51,6 @@ class FITExplainer(BaseExplainer):
                 There should be no additional kwargs.
         """
         # Create a config object for BaseExplainer
-        config = type("Config", (), {"device": device})()
         super().__init__(config)
 
         # Initialize logger first
@@ -109,6 +109,8 @@ class FITExplainer(BaseExplainer):
     def _init_generators(self):
         """Initialize generators if using generator strategy."""
         # Only initialize if any feature uses generator strategy
+        # import pdb; pdb.set_trace()
+        
         if "generator" not in self.feature_strategies.values():
             return
 
@@ -192,6 +194,9 @@ class FITExplainer(BaseExplainer):
         p_y_t = self._model_predict(x[:, :1, :], mask[:, :1, :], timesteps[:, :1])
 
         for i in range(n_features):
+            if self.config.last_timestep_only and i != n_features - 1:
+                continue
+
             # Create baseline for t=0 using counterfactuals
             counterfactuals = self._generate_counterfactuals(
                 1, x[:, :1, :], None
@@ -234,6 +239,9 @@ class FITExplainer(BaseExplainer):
 
         # Original attribution for t > 0
         for t in range(1, t_len):
+            if self.config.last_timestep_only and t != t_len - 1:
+                continue
+
             p_y_t = self._model_predict(
                 x[:, : t + 1, :], mask[:, : t + 1, :], timesteps[:, : t + 1]
             )

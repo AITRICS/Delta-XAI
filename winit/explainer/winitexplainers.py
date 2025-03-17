@@ -36,7 +36,7 @@ class WinITExplainer(BaseExplainer):
         joint: bool = False,
         metric: str = "pd",
         random_state: int | None = None,
-        counterfactual_strategy: str = "carry_forward",
+        counterfactual_strategy: str = "zero",
         feature_strategies: dict = None,
         aggregate_method: str = "mean",
         args=None,
@@ -189,6 +189,9 @@ class WinITExplainer(BaseExplainer):
 
             first_score = np.zeros((batch_size, num_features, self.window_size))
             for f in range(num_features):
+                if self.config.last_timestep_only and f != num_features - 1:
+                    continue
+
                 x_baseline = x_first.clone()
                 x_baseline[:, 0, f] = 0.0
 
@@ -218,6 +221,10 @@ class WinITExplainer(BaseExplainer):
 
             scores.append(first_score)
             for t in range(1, num_timesteps):
+                if self.config.last_timestep_only and t != num_timesteps - 1:
+                    scores.append(np.zeros((batch_size, num_features, self.window_size)))
+                    continue
+
                 window_size = min(t, self.window_size)
                 if t == 0:
                     scores.append(np.zeros((batch_size, num_features, self.window_size)))

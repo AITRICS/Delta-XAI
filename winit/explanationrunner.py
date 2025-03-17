@@ -271,13 +271,15 @@ class ExplanationRunner:
                     "path": args.path if hasattr(args, "path") else None,
                 }
             )
-
         config = ExplainerConfig(
             device=self.device,
             # n_samples=50,
-            baseline_type=BaselineType.CARRY_FORWARD,
+            baseline_type=BaselineType.ZERO,
             additional_args=explainer_dict,
         )
+        config.last_timestep_only = args["last_timestep_only"]
+
+        # import pdb; pdb.set_trace()
 
         # Create explainers for each CV fold
         self.explainers = {}
@@ -287,10 +289,13 @@ class ExplanationRunner:
                 explainer = AFOExplainer(config, train_loader)
             elif explainer_name == "fit":
                 explainer = FITExplainer(
-                    config.device,
-                    config.additional_args["feature_size"],
-                    config.additional_args["data_name"],
-                    config.additional_args["path"],
+                    config,
+                    device=config.device,
+                    feature_size=config.additional_args["feature_size"],
+                    data_name=config.additional_args["data_name"],
+                    path=self._get_generator_path(cv),
+                    # counterfactual_strategy=config.baseline_type,
+                    counterfactual_strategy="generator",
                 )
             elif explainer_name == "winit":
                 explainer = WinITExplainer(
@@ -311,9 +316,12 @@ class ExplanationRunner:
                     random_state=(
                         args.random_state if hasattr(args, "random_state") else None
                     ),
+                    # counterfactual_strategy=config.baseline_type,
+                    counterfactual_strategy="generator",
                     args=args,
                 )
             elif explainer_name == "deltashap":
+                config.baseline_type = BaselineType.CARRY_FORWARD
                 explainer = DeltaShapExplainer(
                     config,
                     self.model_trainers.model_trainers[cv].model,
@@ -397,7 +405,7 @@ class ExplanationRunner:
             # self.explainers[cv].test_generators(self.dataset.test_loader)
 
     def _get_generator_path(self, cv: int) -> pathlib.Path:
-        return self.ckpt_path / self.dataset.get_name() / str(cv)
+        return pathlib.Path(self.ckpt_path).parent / self.dataset.get_name() / str(cv)
 
     def _get_importance_path(self) -> pathlib.Path:
         return self.out_path / self.dataset.get_name()

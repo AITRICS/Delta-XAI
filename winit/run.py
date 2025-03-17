@@ -327,7 +327,7 @@ class Params:
                         seed,
                         absolutize,
                         aggregate_method,
-                        last_obs_only=True,
+                        last_obs_only=self.argdict["last_timestep_only"],
                     )
                 )
         return maskers
@@ -387,6 +387,7 @@ def display_compact_dataframe(df, max_rows=20, max_colwidth=12, col_truncate=12)
 
 if __name__ == "__main__":
     parser = get_args()
+    print(f"{parser=}")
     data = parser.data
     explainers = parser.explainer
     skip_explain = parser.skipexplain
@@ -399,7 +400,6 @@ if __name__ == "__main__":
     cum = parser.cum
     if cum and "global" in parser.drop:
         parser.drop.remove("global")
-
     # device = "cuda" if torch.cuda.is_available() else "cpu"
     device = parser.device
 
@@ -434,7 +434,7 @@ if __name__ == "__main__":
             runner.load_model(use_all_times)
         log.info("Load data and train/load model done.")
 
-        import pdb; pdb.set_trace()
+        # import pdb; pdb.set_trace()
 
         # train generators
         if train_gen:
@@ -447,7 +447,7 @@ if __name__ == "__main__":
                     log.info(
                         f"Training Generator...Data={dataset.get_name()}, Explainer={explainer_name}"
                     )
-                    runner.train_generators(num_epochs=300)
+                    runner.train_generators(num_epochs=30)
             log.info("Training Generator Done.")
 
         for explainer_name, explainer_dict_list in all_explainer_dict.items():
@@ -525,11 +525,8 @@ if __name__ == "__main__":
                     else:
                         if error_code != 0:
                             save_failed = True
-        display_compact_dataframe(df)
+                    display_compact_dataframe(df)
         log.info(f"All done! Time elapsed: {time.time() - start_time}")
-
-        # Replace the previous display code with function call
-
     except (Exception, KeyboardInterrupt) as e:
         if save_failed and len(all_df) > 0:
             result_file_bak = result_file + ".bak"

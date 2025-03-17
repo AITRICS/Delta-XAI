@@ -599,6 +599,9 @@ class AFOExplainer(BaseExplainer):
             .repeat(batch_size, 1)
         )
         for t in range(t_len):
+            if self.config.last_timestep_only and t != t_len - 1:
+                continue
+
             p_y_t = self.base_model.predict(
                 x[:, : t + 1, :],
                 mask[:, : t + 1, :],

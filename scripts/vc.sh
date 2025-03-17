@@ -96,9 +96,8 @@ run_mimic3o_p19() {
     cv=0
     num_ensemble=1
 
-    # explainer_list="shap lime kernelshap ig deeplift fo afo fit winit shapley_time ig_time"
-    # explainer_list="fo afo shap kernelshap deeplift ig lime fit winit"
-    # explainer_list="deepliftshap"
+    # explainer_list="lime shap kernelshap gradientshap deepliftshap ig deeplift fo afo fit winit"
+    # explainer_list="fo afo fit winit"
     explainer_list="deltashap"
 
     for explainer in ${explainer_list}; do

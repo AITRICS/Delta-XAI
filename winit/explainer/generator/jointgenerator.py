@@ -136,9 +136,10 @@ class JointFeatureGenerator(BaseFeatureGenerator):
                 break
             else:
                 error_index = torch.where(~valid)[0]
-                covariance[error_index, :, :] = (
-                    covariance[error_index, :, :] + self.cov_noise * cov_noise_level
-                )
+                # Fix: Create a properly sized noise tensor for the specific indices
+                noise_to_add = self.cov_noise.repeat(len(error_index), 1, 1) * cov_noise_level
+                covariance[error_index, :, :] = covariance[error_index, :, :] + noise_to_add
+                
                 self.log.warning(
                     f"Covariance matrix is not positive definite at {len(error_index)} indices."
                 )
@@ -148,15 +149,18 @@ class JointFeatureGenerator(BaseFeatureGenerator):
                 count_loop += 1
                 self.log.info(f"count_loop={count_loop}")
                 if count_loop > 20:
-                    covariance[error_index, :, :] = self.cov_noise
+                    # Fix: Create a properly sized identity tensor for the specific indices
+                    identity_replacement = self.cov_noise.repeat(len(error_index), 1, 1)
+                    covariance[error_index, :, :] = identity_replacement
+                    
                     self.log.warning(
                         f"Attempt to add more noise failed. Setting that covariance to I"
                     )
                     valid_loop = constraints.positive_definite.check(covariance)
-                    np.save(
-                        f"debug.array.{error_index}.npy",
-                        covariance[error_index, :, :].detach().cpu().numpy(),
-                    )
+                    # np.save(
+                    #     f"debug.array.{error_index}.npy",
+                    #     covariance[error_index, :, :].detach().cpu().numpy(),
+                    # )
                     if valid_loop.all():
                         break
                     else:
@@ -234,12 +238,13 @@ class JointFeatureGenerator(BaseFeatureGenerator):
 
         Args:
             past:
-                The past time series. (batch_size, num_features, num_times)
+                The past time series. (batch_size, num_times, num_features)
 
         Returns:
             A tuple of mu and std of shape (batch_size, latent_size)
         """
-        past = past.permute(2, 0, 1)
+        # Permute from (batch_size, num_times, num_features) to (num_times, batch_size, num_features)
+        past = past.permute(1, 0, 2)
         _, encoding = self.rnn(past.to(self.device))
         H = encoding.view(encoding.size(1), -1)
         # Find the distribution of the latent variable Z
@@ -259,10 +264,10 @@ class JointFeatureGenerator(BaseFeatureGenerator):
 
         Args:
             past:
-                The past time series. Shape = (batch_size, num_features, num_times)
+                The past time series. Shape = (batch_size, num_times, num_features)
             current:
                 The current time series for conditioned on.
-                Shape (batch_size, num_features, time_forward)
+                Shape (batch_size, time_forward, num_features)
             sig_inds:
                 The list of features to be conditioned on.
             mu_z:
@@ -275,7 +280,7 @@ class JointFeatureGenerator(BaseFeatureGenerator):
         Returns:
             A tuple.
             The first contains the full sample modified.
-            Shape = (num_samples, batch_size, num_features, time_forward)
+            Shape = (num_samples, batch_size, time_forward, num_features)
             The second is the mean of the output distribution.
             Shape = (num_samples, batch_size, (num_features - len(sig_inds)) * time_forward)
 
@@ -285,10 +290,10 @@ class JointFeatureGenerator(BaseFeatureGenerator):
         current = current.to(self.device)
         if len(current.shape) == 1:
             assert current.shape[0] == self.feature_size
-            current = current[None, :, None]
+            current = current[None, None, :]
         if len(current.shape) == 2:
             if current.shape[1] == self.feature_size:
-                current = current[:, :, None]
+                current = current[:, None, :]
             elif (
                 current.shape[0] == self.feature_size
                 and current.shape[1] == self.prediction_size
@@ -372,10 +377,10 @@ class JointFeatureGenerator(BaseFeatureGenerator):
             for error_index in error_indexes:
                 original_sample_index = error_index // orig_shape[0]
                 original_batch_index = error_index % orig_shape[0]
-                # full_sample.shape = (n_samples, batch_size, feature_size, time)
+                # full_sample.shape = (n_samples, batch_size, time_forward, num_features)
                 full_sample[
-                    original_sample_index, original_batch_index, old_sig_inds, :
-                ] = past[original_batch_index, old_sig_inds, -1:]
+                    original_sample_index, original_batch_index, :, old_sig_inds
+                ] = past[original_batch_index, -1:, old_sig_inds]
 
             self.log.warning(
                 f"WARNING: Carrying forward instead on {len(error_indexes)} index."
@@ -409,27 +414,29 @@ class JointFeatureGenerator(BaseFeatureGenerator):
         epoch_loss = 0
 
         for i, batch in enumerate(dataloader):
-            signals = batch[0]
+            signals = batch[0]  # signals shape: (batch_size, num_times, num_features)
             if num == 1:
-                timepoints = [signals.shape[2] - self.prediction_size]
+                timepoints = [signals.shape[1] - self.prediction_size]
             else:
                 timepoints = [
                     int(tt)
                     for tt in np.logspace(
-                        1.0, np.log10(signals.shape[2] - self.prediction_size), num=num
+                        1.0, np.log10(signals.shape[1] - self.prediction_size), num=num
                     )
                 ]
 
             for t in timepoints:
                 if run_train:
                     optimizer.zero_grad()
+                # Extract label from signals with shape (batch_size, time_forward, num_features)
+                # and reshape to (batch_size, time_forward * num_features)
                 label = (
-                    signals[:, :, t : t + self.prediction_size]
+                    signals[:, t : t + self.prediction_size, :]
                     .reshape(signals.shape[0], -1)
                     .to(self.device)
                 )
 
-                mu, std = self.get_z_mu_std(signals[:, :, :t])
+                mu, std = self.get_z_mu_std(signals[:, :t, :])
                 mean, covariance = self.likelihood_distribution(mu, std)
                 dist = MultivariateNormal(loc=mean, covariance_matrix=covariance)
                 if mse_loss:

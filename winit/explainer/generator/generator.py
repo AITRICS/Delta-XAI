@@ -192,11 +192,11 @@ class IndividualFeatureGenerator(torch.nn.Module):
 
         Args:
             x:
-                The current tensor shape = (num_samples, num_features, time_forward). If
+                The current tensor shape = (num_samples, time_forward, num_features). If
                 time_forward is less than predictionsize, padding will be applied. Only used in
                 conditional generators.
             past:
-                The past tensor. Shape = (num_samples, num_features, time_past)
+                The past tensor. Shape = (num_samples, time_past, num_features)
             deterministic:
                 See return.
 
@@ -206,20 +206,22 @@ class IndividualFeatureGenerator(torch.nn.Module):
             Otherwise, the output will be sampled from this distribution, together with mu.
             Shape = (num_samples, prediction_size)
         """
-        past = past.permute(2, 0, 1)
+        # Permute from (batch_size, time_past, num_features) to (time_past, batch_size, num_features)
+        past = past.permute(1, 0, 2)
         _, encoding = self.rnn(past.to(self.device))
         if self.conditional:
             if len(x.shape) == 2:
-                x = x.unsqueeze(2)
-            x = torch.cat(
-                (x[:, : self.feature_index, :], x[:, self.feature_index + 1 :, :]), 1
+                x = x.unsqueeze(1)  # Add time dimension if missing
+            # Extract all features except the target feature
+            x_features = torch.cat(
+                (x[:, :, :self.feature_index], x[:, :, self.feature_index+1:]), 2
             ).to(self.device)
-            if x.shape[2] != self.prediction_size:
+            if x.shape[1] != self.prediction_size:
                 # not enough current observations
-                num_to_pad: int = self.prediction_size - x.shape[2]
-                x = torch.nn.functional.pad(x, [0, num_to_pad])
-            x = x.reshape(x.shape[0], -1)
-            x = torch.cat((encoding.view(encoding.size(1), -1), x), 1)
+                num_to_pad: int = self.prediction_size - x.shape[1]
+                x_features = torch.nn.functional.pad(x_features, [0, 0, 0, num_to_pad])
+            x_features = x_features.reshape(x_features.shape[0], -1)
+            x = torch.cat((encoding.view(encoding.size(1), -1), x_features), 1)
         else:
             x = encoding.view(encoding.size(1), -1)
 
@@ -238,7 +240,7 @@ class IndividualFeatureGenerator(torch.nn.Module):
 
         Args:
             x:
-                The whole time series. Shape = (num_samples, num_features, num_times)
+                The whole time series. Shape = (num_samples, num_times, num_features)
             deterministic:
                 See return.
 
@@ -248,21 +250,21 @@ class IndividualFeatureGenerator(torch.nn.Module):
             Otherwise, the output will be sampled from this distribution, together with mu.
             Shape = (num_time, num_samples, prediction_size)
         """
-        x = x.permute(2, 0, 1)  # (t, bs, f)
+        # Permute from (batch_size, num_times, num_features) to (num_times, batch_size, num_features)
+        x = x.permute(1, 0, 2)  # (t, bs, f)
         all_encoding, _ = self.rnn(x.to(self.device))
         # all_encoding.shape = (t, bs, h)
         if self.conditional:
-            x = torch.cat(
-                (x[:, :, : self.feature_index], x[:, :, self.feature_index + 1 :]), 2
-            ).to(
-                self.device
-            )  # (t, bs, f-1)
-            x = torch.nn.functional.pad(
-                x, [0, 0, 0, 0, 0, self.prediction_size - 1]
+            # Extract all features except the target feature
+            x_features = torch.cat(
+                (x[:, :, :self.feature_index], x[:, :, self.feature_index+1:]), 2
+            ).to(self.device)  # (t, bs, f-1)
+            x_features = torch.nn.functional.pad(
+                x_features, [0, 0, 0, 0, 0, self.prediction_size - 1]
             )  # (t + p - 1, bs, f - 1)
-            x = x.unfold(0, self.prediction_size, 1)  # (t, bs, f - 1, p)
-            x = x.reshape(x.shape[0], x.shape[1], -1)  # (t, bs, (f-1)*p)
-            x = torch.cat([all_encoding, x], 2)  # (t, bs, (h + (f-1)*p)
+            x_features = x_features.unfold(0, self.prediction_size, 1)  # (t, bs, f - 1, p)
+            x_features = x_features.reshape(x_features.shape[0], x_features.shape[1], -1)  # (t, bs, (f-1)*p)
+            x = torch.cat([all_encoding, x_features], 2)  # (t, bs, (h + (f-1)*p)
         else:
             x = all_encoding
 
@@ -302,8 +304,8 @@ class IndividualFeatureGenerator(torch.nn.Module):
             self.eval()
         epoch_loss = 0
         for i, batch in enumerate(dataloader):
-            signals = batch[0]
-            label = signals[:, self.feature_index, :].transpose(0, 1)
+            signals = batch[0]  # (batch_size, time_steps, features)
+            label = signals[:, :, self.feature_index].transpose(0, 1)  # (time_steps, batch_size)
             if run_train:
                 optimizer.zero_grad()
             prediction, mus = self.forward_all(signals)
@@ -396,19 +398,19 @@ class FeatureGenerator(BaseFeatureGenerator):
 
         Args:
             x:
-                The current tensor shape = (num_samples, num_features, time_forward). If
+                The current tensor shape = (num_samples, time_forward, num_features). If
                 time_forward is less than predictionsize, padding will be applied. Only used in
                 conditional generators.
             past:
-                The past tensor. Shape = (num_samples, num_features, time_past)
+                The past tensor. Shape = (num_samples, time_past, num_features)
             deterministic:
                 See return.
 
         Returns:
             If deterministic, the output will be a tuple of mu and std describing the normal
-            distribution. Shape = (num_samples, num_features, prediction_size)
+            distribution. Shape = (num_samples, prediction_size, num_features)
             Otherwise, the output will be sampled from this distribution, together with mu.
-            Shape = (num_samples, num_features, prediction_size)
+            Shape = (num_samples, prediction_size, num_features)
 
         """
         firsts, seconds = [], []
@@ -416,9 +418,9 @@ class FeatureGenerator(BaseFeatureGenerator):
             first, second = model.forward(x, past, deterministic)
             firsts.append(first)
             seconds.append(second)
-        firsts = torch.stack(firsts, dim=1)
-        seconds = torch.stack(seconds, dim=1)
-        return firsts, seconds  # (bs, feat, window)
+        firsts = torch.stack(firsts, dim=2)  # (bs, window, feat)
+        seconds = torch.stack(seconds, dim=2)  # (bs, window, feat)
+        return firsts, seconds
 
     def forward_all(self, x, deterministic=False):
         """
@@ -426,24 +428,24 @@ class FeatureGenerator(BaseFeatureGenerator):
 
         Args:
             x:
-                The whole time series. Shape = (num_samples, num_features, num_times)
+                The whole time series. Shape = (num_samples, num_times, num_features)
             deterministic:
                 See return.
 
         Returns:
             If deterministic, the output will be a tuple of mu and std describing the normal
-            distribution. Shape = (num_time, num_samples, num_features, prediction_size)
+            distribution. Shape = (num_time, num_samples, prediction_size, num_features)
             Otherwise, the output will be sampled from this distribution, together with mu.
-            Shape = (num_time, num_samples, num_features, prediction_size)
+            Shape = (num_time, num_samples, prediction_size, num_features)
         """
         firsts, seconds = [], []
         for model in self.models:
             first, second = model.forward_all(x, deterministic)
             firsts.append(first)
             seconds.append(second)
-        firsts = torch.stack(firsts, dim=2)
-        seconds = torch.stack(seconds, dim=2)
-        return firsts, seconds  # (t, bs, f, window)
+        firsts = torch.stack(firsts, dim=3)  # (t, bs, window, f)
+        seconds = torch.stack(seconds, dim=3)  # (t, bs, window, f)
+        return firsts, seconds
 
     def train_generator(
         self,
