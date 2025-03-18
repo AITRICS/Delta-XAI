@@ -150,11 +150,15 @@ run_main_table() {
     cv=0
     num_ensemble=1
 
-    data_list="mimic3o physionet19"
-    modeltype_list="LSTM SEFT"
+    # data_list="mimic3o physionet19"
+    data_list="mimic3o"
+    # modeltype_list="LSTM SEFT"
+    modeltype_list="LSTM"
     # explainer_list="lime shap kernelshap ig deeplift fo afo fit winit deltashap"
-    explainer_list="deltashap ig deeplift fo afo fit winit lime kernelshap shap"
-    seed_list="0 1 2"
+    # explainer_list="deltashap ig deeplift fo afo fit winit lime kernelshap shap"
+    explainer_list="deltashap"
+    # seed_list="0 1 2 3 4"
+    seed_list="0"
 
     for modeltype in ${modeltype_list}; do
         for data in ${data_list}; do
@@ -181,7 +185,7 @@ run_main_table() {
                         --plotpath plots/${data}_${explainer}_${seed} \
                         --top 25 \
                         --vis False \
-                        2>&1 &
+                        2>&1
                     wait_n
                     i=$((i + 1))
                 done

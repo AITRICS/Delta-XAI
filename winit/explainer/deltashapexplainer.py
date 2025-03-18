@@ -129,20 +129,22 @@ class ShapleyValueSampling(PerturbationAttribution):
             valid_features_mask = observed_mask
             feature_indices = torch.arange(feature_dim, device=device)
             valid_batch_indices, valid_feature_indices = torch.nonzero(valid_features_mask, as_tuple=True)
+            
             if len(valid_batch_indices) > 0:
-                positions = feature_positions[valid_batch_indices, :, valid_feature_indices]
+                positions = feature_positions[valid_batch_indices, valid_feature_indices]
                 sample_indices = torch.arange(n_samples, device=device).unsqueeze(0).expand(len(valid_batch_indices), -1)
-                valid_positions_mask = positions > 0
+                valid_positions_mask = positions.unsqueeze(1).expand(-1, n_samples) < max_features
+                
                 mean_contributions = torch.zeros(len(valid_batch_indices), device=device)
                 for i in range(len(valid_batch_indices)):
                     batch_idx = valid_batch_indices[i]
-                    valid_samples = valid_positions_mask[i]
-                    if valid_samples.any():
-                        feat_positions = positions[i, valid_samples]
-                        sample_idx = sample_indices[i, valid_samples]
-                        contribs = marginal_contributions[batch_idx, sample_idx, feat_positions]
+                    feature_pos = positions[i]
+                    if feature_pos < max_features:
+                        contribs = marginal_contributions[batch_idx, :, feature_pos]
                         mean_contributions[i] = contribs.mean()
+                
                 attribution_tensor[valid_batch_indices, 0, valid_feature_indices] = mean_contributions
+            
             return attribution_tensor
 
     def _run_forward(self, forward_func, args, target=None):
