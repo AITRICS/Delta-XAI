@@ -200,7 +200,9 @@ class WinITExplainer(BaseExplainer):
                     mask_baseline = mask[:, 0:1, :].clone()
                     mask_baseline[:, 0, f] = 1
 
-                p_y_baseline = self._model_predict(x_baseline, mask_baseline, timesteps[:, 0:1])
+                p_y_baseline = self._model_predict(
+                    x_baseline, mask_baseline, timesteps[:, 0:1]
+                )
                 if self.metric == "kl":
                     score = torch.sum(
                         torch.nn.KLDivLoss(reduction="none")(
@@ -222,38 +224,72 @@ class WinITExplainer(BaseExplainer):
             scores.append(first_score)
             for t in range(1, num_timesteps):
                 if self.config.last_timestep_only and t != num_timesteps - 1:
-                    scores.append(np.zeros((batch_size, num_features, self.window_size)))
+                    scores.append(
+                        np.zeros((batch_size, num_features, self.window_size))
+                    )
                     continue
 
                 window_size = min(t, self.window_size)
                 if t == 0:
-                    scores.append(np.zeros((batch_size, num_features, self.window_size)))
+                    scores.append(
+                        np.zeros((batch_size, num_features, self.window_size))
+                    )
                     continue
 
-                p_y = self._model_predict(x[:, : t + 1, :], mask[:, : t + 1, :], timesteps[:, : t + 1])
-                iS_array = np.zeros((num_features, window_size, batch_size), dtype=float)
+                p_y = self._model_predict(
+                    x[:, : t + 1, :], mask[:, : t + 1, :], timesteps[:, : t + 1]
+                )
+                iS_array = np.zeros(
+                    (num_features, window_size, batch_size), dtype=float
+                )
                 for n in range(window_size):
                     time_past = t - n
                     time_forward = n + 1
-                    counterfactuals = self._generate_counterfactuals(time_forward, x[:, :time_past, :], x[:, time_past : t + 1, :])
+                    counterfactuals = self._generate_counterfactuals(
+                        time_forward, x[:, :time_past, :], x[:, time_past : t + 1, :]
+                    )
 
                     for f in range(num_features):
-                        x_hat_in = x[:, : t + 1, :].unsqueeze(0).repeat(self.num_samples, 1, 1, 1)
-                        x_hat_in[:, :, time_past : t + 1, f] = counterfactuals[f, :, :, :]
+                        x_hat_in = (
+                            x[:, : t + 1, :]
+                            .unsqueeze(0)
+                            .repeat(self.num_samples, 1, 1, 1)
+                        )
+                        x_hat_in[:, :, time_past : t + 1, f] = counterfactuals[
+                            f, :, :, :
+                        ]
 
-                        mask_hat_in = mask[:, : t + 1, :].unsqueeze(0).repeat(self.num_samples, 1, 1, 1)
+                        mask_hat_in = (
+                            mask[:, : t + 1, :]
+                            .unsqueeze(0)
+                            .repeat(self.num_samples, 1, 1, 1)
+                        )
                         mask_hat_in[:, :, time_past : t + 1, f] = 1  # Values exist
 
-                        time_hat_in = timesteps[:, : t + 1].unsqueeze(0).repeat(self.num_samples, 1, 1)
+                        time_hat_in = (
+                            timesteps[:, : t + 1]
+                            .unsqueeze(0)
+                            .repeat(self.num_samples, 1, 1)
+                        )
 
                         p_y_hat = self._model_predict(
-                            x_hat_in.reshape(self.num_samples * batch_size, t + 1, num_features),
-                            mask_hat_in.reshape(self.num_samples * batch_size, t + 1, num_features),
+                            x_hat_in.reshape(
+                                self.num_samples * batch_size, t + 1, num_features
+                            ),
+                            mask_hat_in.reshape(
+                                self.num_samples * batch_size, t + 1, num_features
+                            ),
                             time_hat_in.reshape(self.num_samples * batch_size, t + 1),
                         )
-                        p_y_exp = p_y.unsqueeze(0).repeat(self.num_samples, 1, 1).reshape(self.num_samples * batch_size, p_y.shape[-1])
+                        p_y_exp = (
+                            p_y.unsqueeze(0)
+                            .repeat(self.num_samples, 1, 1)
+                            .reshape(self.num_samples * batch_size, p_y.shape[-1])
+                        )
 
-                        iSab_sample = self._compute_metric(p_y_exp, p_y_hat).reshape(self.num_samples, batch_size)
+                        iSab_sample = self._compute_metric(p_y_exp, p_y_hat).reshape(
+                            self.num_samples, batch_size
+                        )
                         iSab = torch.mean(iSab_sample, dim=0).detach().cpu().numpy()
                         iSab = np.clip(iSab, -1e6, 1e6)
                         iS_array[f, n, :] = iSab
@@ -264,7 +300,9 @@ class WinITExplainer(BaseExplainer):
 
                 score = iS_array[:, ::-1, :].transpose(2, 0, 1)
                 if score.shape[2] < self.window_size:
-                    score = np.pad(score, ((0, 0), (0, 0), (self.window_size - score.shape[2], 0)))
+                    score = np.pad(
+                        score, ((0, 0), (0, 0), (self.window_size - score.shape[2], 0))
+                    )
                 scores.append(score)
 
             scores = np.stack(scores).transpose((1, 0, 2, 3))
@@ -336,9 +374,9 @@ class WinITExplainer(BaseExplainer):
         self.log.info(f"Generator Test MSE Loss: {test_loss}")
         return test_loss
 
-    def load_generators(self):
-        """Load generators if using generator strategy."""
-        pass
+    def load_generators(self) -> None:
+        self._init_generators()
+        self.generators.load_generator()
 
     def _generate_counterfactuals(
         self, time_forward: int, x_in: torch.Tensor, x_current: torch.Tensor = None
@@ -347,62 +385,94 @@ class WinITExplainer(BaseExplainer):
         Args:
             x_in: Input tensor of shape (batch_size, time_steps, features)
             time_forward: Number of timesteps to generate counterfactuals for
-            x_current: Optional current state tensor
+            x_current: Optional current state tensor of shape (batch_size, time_steps, features)
         Returns:
             Counterfactuals tensor of shape (features, n_samples, batch_size, time_forward)
         """
-        batch_size, num_time, num_features = x_in.shape
+        batch_size, num_time, _ = x_in.shape
         counterfactuals = torch.zeros(
             (self.num_features, self.num_samples, batch_size, time_forward),
             device=self.device,
         )
+
+        # For t=0 or single timestep, use zero strategy
+        if num_time <= 1:
+            self.log.info("Using zero strategy for t=0 or single timestep")
+            return counterfactuals
 
         # Generate generator-based counterfactuals
         generator_features = [
             f for f, s in self.feature_strategies.items() if s == "generator"
         ]
         if generator_features and self.generators is not None:
-            if isinstance(self.generators, JointFeatureGenerator):
-                # Transpose x_in to (batch_size, features, time_steps) for generator
-                x_in_transposed = x_in.transpose(1, 2)
-                mu_z, std_z = self.generators.get_z_mu_std(x_in_transposed)
-                gen_out, _ = (
-                    self.generators.forward_conditional_multisample_from_z_mu_std(
-                        x_in_transposed,
-                        x_current,
-                        generator_features,
-                        mu_z,
-                        std_z,
-                        self.num_samples,
-                    )
-                )
-                for f in generator_features:
-                    counterfactuals[f, :, :, :] = gen_out[:, :, f, :]
+            self.log.info(f"x_in shape: {x_in.shape}")
+            self.log.info(f"num_time: {num_time}")
 
-        # Handle carry_forward and zero features
-        last_observation = x_in[:, -1, :]  # Get last timestep values
+            # Input is already in correct shape (B x T x F)
+            x_in_gen = x_in
+            x_current_gen = x_current if x_current is not None else None
+
+            self.log.info(f"x_in_gen shape: {x_in_gen.shape}")
+
+            if isinstance(self.generators, FeatureGenerator):
+                # Handle FeatureGenerator
+                mu, std = self.generators.forward(
+                    x_current_gen, x_in_gen, deterministic=True
+                )
+                mu = mu[:, :time_forward, :]  # (bs, time_forward, f)
+                std = std[:, :time_forward, :]  # (bs, time_forward, f)
+
+                # Generate samples
+                samples = mu.unsqueeze(0) + torch.randn(
+                    self.num_samples,
+                    batch_size,
+                    time_forward,
+                    self.num_features,
+                    device=self.device,
+                ) * std.unsqueeze(0)
+
+                # Reshape to match expected output format (f, ns, bs, time_forward)
+                counterfactuals = samples.permute(3, 0, 1, 2)
+
+            elif isinstance(self.generators, JointFeatureGenerator):
+                # Handle JointFeatureGenerator
+                for f in generator_features:
+                    mu_z, std_z = self.generators.get_z_mu_std(x_in_gen)
+                    gen_out, _ = (
+                        self.generators.forward_conditional_multisample_from_z_mu_std(
+                            x_in_gen,
+                            x_current_gen,
+                            list(set(range(self.num_features)) - {f}),
+                            mu_z,
+                            std_z,
+                            self.num_samples,
+                        )
+                    )
+
+                    if gen_out is None:
+                        self.log.warning(
+                            f"Generator output is None for feature {f}. Using carry_forward."
+                        )
+                        self.feature_strategies[f] = "carry_forward"
+                        continue
+
+                    # gen_out shape (ns, bs, time_forward, f)
+                    counterfactuals[f, :, :, :] = gen_out[:, :, :, f]
+            else:
+                raise ValueError(f"Unknown generator type: {type(self.generators)}")
+
+        # Handle carry_forward features
+        last_observation = x_in[:, -1, :]
         is_timestep_zero = num_time == 1
 
-        # Create reverse mapping from index to feature name
-        index_to_feature = {idx: name for name, idx in FEATURE_MAP.items()}
-
-        # Handle non-generator features
-        for f in range(self.num_features):
-            if f not in generator_features:
-                feature_name = index_to_feature.get(f)
-                if is_timestep_zero:
-                    # For first timestep, use normal values
-                    if feature_name in NORMAL_VALUE:
-                        counterfactuals[f, :, :, :] = NORMAL_VALUE[feature_name]
-                    else:
-                        counterfactuals[f, :, :, :] = 0.0
-                else:
-                    # For other timesteps, carry forward the last observation
-                    # Reshape last observation to match counterfactuals shape
-                    last_val = last_observation[:, f]  # Shape: (batch_size,)
-                    counterfactuals[f, :, :, :] = last_val.view(1, 1, -1, 1).expand(
-                        -1, self.num_samples, -1, time_forward
-                    )
+        for f, strategy in self.feature_strategies.items():
+            if strategy == "carry_forward" and not is_timestep_zero:
+                counterfactuals[f, :, :, :] = (
+                    last_observation[:, f]
+                    .unsqueeze(0)
+                    .unsqueeze(-1)
+                    .repeat(self.num_samples, 1, time_forward)
+                )
 
         return counterfactuals
 

@@ -257,7 +257,8 @@ class Params:
         # self._plotpath = self._resolve_path(base_plot_path, model_type, num_layers)
 
     def _init_logging(self) -> logging.Logger:
-        format = "%(asctime)s %(levelname)8s %(name)25s: %(message)s"
+        # Updated format to include filename and line number
+        format = "%(asctime)s %(levelname)8s %(filename)s:%(lineno)d %(name)25s: %(message)s"
         log_formatter = logging.Formatter(format)
 
         if self.argdict["logfile"] is None:
@@ -367,14 +368,15 @@ def display_compact_dataframe(df, max_rows=20, max_colwidth=12, col_truncate=12)
         df_display.columns = [col[:col_truncate] for col in df_display.columns]
 
         # Build the complete output string
-        output = ["\nResults:", "=" * 50]
+        output = ["\nResults:"]
+        # output = ["\nResults:", "=" * 50]
 
         # Add each column's data
         for col in df_display.columns:
             value = df_display[col].values[0] if len(df_display) > 0 else None
             output.append(" " * 4 + f"{col}: {value}")
 
-        output.append("=" * 50)
+        # output.append("=" * 50)
 
         # Log everything as a single message
         log.info("\n".join(output))

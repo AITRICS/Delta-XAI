@@ -803,10 +803,11 @@ class ExplanationRunner:
         Evaluate the importances on non simulated dataset by cumulative performance drop
         and prediction preservation.
         """
-        orig_preds = [
-            self.run_inference(self.dataset.test_loader)
-            for cv in self.dataset.cv_to_use()
-        ]
+        # import pdb; pdb.set_trace()
+        orig_preds = {}
+        for cv in self.dataset.cv_to_use():
+            orig_preds[cv] = self.run_inference(self.dataset.test_loader)
+        
         testset = list(self.dataset.test_loader.dataset)
         x_test, mask_test, y_test = (
             torch.stack([x[0] for x in testset]).cpu().numpy(),
@@ -862,6 +863,10 @@ class ExplanationRunner:
 
                 # For prediction preservation (lowest attributions)
                 masker.select_top = False  # Select lowest attributions
+                # For instance-wise masking, we need to calculate p% of observed points per instance
+                masker.instance_wise = True  # Enable instance-wise masking for preservation
+                masker.p_percent = (i + 1) / total  # Gradually increase percentage
+                
                 new_xs_preserve, new_masks_preserve, importance_masks_preserve = (
                     masker.mask(x_test, mask_test, self.importances)
                 )
@@ -895,6 +900,7 @@ class ExplanationRunner:
 
             df = pd.DataFrame()
             for cv in self.dataset.cv_to_use():
+                # import pdb; pdb.set_trace()
                 orig_pred = orig_preds[cv].flatten()
                 y_test_reshaped = np.array(y_test).flatten()
 
@@ -917,7 +923,7 @@ class ExplanationRunner:
                     if temp_f1 > best_f1:
                         best_f1 = temp_f1
                         best_threshold = threshold
-                print(f"Best F1: {best_f1} at threshold: {best_threshold}")
+                self.log.info(f"Best F1: {best_f1:.4f} at threshold: {best_threshold:.4f}")
                 
                 original_pred_binary = (orig_pred > best_threshold).astype(int)
                 original_f1 = metrics.f1_score(
@@ -941,137 +947,112 @@ class ExplanationRunner:
                 auprc_preserve_list = []
                 f1_preserve_list = []
 
+                before_preserve_pred = orig_pred
+                before_preserve_auc = original_auc
+                before_preserve_auprc = original_auprc
+                before_preserve_f1 = original_f1
+
                 for i in range(total):
+                    # import pdb; pdb.set_trace()
+                    
                     current_pred = all_preds_drop[i].flatten()
 
                     # Calculate current scores
-                    current_auc = metrics.roc_auc_score(
-                        y_test_reshaped, current_pred, average="macro"
-                    )
-                    current_auprc = metrics.average_precision_score(
-                        y_test_reshaped, current_pred, average="macro"
-                    )
-                                        
+                    current_auc = metrics.roc_auc_score(y_test_reshaped, current_pred, average="macro")
+                    current_auprc = metrics.average_precision_score(y_test_reshaped, current_pred, average="macro")
                     current_pred_binary = (current_pred > best_threshold).astype(int)
-                    current_f1 = metrics.f1_score(
-                        y_test_reshaped, current_pred_binary, average="macro"
-                    )
+                    current_f1 = metrics.f1_score(y_test_reshaped, current_pred_binary, average="macro")
 
-                    # Calculate changes for drop (comparing with previous timestep)
+                    # For predictions: calculate cumulative differences
                     avg_pred_diff = np.abs(before_pred - current_pred).mean().item()
+                    # For metrics: calculate direct differences from original
                     auc_drop = before_auc - current_auc
                     auprc_drop = before_auprc - current_auprc
                     f1_drop = before_f1 - current_f1
 
-                    # Store changes for drop
-                    pred_change_list.append(avg_pred_diff)
-                    auc_change_list.append(auc_drop)
-                    auprc_change_list.append(auprc_drop)
-                    f1_change_list.append(f1_drop)
+                    # Store changes
+                    pred_change_list.append(avg_pred_diff)  # This will be cumulative since before_pred updates
+                    auc_change_list.append(auc_drop)  # Direct difference from original
+                    auprc_change_list.append(auprc_drop)  # Direct difference from original
+                    f1_change_list.append(f1_drop)  # Direct difference from original
 
-                    # Update before values for next iteration
+                    # Update before_pred for cumulative prediction differences
                     before_pred = current_pred
-                    before_auc = current_auc
-                    before_auprc = current_auprc
-                    before_f1 = current_f1
 
-                    # Process prediction preservation metrics
+                    # Process prediction preservation metrics similarly
                     preserve_pred = all_preds_preserve[i].flatten()
 
                     # Calculate preservation scores
-                    preserve_auc = metrics.roc_auc_score(
-                        y_test_reshaped, preserve_pred, average="macro"
-                    )
-                    preserve_auprc = metrics.average_precision_score(
-                        y_test_reshaped, preserve_pred, average="macro"
-                    )
+                    preserve_auc = metrics.roc_auc_score(y_test_reshaped, preserve_pred, average="macro")
+                    preserve_auprc = metrics.average_precision_score(y_test_reshaped, preserve_pred, average="macro")
                     preserve_pred_binary = (preserve_pred > best_threshold).astype(int)
-                    preserve_f1 = metrics.f1_score(
-                        y_test_reshaped, preserve_pred_binary, average="macro"
-                    )
+                    preserve_f1 = metrics.f1_score(y_test_reshaped, preserve_pred_binary, average="macro")
 
-                    if i == 0:
-                        pred_preserve = np.abs(orig_pred - preserve_pred).mean().item()
-                        auc_preserve = original_auc - preserve_auc
-                        auprc_preserve = original_auprc - preserve_auprc
-                        f1_preserve = original_f1 - preserve_f1
-
-                        prev_preserve_pred = preserve_pred
-                        prev_preserve_auc = preserve_auc
-                        prev_preserve_auprc = preserve_auprc
-                        prev_preserve_f1 = preserve_f1
-                    else:
-                        pred_preserve = (
-                            np.abs(prev_preserve_pred - preserve_pred).mean().item()
-                        )
-                        auc_preserve = prev_preserve_auc - preserve_auc
-                        auprc_preserve = prev_preserve_auprc - preserve_auprc
-                        f1_preserve = prev_preserve_f1 - preserve_f1
-
-                        prev_preserve_pred = preserve_pred
-                        prev_preserve_auc = preserve_auc
-                        prev_preserve_auprc = preserve_auprc
-                        prev_preserve_f1 = preserve_f1
+                    # For predictions: calculate cumulative differences
+                    pred_preserve = np.abs(before_preserve_pred - preserve_pred).mean().item()
+                    # For metrics: calculate direct differences from original
+                    auc_preserve = before_preserve_auc - preserve_auc
+                    auprc_preserve = before_preserve_auprc - preserve_auprc
+                    f1_preserve = before_preserve_f1 - preserve_f1
 
                     # Store preservation metrics
-                    pred_preserve_list.append(pred_preserve)
-                    auc_preserve_list.append(auc_preserve)
-                    auprc_preserve_list.append(
-                        auprc_preserve
-                    )  # Fixed from auc_preserve
-                    f1_preserve_list.append(f1_preserve)
+                    pred_preserve_list.append(pred_preserve)  # This will be cumulative
+                    auc_preserve_list.append(auc_preserve)  # Direct difference from original
+                    auprc_preserve_list.append(auprc_preserve)  # Direct difference from original
+                    f1_preserve_list.append(f1_preserve)  # Direct difference from original
+
+                    # Update before_preserve_pred for cumulative prediction differences
+                    before_preserve_pred = preserve_pred
 
                 # Convert lists to arrays
-                pred_change_list = np.array(pred_change_list)
-                auc_change_list = np.array(auc_change_list)
-                auprc_change_list = np.array(auprc_change_list)
-                f1_change_list = np.array(f1_change_list)
+                pred_change_list = np.cumsum(np.array(pred_change_list))
+                auc_change_list = np.cumsum(np.array(auc_change_list))
+                auprc_change_list = np.cumsum(np.array(auprc_change_list))
+                f1_change_list = np.cumsum(np.array(f1_change_list))
 
-                pred_preserve_list = np.array(pred_preserve_list)
-                auc_preserve_list = np.array(auc_preserve_list)
-                auprc_preserve_list = np.array(auprc_preserve_list)
-                f1_preserve_list = np.array(f1_preserve_list)
+                pred_preserve_list = np.cumsum(np.array(pred_preserve_list))
+                auc_preserve_list = np.cumsum(np.array(auc_preserve_list))
+                auprc_preserve_list = np.cumsum(np.array(auprc_preserve_list))
+                f1_preserve_list = np.cumsum(np.array(f1_preserve_list))
+
+                # import pdb; pdb.set_trace()
 
                 # Save arrays
                 cum_array_path = self._get_cum_array_path()
                 cum_array_path.mkdir(parents=True, exist_ok=True)
-                array_prefix = f"{self.get_explainer_name()}_{masker.get_name()}"
 
                 # Calculate final metrics
                 avg_mask_count = (
                     masker.all_masked_count[cv].sum() / len(x_test)
-                ).item()
+                ).item() if hasattr(masker, 'all_masked_count') else 0
 
-                # Performance drop metrics (higher is better)
-                cum_pred_diff = np.sum(pred_change_list)
-                cum_auc_drop = np.sum(np.abs(auc_change_list))
-                cum_auprc_drop = np.sum(np.abs(auprc_change_list))
-                cum_f1_drop = np.sum(np.abs(f1_change_list))
+                # Calculate area under curve metrics for performance drop
+                area_pred_diff = np.trapz(pred_change_list) / total
+                area_auc_drop = np.trapz(np.abs(auc_change_list)) / total
+                area_auprc_drop = np.trapz(np.abs(auprc_change_list)) / total
+                area_f1_drop = np.trapz(np.abs(f1_change_list)) / total
 
-                # Prediction preservation metrics (lower is better)
-                cum_pred_preserve = np.sum(pred_preserve_list)
-                cum_auc_preserve = np.sum(np.abs(auc_preserve_list))
-                cum_auprc_preserve = np.sum(np.abs(auprc_preserve_list))
-                cum_f1_preserve = np.sum(np.abs(f1_preserve_list))
+                # Calculate area under curve metrics for prediction preservation
+                area_pred_preserve = np.trapz(pred_preserve_list) / total
+                area_auc_preserve = np.trapz(np.abs(auc_preserve_list)) / total
+                area_auprc_preserve = np.trapz(np.abs(auprc_preserve_list)) / total
+                area_f1_preserve = np.trapz(np.abs(f1_preserve_list)) / total
 
                 df[cv] = pd.Series(
                     {
-                        # Original metrics
-                        "auc_drop": original_auc - before_auc,
-                        "auprc_drop": original_auprc - before_auprc,
-                        "f1_drop": original_f1 - before_f1,
-                        "avg_pred_diff": np.abs(orig_pred - before_pred).mean().item(),
                         "avg_masked_count": avg_mask_count,
-                        # Cumulative performance drop metrics
-                        "cum_pred_diff": cum_pred_diff,
-                        "cum_auc_drop": cum_auc_drop,
-                        "cum_auprc_drop": cum_auprc_drop,
-                        "cum_f1_drop": cum_f1_drop,
-                        # Cumulative prediction preservation metrics
-                        "cum_pred_preserve": cum_pred_preserve,
-                        "cum_auc_preserve": cum_auc_preserve,
-                        "cum_auprc_preserve": cum_auprc_preserve,
-                        "cum_f1_preserve": cum_f1_preserve,
+
+                        # Area under curve metrics for performance drop
+                        "AUPD": area_pred_diff,
+                        "AUAUCD": area_auc_drop,
+                        "AUAPRD": area_auprc_drop,
+                        "AUF1D": area_f1_drop,
+                        
+                        # Area under curve metrics for prediction preservation
+                        "APPP": area_pred_preserve,
+                        "AUAUCP": area_auc_preserve,
+                        "AUAPRP": area_auprc_preserve,
+                        "AUF1P": area_f1_preserve,
                     }
                 )
 
@@ -1079,7 +1060,7 @@ class ExplanationRunner:
             df.index.name = "cv"
             dfs[masker.get_name()] = df
 
-            if self.args["vis"]:
+            if self.args.get("vis", False):
                 plotter = BoxPlotter(
                     self.dataset,
                     pathlib.Path(self.plot_path),
@@ -1087,15 +1068,15 @@ class ExplanationRunner:
                     explainer_name=self.get_explainer_name(),
                 )
 
-                for i in range(plotter.num_to_plot):
+                for cv in self.dataset.cv_to_use():
                     plotter.plot_combined_visualization(
                         self.importances,
                         masker.aggregate_method,
                         x_test,
                         mask_test,
-                        last_new_xs_drop,
-                        last_new_masks_drop,
-                        last_importance_masks_drop,
+                        {k: v.cpu().numpy() for k, v in last_new_xs_drop.items()},
+                        {k: v.cpu().numpy() for k, v in last_new_masks_drop.items()},
+                        {k: v.cpu().numpy() for k, v in last_importance_masks_drop.items()},
                         orig_preds,
                         all_preds_drop[-1],
                         y_test,
@@ -1107,17 +1088,18 @@ class ExplanationRunner:
                         masker.aggregate_method,
                         x_test,
                         mask_test,
-                        last_new_xs_preserve,
-                        last_new_masks_preserve,
-                        last_importance_masks_preserve,
+                        {k: v.cpu().numpy() for k, v in last_new_xs_preserve.items()},
+                        {k: v.cpu().numpy() for k, v in last_new_masks_preserve.items()},
+                        {k: v.cpu().numpy() for k, v in last_importance_masks_preserve.items()},
                         orig_preds,
                         all_preds_preserve[-1],
                         y_test,
                         f"{masker.get_name()}_preserve",
                     )
 
-        dfs = pd.concat(dfs, axis=0)
-        dfs.index.name = "mask method"
+        if dfs:
+            dfs = pd.concat(dfs, axis=0)
+            dfs.index.name = "mask method"
         return dfs
 
     def _plot_boxes(

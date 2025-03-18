@@ -554,6 +554,7 @@ class FeatureGenerator(BaseFeatureGenerator):
         Load the generator from the disk.
         """
         for generator_model in self.models:
+            print(f"Loading generator from {generator_model._get_model_file_name()}")
             generator_model.load_state_dict(
                 torch.load(str(generator_model._get_model_file_name()))
             )

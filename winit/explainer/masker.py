@@ -228,37 +228,95 @@ class Masker:
             if self.absolutize:
                 last_ts_scores = np.abs(last_ts_scores)
 
-            # import pdb; pdb.set_trace()
-
             new_x = x.copy()
             new_mask = mask.copy()
             
-            observed_points_count = np.sum(mask[:, last_timestep, :], axis=1)
+            # Get observed points mask for the last timestep
+            observed_mask = mask[:, last_timestep, :] > 0
+            
+            # Count observed points per instance
+            observed_points_count = np.sum(observed_mask, axis=1)
+            
+            # Initialize importance mask
             importance_mask = np.zeros((batch_size, feat_dim), dtype=bool)
-            max_to_mask = np.minimum(self.top, observed_points_count.astype(int))
-            valid_mask = np.zeros((batch_size, feat_dim), dtype=bool)
             
-            if self.select_top:
-                sorted_indices = np.argsort(-last_ts_scores, axis=1)
-            else:
-                sorted_indices = np.argsort(last_ts_scores, axis=1)
-            
+            # For each instance, determine points to mask
             for b in range(batch_size):
-                valid_mask[b, sorted_indices[b, :max_to_mask[b]]] = True
+                # Get observed features for this instance
+                instance_observed = observed_mask[b]
+                num_observed = observed_points_count[b]
+                
+                if num_observed == 0:
+                    continue  # Skip if no observed points
+                    
+                # Get importance scores for this instance
+                instance_scores = last_ts_scores[b].copy()
+                
+                # For least important points (prediction preservation)
+                if not self.select_top:
+                    # Handle instance-wise masking if enabled
+                    if hasattr(self, 'instance_wise') and self.instance_wise and hasattr(self, 'p_percent'):
+                        # Calculate how many observed points to mask based on p_percent
+                        num_to_mask = int(np.ceil(num_observed * self.p_percent))
+                        
+                        # Only consider observed points for ranking
+                        instance_scores[~instance_observed] = float('inf')  # Don't select unobserved
+                        
+                        # Find indices of lowest attribution scores among observed points
+                        lowest_indices = np.argsort(instance_scores)[:num_to_mask]
+                        
+                        # Mark these points for masking
+                        importance_mask[b, lowest_indices] = True
+                        
+                        # Also mask all unobserved points
+                        importance_mask[b, ~instance_observed] = True
+                    else:
+                        # Original behavior - mask top k least important
+                        if isinstance(self.top, float):
+                            max_to_mask = min(int(np.ceil(feat_dim * self.top)), num_observed)
+                        else:
+                            max_to_mask = min(self.top, num_observed)
+                        
+                        # Sort by ascending importance (least important first)
+                        sorted_indices = np.argsort(instance_scores)
+                        # Only select from observed features
+                        observed_sorted = sorted_indices[instance_observed[sorted_indices]]
+                        # Take top k least important
+                        to_mask = observed_sorted[:max_to_mask]
+                        importance_mask[b, to_mask] = True
+                else:
+                    # For most important points (performance drop)
+                    if isinstance(self.top, float):
+                        max_to_mask = min(int(np.ceil(feat_dim * self.top)), num_observed)
+                    else:
+                        max_to_mask = min(self.top, num_observed)
+                    
+                    # Only consider observed points
+                    masked_scores = instance_scores.copy()
+                    masked_scores[~instance_observed] = float('-inf')  # Don't select unobserved
+                    
+                    # Sort by descending importance (most important first)
+                    sorted_indices = np.argsort(-masked_scores)
+                    to_mask = sorted_indices[:max_to_mask]
+                    importance_mask[b, to_mask] = True
             
-            valid_batch_indices, valid_feature_indices = np.where(valid_mask)
-            importance_mask[valid_batch_indices, valid_feature_indices] = True
+            # Apply masking
+            valid_batch_indices, valid_feature_indices = np.where(importance_mask)
             
             if last_timestep == 0:
+                # For t=0, set to mask_value (default 0)
                 for i in range(len(valid_batch_indices)):
                     b, f = valid_batch_indices[i], valid_feature_indices[i]
-                    new_x[b, 0, f] = 0
+                    new_x[b, 0, f] = self.mask_value
             else:
+                # For t>0, carry forward previous values
                 for i in range(len(valid_batch_indices)):
                     b, f = valid_batch_indices[i], valid_feature_indices[i]
                     new_x[b, last_timestep, f] = new_x[b, last_timestep-1, f]
             
-            new_mask[valid_batch_indices, valid_feature_indices] = 0
+            # Update masks
+            new_mask[valid_batch_indices, last_timestep, valid_feature_indices] = 0
+            
             new_xs[cv] = new_x
             new_masks[cv] = new_mask
             

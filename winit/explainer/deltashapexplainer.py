@@ -37,19 +37,22 @@ class ShapleyValueSampling(PerturbationAttribution):
         feature_mask=None,
         n_samples=25,
     ):
+        """
+        Batched Shapley Value Sampling attribution.
+        """
         if baselines is None:
             baselines = torch.zeros_like(inputs)
         additional_forward_args = _format_additional_forward_args(additional_forward_args)
-
-        import time
-        start_time = time.time()
+        
+        # Handle feature mask
         if feature_mask is None:
             feature_indices = torch.arange(inputs.shape[-1], device=inputs.device)
             feature_mask = feature_indices.expand(inputs.shape)
-
+        
         with torch.no_grad():
             device = inputs.device
             batch_size, seq_len, feature_dim = inputs.shape
+            
             last_mask = additional_forward_args[0]
             observed_mask = last_mask.squeeze(1).bool()
             
@@ -59,98 +62,91 @@ class ShapleyValueSampling(PerturbationAttribution):
             if max_features == 0:
                 return torch.zeros_like(inputs)
             
-            observed_indices = torch.full((batch_size, max_features), -1, dtype=torch.long, device=device)
-            for b in range(batch_size):
-                features = torch.nonzero(observed_mask[b]).squeeze(-1)
-                if features.dim() == 0:
-                    features = features.unsqueeze(0)
-                num_features = feature_counts[b].item()
-                if num_features > 0:
-                    observed_indices[b, :num_features] = features
+            observed_indices = torch.full((batch_size, max_features), -1, dtype=torch.long, device=device)            
+            feature_indices = torch.arange(feature_dim, device=device).unsqueeze(0).expand(batch_size, -1)
+            valid_features = torch.nonzero(observed_mask, as_tuple=True)
             
-            end_time = time.time()
-            print(f"Time taken to compute observed_indices: {end_time - start_time} seconds")
-
-            start_time = time.time()
-
+            feature_positions = torch.zeros(batch_size, feature_dim, dtype=torch.long, device=device)
+            feature_positions[valid_features] = torch.arange(valid_features[0].size(0), device=device)
+            feature_positions = feature_positions.masked_fill(~observed_mask, max_features+1)
+            
+            sorted_positions, sorted_indices = torch.sort(feature_positions, dim=1)
+            valid_mask = sorted_positions < max_features
+            batch_indices_flat = torch.arange(batch_size, device=device).unsqueeze(1).expand(-1, feature_dim)[valid_mask]
+            position_indices_flat = sorted_positions[valid_mask]
+            feature_indices_flat = sorted_indices[valid_mask]
+            observed_indices[batch_indices_flat, position_indices_flat] = feature_indices_flat
+            
             permutation_indices = torch.zeros((batch_size, n_samples, max_features), dtype=torch.long, device=device)
-            for b in range(batch_size):
-                num_features = feature_counts[b].item()
-                if num_features == 0:
-                    continue
-                features = observed_indices[b, :num_features]
-                for s in range(n_samples):
-                    permutation_indices[b, s, :num_features] = features[torch.randperm(num_features, device=device)]
-
-            end_time = time.time()
-            print(f"Time taken to compute permutation_indices: {end_time - start_time} seconds")
-
-            start_time = time.time()
-
+            valid_features_mask = torch.arange(max_features, device=device).unsqueeze(0) < feature_counts.unsqueeze(1)
+            
+            for s in range(n_samples):
+                random_values = torch.rand(batch_size, max_features, device=device)
+                masked_random = random_values.masked_fill(~valid_features_mask, 2.0)
+                _, sort_indices = torch.sort(masked_random, dim=1)
+                
+                for b in range(batch_size):
+                    num_features = feature_counts[b].item()
+                    if num_features > 0:
+                        sorted_indices = sort_indices[b, :num_features]
+                        permutation_indices[b, s, :num_features] = observed_indices[b, sorted_indices]
             feature_inclusion_mask = torch.zeros((batch_size, n_samples, max_features + 1, feature_dim), dtype=torch.bool, device=device)
-            for b in range(batch_size):
-                num_features = feature_counts[b].item()
-                if num_features == 0:
+            
+            for f in range(max_features):
+                valid_batch_mask = f < feature_counts
+                if not valid_batch_mask.any():
                     continue
+                
+                valid_batches = torch.nonzero(valid_batch_mask).squeeze(-1)
                 for s in range(n_samples):
-                    for f in range(num_features):
-                        feat_idx = permutation_indices[b, s, f].item()
-                        feature_inclusion_mask[b, s, f + 1:, feat_idx] = True
+                    feat_indices = permutation_indices[valid_batches, s, f]
+                    for pos in range(f+1, max_features+1):
+                        feature_inclusion_mask[valid_batches, s, pos, feat_indices] = True
+
             feature_inclusion_flat = feature_inclusion_mask.view(-1, feature_dim)
-
-            end_time = time.time()
-            print(f"Time taken to compute feature_inclusion_mask: {end_time - start_time} seconds")
-
-            start_time = time.time()
-
             expanded_inputs = inputs.repeat_interleave(n_samples * (max_features + 1), dim=0)
             expanded_baselines = baselines.repeat_interleave(n_samples * (max_features + 1), dim=0)
-            expanded_last_mask = last_mask.repeat_interleave(n_samples * (max_features + 1), dim=0)
             interpolated_inputs = torch.where(feature_inclusion_flat.unsqueeze(1), expanded_inputs, expanded_baselines)
+            expanded_last_mask = last_mask.repeat_interleave(n_samples * (max_features + 1), dim=0)
             interpolated_masks = torch.where(feature_inclusion_flat.unsqueeze(1), expanded_last_mask, torch.zeros_like(expanded_last_mask))
 
             rest_data = additional_forward_args[1]
             rest_mask = additional_forward_args[2]
             expanded_rest_data = rest_data.repeat_interleave(n_samples * (max_features + 1), dim=0)
             expanded_rest_mask = rest_mask.repeat_interleave(n_samples * (max_features + 1), dim=0)
+            
             forward_args = [interpolated_inputs, interpolated_masks, expanded_rest_data, expanded_rest_mask]
-
+            
             outputs = self._run_forward(self.forward_func, forward_args, target)
             if not isinstance(outputs, torch.Tensor):
                 outputs = torch.tensor(outputs, dtype=torch.float, device=device)
             if outputs.dim() == 0:
                 outputs = outputs.unsqueeze(0)
             outputs = outputs.view(batch_size, n_samples, max_features + 1)
-
-            end_time = time.time()
-            print(f"Time taken to compute outputs: {end_time - start_time} seconds")
-
-            start_time = time.time()
-
             marginal_contributions = outputs[:, :, 1:] - outputs[:, :, :-1]
+            
             attribution_tensor = torch.zeros_like(inputs)
-            for b in range(batch_size):
-                num_features = feature_counts[b].item()
-                if num_features == 0:
-                    continue
-                
-                for f in range(num_features):
-                    feat_idx = observed_indices[b, f].item()
-                    
-                    feature_positions = torch.zeros(n_samples, dtype=torch.long, device=device)
-                    for s in range(n_samples):
-                        positions = (permutation_indices[b, s, :num_features] == feat_idx).nonzero()
-                        feature_positions[s] = positions.item()
-                    
-                    contributions = marginal_contributions[b, torch.arange(n_samples, device=device), feature_positions]
-                    attribution_tensor[b, 0, feat_idx] = contributions.mean()
-
-            end_time = time.time()
-            print(f"Time taken to compute attribution_tensor: {end_time - start_time} seconds")
-
+            valid_features_mask = observed_mask
+            feature_indices = torch.arange(feature_dim, device=device)
+            valid_batch_indices, valid_feature_indices = torch.nonzero(valid_features_mask, as_tuple=True)
+            if len(valid_batch_indices) > 0:
+                positions = feature_positions[valid_batch_indices, :, valid_feature_indices]
+                sample_indices = torch.arange(n_samples, device=device).unsqueeze(0).expand(len(valid_batch_indices), -1)
+                valid_positions_mask = positions > 0
+                mean_contributions = torch.zeros(len(valid_batch_indices), device=device)
+                for i in range(len(valid_batch_indices)):
+                    batch_idx = valid_batch_indices[i]
+                    valid_samples = valid_positions_mask[i]
+                    if valid_samples.any():
+                        feat_positions = positions[i, valid_samples]
+                        sample_idx = sample_indices[i, valid_samples]
+                        contribs = marginal_contributions[batch_idx, sample_idx, feat_positions]
+                        mean_contributions[i] = contribs.mean()
+                attribution_tensor[valid_batch_indices, 0, valid_feature_indices] = mean_contributions
             return attribution_tensor
 
     def _run_forward(self, forward_func, args, target=None):
+        """Run forward function with unpacked arguments."""
         result = forward_func(*args)
         if target is not None:
             return result[target]

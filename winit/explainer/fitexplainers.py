@@ -174,32 +174,27 @@ class FITExplainer(BaseExplainer):
         Returns:
             numpy.ndarray: Feature importance scores of shape (batch_size, time_steps, features)
         """
-        x, mask, _ = batch
         if self.generator is not None:
             self.generator.eval()
             self.generator.to(self.device)
 
+        x, mask, _ = batch
         x = x.to(self.device)
         mask = mask.to(self.device)
         batch_size, t_len, n_features = x.shape
-        timesteps = (
-            torch.linspace(0, 1, t_len, device=x.device)
-            .unsqueeze(0)
-            .repeat(batch_size, 1)
-        )
+        timesteps = torch.linspace(0, 1, t_len, device=x.device).unsqueeze(0).repeat(batch_size, 1)
 
         score = np.zeros(list(x.shape))  # Will be B x T x F
 
         # Handle t=0 using appropriate imputation strategy
         p_y_t = self._model_predict(x[:, :1, :], mask[:, :1, :], timesteps[:, :1])
-
         for i in range(n_features):
             if self.config.last_timestep_only and i != n_features - 1:
                 continue
 
             # Create baseline for t=0 using counterfactuals
             counterfactuals = self._generate_counterfactuals(
-                1, x[:, :1, :], None
+                1, x[:, :1, :], x[:, 1 : 2, :]
             )  # Changed indexing order
             x_hat = x[:, :1, :].clone().unsqueeze(0).repeat(self.n_samples, 1, 1, 1)
             x_hat = x_hat.reshape(
@@ -251,15 +246,8 @@ class FITExplainer(BaseExplainer):
                 counterfactuals = self._generate_counterfactuals(
                     1, x[:, :t, :], x[:, t : t + 1, :]
                 )  # Changed indexing order
-                x_hat = (
-                    x[:, : t + 1, :]
-                    .clone()
-                    .unsqueeze(0)
-                    .repeat(self.n_samples, 1, 1, 1)
-                )
-                x_hat = x_hat.reshape(
-                    self.n_samples * batch_size, t + 1, n_features
-                )  # Changed shape order
+                x_hat = x[:, : t + 1, :].clone().unsqueeze(0).repeat(self.n_samples, 1, 1, 1)
+                x_hat = x_hat.reshape(self.n_samples * batch_size, t + 1, n_features)
                 counterfactuals_reshaped = counterfactuals[i].reshape(
                     self.n_samples * batch_size, 1
                 )
@@ -326,30 +314,62 @@ class FITExplainer(BaseExplainer):
         Returns:
             Counterfactuals tensor of shape (features, n_samples, batch_size, time_forward)
         """
-        batch_size, num_time, _ = x_in.shape  # Changed order
+        batch_size, num_time, _ = x_in.shape
         counterfactuals = torch.zeros(
             (self.feature_size, self.n_samples, batch_size, time_forward),
             device=self.device,
         )
+
+        # For t=0 or single timestep, use zero strategy
+        if num_time <= 1:
+            self.log.info("Using zero strategy for t=0 or single timestep")
+            return counterfactuals
 
         # Generate generator-based counterfactuals
         generator_features = [
             f for f, s in self.feature_strategies.items() if s == "generator"
         ]
         if generator_features and self.generator is not None:
-            # Transpose x_in to B x F x T for generator
-            x_in_gen = x_in.transpose(1, 2)
-            x_current_gen = x_current.transpose(1, 2) if x_current is not None else None
-
+            self.log.info(f"x_in shape: {x_in.shape}")
+            self.log.info(f"num_time: {num_time}")
+            
+            x_in_gen = x_in
+            x_current_gen = x_current if x_current is not None else None
+            
+            self.log.info(f"x_in_gen shape: {x_in_gen.shape}")
+            
             mu_z, std_z = self.generator.get_z_mu_std(x_in_gen)
             x_hat_t, _ = self.generator.forward_conditional_multisample_from_z_mu_std(
                 x_in_gen, x_current_gen, generator_features, mu_z, std_z, self.n_samples
             )
-            for f in generator_features:
-                counterfactuals[f, :, :, :] = x_hat_t[:, :, f, :]
+            
+            if x_hat_t is None:
+                self.log.warning("x_hat_t is None! Falling back to carry_forward strategy")
+                for f in generator_features:
+                    self.feature_strategies[f] = "carry_forward"
+            else:
+                self.log.info(f"x_hat_t shape: {x_hat_t.shape}")
+                if len(x_hat_t.shape) == 2:
+                    x_hat_t = x_hat_t.unsqueeze(0).repeat(self.n_samples, 1, 1)
+                    self.log.info(f"Reshaped x_hat_t shape: {x_hat_t.shape}")
+                
+                for f in generator_features:
+                    try:
+                        x_hat_feature = x_hat_t[:, :, f]
+                        if x_hat_feature.shape != counterfactuals[f, :, :, 0].shape:
+                            x_hat_feature = x_hat_feature.transpose(0, 1)
+                        #     self.log.info(f"Transposed feature shape: {x_hat_feature.shape}")
+                        counterfactuals[f, :, :, 0] = x_hat_feature
+                        if time_forward > 1:
+                            counterfactuals[f, :, :, 1:] = x_hat_feature.unsqueeze(-1).repeat(1, 1, time_forward-1)
+                    except Exception as e:
+                        self.log.error(f"Error assigning feature {f}: {str(e)}")
+                        self.log.error(f"x_hat_t shape: {x_hat_t.shape}")
+                        self.log.error(f"counterfactuals shape: {counterfactuals.shape}")
+                        raise
 
         # Handle carry_forward and zero features
-        last_observation = x_in[:, -1, :]  # Changed indexing order
+        last_observation = x_in[:, -1, :]
         is_timestep_zero = num_time == 1
 
         for f, strategy in self.feature_strategies.items():
@@ -360,6 +380,5 @@ class FITExplainer(BaseExplainer):
                     .unsqueeze(-1)
                     .repeat(self.n_samples, 1, time_forward)
                 )
-            elif strategy == "zero":
-                counterfactuals[f, :, :, :] = 0
+
         return counterfactuals

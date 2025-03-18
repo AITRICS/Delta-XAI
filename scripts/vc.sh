@@ -67,7 +67,6 @@ test_vc() {
     done
 }
 
-
 run_mimic3o_p19() {
     data=mimic3o
     datapath=data/mimic3o
@@ -98,7 +97,7 @@ run_mimic3o_p19() {
 
     # explainer_list="lime shap kernelshap gradientshap deepliftshap ig deeplift fo afo fit winit"
     # explainer_list="fo afo fit winit"
-    explainer_list="deltashap"
+    explainer_list="ig"
 
     for explainer in ${explainer_list}; do
         CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
@@ -123,6 +122,73 @@ run_mimic3o_p19() {
     done
 }
 
+run_main_table() {
+    # data=mimic3o
+    # datapath=data/mimic3o
+    # plotpath=plots/mimic3o
+    # modeltype=LSTM
+    # ckptpath=ckpt/LSTM/mimic3o/model.best.pth.tar
+
+    # data=physionet19
+    # datapath=data/physionet19
+    # plotpath=plots/physionet19
+    # modeltype=LSTM
+    # ckptpath=ckpt/LSTM/physionet19/model.best.pth.tar
+
+    # data=mimic3o
+    # datapath=data/mimic3o
+    # plotpath=plots/mimic3o
+    # modeltype=SEFT
+    # ckptpath=ckpt/SEFT/mimic3o/model.best.pth.tar
+
+    # data=physionet19
+    # datapath=data/physionet19
+    # plotpath=plots/physionet19
+    # modeltype=SEFT
+    # ckptpath=ckpt/SEFT/physionet19/model.best.pth.tar
+
+    cv=0
+    num_ensemble=1
+
+    data_list="mimic3o physionet19"
+    modeltype_list="LSTM SEFT"
+    # explainer_list="lime shap kernelshap ig deeplift fo afo fit winit deltashap"
+    explainer_list="deltashap ig deeplift fo afo fit winit lime kernelshap shap"
+    seed_list="0 1 2"
+
+    for modeltype in ${modeltype_list}; do
+        for data in ${data_list}; do
+            ckptpath=ckpt/${modeltype}/${data}/model.best.pth.tar
+            datapath=data/${data}
+            plotpath=plots/${data}
+            for explainer in ${explainer_list}; do
+                for seed in ${seed_list}; do
+                    CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
+                        --eval \
+                        --cv ${cv} \
+                        --data ${data} \
+                        --testbs 1000 \
+                        --explainerseed ${seed} \
+                        --datapath ${datapath} \
+                        --modeltype ${modeltype} \
+                        --numensemble ${num_ensemble} \
+                        --ckptpath ${ckptpath} \
+                        --explainer ${explainer} \
+                        --outpath output/${data}_${explainer}_${seed} \
+                        --resultfile ${data}_${explainer}_${seed} \
+                        --logpath logs/${data}_${explainer}_${seed} \
+                        --logfile ${data}_${explainer}_${seed} \
+                        --plotpath plots/${data}_${explainer}_${seed} \
+                        --top 25 \
+                        --vis False \
+                        2>&1 &
+                    wait_n
+                    i=$((i + 1))
+                done
+            done
+        done
+    done
+}
 
 wait_n() {
     background=($(jobs -p))
@@ -132,12 +198,13 @@ wait_n() {
     fi
 }
 
-GPUS=(0 1 2 3 4 5 6 7)
+GPUS=(1 2 4 5 6 7)
 NUM_GPUS=${#GPUS[@]}
-i=3
-num_max_jobs=20
+i=0
+num_max_jobs=5
 
 # test_vc_small
 # test_vc
 # test_score_delta_model
-run_mimic3o_p19
+# run_mimic3o_p19
+run_main_table

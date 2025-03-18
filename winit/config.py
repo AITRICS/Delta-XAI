@@ -139,8 +139,7 @@ def get_args():
     # eval args
     parser.add_argument("--maskseed", type=int, default=43814, help="Seed for tie breaker on importance scores.")
     parser.add_argument("--mask", type=str, nargs="+", default=["point"], help="Mask strategy")
-    parser.add_argument("--top", type=int, default=10, help="Number of top X observations to mask per time series")
-    parser.add_argument("--toppc", type=float, default=0.2, help="Percentage of top observations to mask in all time series.")
+    parser.add_argument("--top", type=int, default=25, help="Percents to mask per time series")
     parser.add_argument("--aggregate", type=str, nargs="+", default=["mean"], choices=["mean", "max", "absmax"], help="Aggregating methods for observations over windows.")
     parser.add_argument("--numensemble", type=int, default=1, help="Number of ensemble models")
 

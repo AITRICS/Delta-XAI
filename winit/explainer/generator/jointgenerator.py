@@ -285,6 +285,8 @@ class JointFeatureGenerator(BaseFeatureGenerator):
             Shape = (num_samples, batch_size, (num_features - len(sig_inds)) * time_forward)
 
         """
+        # import pdb; pdb.set_trace()
+        
         if self.feature_size == len(sig_inds):
             return current, current
         current = current.to(self.device)
@@ -552,6 +554,7 @@ class JointFeatureGenerator(BaseFeatureGenerator):
         """
         Load the generator from the disk.
         """
+        print(f"Loading generator from {self._get_model_file_name()}")
         self.load_state_dict(torch.load(str(self._get_model_file_name())))
         self.to(self.device)
 

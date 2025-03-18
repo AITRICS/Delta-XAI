@@ -252,7 +252,7 @@ class LIMEExplainer(BaseExplainer):
         score = self.explainer.attribute(
             inputs=x,
             baselines=baseline,
-            additional_forward_args=(mask, ),
+            additional_forward_args=(mask,),
             # n_samples=self.config.n_samples,
             # perturbations_per_eval=1,
             show_progress=False,
@@ -292,7 +292,7 @@ class ShapExplainer(BaseExplainer):
         score = self.explainer.attribute(
             x,
             baselines=baseline,
-            additional_forward_args=(mask, ),
+            additional_forward_args=(mask,),
             show_progress=False,
         )
 
@@ -332,7 +332,7 @@ class KernelShapExplainer(BaseExplainer):
             x,
             # n_samples=10,
             baselines=baseline,
-            additional_forward_args=(mask, ),
+            additional_forward_args=(mask,),
         )
         torch.backends.cudnn.enabled = orig_cudnn_setting
         return score.detach().cpu().numpy()
@@ -380,7 +380,7 @@ class DeepLiftShapExplainer(BaseExplainer):
             x,
             # n_samples=10,
             baselines=baseline,
-            additional_forward_args=(mask, ),
+            additional_forward_args=(mask,),
         )
         torch.backends.cudnn.enabled = orig_cudnn_setting
         return score.detach().cpu().numpy()
@@ -418,7 +418,7 @@ class GradientShapExplainer(BaseExplainer):
             x,
             # n_samples=10,
             baselines=baseline,
-            additional_forward_args=(mask, ),
+            additional_forward_args=(mask,),
         )
         torch.backends.cudnn.enabled = orig_cudnn_setting
         return score.detach().cpu().numpy()
@@ -440,10 +440,13 @@ class IGExplainer(BaseExplainer):
         self.setup_attribution()
         x, mask, _ = input
         baseline, baseline_mask = self.create_baseline(x, mask)
+
+        # Add memory optimization parameters
         score = self.explainer.attribute(
             x,
             baselines=baseline,
-            additional_forward_args=(mask, ),
+            additional_forward_args=(mask,),
+            internal_batch_size=x.shape[0],
         )
 
         self.cleanup_attribution()
@@ -493,7 +496,7 @@ class DeepLiftExplainer(BaseExplainer):
         score = self.explainer.attribute(
             x,
             baselines=baseline,
-            additional_forward_args=(mask, ),
+            additional_forward_args=(mask,),
         )
 
         torch.backends.cudnn.enabled = orig_cudnn_setting
