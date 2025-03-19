@@ -546,6 +546,8 @@ class Mimic3o(WinITDataset):
         test_mask_list = np.array(test_data_pkl['mask'])
         test_label_list = np.array(test_data_pkl['label'])
         
+        # import pdb; pdb.set_trace()
+        
         self.test_loader = DataLoader(
             TensorDataset(torch.Tensor(test_data_list), torch.Tensor(test_mask_list), torch.Tensor(test_label_list)),
             batch_size=self.testbs if self.testbs is not None else len(test_data_list),

@@ -477,17 +477,18 @@ class WinITExplainer(BaseExplainer):
         return counterfactuals
 
     def get_name(self):
-        builder = ["winit", "window", str(self.window_size)]
-        if self.num_samples != 3:
-            builder.extend(["samples", str(self.num_samples)])
-        if self.conditional:
-            builder.append("cond")
-        if self.joint:
-            builder.append("joint")
-        builder.append(self.metric)
-        if self.data_distribution is not None:
-            builder.append("usedatadist")
-        return "_".join(builder)
+        # builder = ["winit", "window", str(self.window_size)]
+        # if self.num_samples != 3:
+        #     builder.extend(["samples", str(self.num_samples)])
+        # if self.conditional:
+        #     builder.append("cond")
+        # if self.joint:
+        #     builder.append("joint")
+        # builder.append(self.metric)
+        # if self.data_distribution is not None:
+        #     builder.append("usedatadist")
+        # return "_".join(builder)
+        return "WinIT"
 
     def _get_base_name(self) -> str:
         """Return the base name for this explainer"""

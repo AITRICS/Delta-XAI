@@ -1,153 +1,199 @@
 # %%
 import pandas as pd
 import os
+import glob
+import re
+from typing import Dict, List, Tuple
+import csv
 from pathlib import Path
-from typing import Dict, List
 
-
-def parse_all_results(base_path: str) -> Dict[str, pd.DataFrame]:
-    """Parse results for all explainer methods."""
-    explainers = [
-        "shapley",
-        "lime",
-        "kernelshap",
-        "ig",
-        "deeplift",
-        "fo",
-        "afo",
-        "fit",
-        "winit",
-        "shapley_time",
-        "ig_time",
-    ]
-
-    results = {}
-    for explainer in explainers:
-        file_path = f"{base_path}/vitalcare_{explainer}_init_vc_new_vc"
-        try:
-            if os.path.exists(file_path):
-                df = pd.read_csv(file_path)
-                # Just get the raw metrics
-                metrics = df[
-                    [
-                        "elapsed_time",
-                        "avg_masked_count",
-                        "cum_pred_diff",
-                        "cum_auc_drop",
-                        "cum_auprc_drop",
-                        "cum_f1_drop",
-                        "cum_pred_preserve",
-                        "cum_auc_preserve",
-                        "cum_auprc_preserve",
-                        "cum_f1_preserve",
-                    ]
-                ]
-                results[explainer] = metrics
-            else:
-                print(f"Warning: No results file found for {explainer}")
-        except Exception as e:
-            print(f"Error reading {explainer} results: {str(e)}")
-
-    return results
-
-
-def analyze_explainer_results(df: pd.DataFrame) -> dict:
+def find_result_files(base_path: str, data_list: List[str], explainer_list: List[str],
+                   seed_list: List[str]) -> List[Tuple[str, str, str, str]]:
     """
-    Analyze results for a single explainer.
-
-    Args:
-        df: DataFrame containing results
-
-    Returns:
-        Dictionary containing analyzed metrics
+    Find result files based on the specific pattern provided.
     """
-    return {
-        "timing": {"elapsed_time": df["elapsed_time"].mean()},
-        "performance_metrics": {
-            "avg_masked_count": df["avg_masked_count"].mean(),
-        },
-        "cumulative_metrics": {
-            "pred_diff": df["cum_pred_diff"].mean(),
-            "auc_drop": df["cum_auc_drop"].mean(),
-            "auprc_drop": df["cum_auprc_drop"].mean(),
-            "f1_drop": df["cum_f1_drop"].mean(),
-        },
-        "preservation_metrics": {
-            "pred": df["cum_pred_preserve"].mean(),
-            "auc": df["cum_auc_preserve"].mean(),
-            "auprc": df["cum_auprc_preserve"].mean(),
-            "f1": df["cum_f1_preserve"].mean(),
-        },
+    result_files = []
+    
+    for dataset in data_list:
+        for explainer in explainer_list:
+            for seed in seed_list:
+                file_path = f"{base_path}/{dataset}_{explainer}_{seed}/{dataset}/{dataset}_{explainer}_{seed}"
+                paths_to_check = [file_path, f"{file_path}.csv"]
+                
+                for path in paths_to_check:
+                    if os.path.exists(path):
+                        result_files.append((path, dataset, explainer, seed))
+                        print(f"Found result file: {path}")
+                        break
+    
+    return result_files
+
+def parse_results(file_info_list: List[Tuple[str, str, str, str]]) -> pd.DataFrame:
+    """
+    Parse the result files and combine them into a single DataFrame.
+    """
+    all_results = []
+    explainer_map = {
+        'LIME': 'lime',
+        'SHAP': 'shap',
+        'KERNELSHAP': 'kernelshap',
+        'IG': 'ig',
+        'DEEPLIFT': 'deeplift',
+        'FO': 'fo',
+        'AFO': 'afo',
+        'FIT': 'fit',
+        'WINIT': 'winit',
+        'DELTASHAP': 'deltashap'
     }
+    
+    for file_path, dataset, explainer, seed in file_info_list:
+        try:
+            df = pd.read_csv(file_path)
+            if "dataset" not in df.columns:
+                df["dataset"] = dataset
+            if "explainer" not in df.columns:
+                df["explainer"] = explainer.upper()
+            else:
+                # Map to lowercase
+                df["explainer"] = df["explainer"].map(lambda x: explainer_map.get(x, x.lower()))
+            if "seed" not in df.columns:
+                df["seed"] = seed
+            all_results.append(df)
+            
+        except Exception as e:
+            print(f"Error processing {file_path}: {str(e)}")
+            import traceback
+            traceback.print_exc()
+    
+    if not all_results:
+        return pd.DataFrame()
+    
+    try:
+        combined_results = pd.concat(all_results, ignore_index=True)
+        return combined_results
+    except Exception as e:
+        print(f"Error combining results: {str(e)}")
+        import traceback
+        traceback.print_exc()
+        return pd.DataFrame()
 
-
-def compare_explainers(results: Dict[str, pd.DataFrame]) -> pd.DataFrame:
+def generate_dataset_summaries(results_df, explainer_list):
     """
-    Create a comparison DataFrame of all explainers.
-
-    Args:
-        results: Dictionary of explainer results
-
-    Returns:
-        DataFrame comparing all explainers
+    Generate summary tables for each dataset.
     """
-    comparison = []
+    if "dataset" not in results_df.columns or "explainer" not in results_df.columns:
+        print("Warning: Required columns 'dataset' and 'explainer' not found in results.")
+        return
+    
+    # Define the explainer order and names
+    explainer_config = {
+        "lime": "LIME",
+        "shap": "SHAP",
+        "kernelshap": "KernelSHAP",
+        "ig": "IG",
+        "deeplift": "DeepLIFT",
+        "fo": "FO",
+        "afo": "AFO",
+        "fit": "FIT",
+        "winit": "WinIT",
+        "deltashap": "DeltaSHAP"
+    }
+    
+    # Define metrics
+    metrics_config = [
+        "elapsed_time",
+        "avg_masked_count",
+        "AUPD",
+        "AUAUCD",
+        "AUAPRD",
+        "AUF1D",
+        "APPP",
+        "AUAUCP",
+        "AUAPRP",
+        "AUF1P"
+    ]
+    
+    # Process each dataset
+    datasets = results_df["dataset"].unique()
+    
+    for dataset in datasets:
+        print(f"\nProcessing dataset: {dataset}")
+        dataset_df = results_df[results_df["dataset"] == dataset]
+        
+        # Create summary data with all explainers
+        summary_data = []
+        
+        # Create a row for each explainer in the ordered list
+        for explainer in explainer_list:
+            row = {
+                "Name": explainer_config[explainer]
+            }
+            
+            # Get data for this explainer
+            explainer_data = dataset_df[dataset_df["explainer"] == explainer]
+            
+            # If we have data for this explainer, calculate statistics
+            if not explainer_data.empty:
+                for metric in metrics_config:
+                    if metric in explainer_data.columns:
+                        mean_val = explainer_data[metric].mean()
+                        se_val = explainer_data[metric].std(ddof=1) / (len(explainer_data) ** 0.5) if len(explainer_data) > 0 else 0
+                        row[metric] = f"{mean_val:.4f}±{se_val:.4f}"
+                    else:
+                        row[metric] = "N/A"
+            else:
+                for metric in metrics_config:
+                    row[metric] = "N/A"
+            
+            summary_data.append(row)
+        
+        # Create DataFrame
+        summary_df = pd.DataFrame(summary_data)
+        
+        # Ensure all columns exist
+        for col in ["Name"] + metrics_config:
+            if col not in summary_df.columns:
+                summary_df[col] = "N/A"
+        
+        # Select and order columns
+        summary_df = summary_df[["Name"] + metrics_config]
+        
+        # Save summary
+        filename = f"{dataset}_summary.csv"
+        summary_df.to_csv(filename, index=False)
+        print(f"Saved summary to {filename}")
 
-    for explainer, df in results.items():
-        analysis = analyze_explainer_results(df)
-
-        row = {
-            "Method": explainer,
-            "Wall-Clock Time (s)": analysis["timing"]["elapsed_time"],
-            "Mask Count": analysis["performance_metrics"]["avg_masked_count"],
-            "Cum AUC Drop": analysis["cumulative_metrics"]["auc_drop"],
-            "Cum AUPRC Drop": analysis["cumulative_metrics"]["auprc_drop"],
-            "Cum F1 Drop": analysis["cumulative_metrics"]["f1_drop"],
-            "Cum Pred Diff": analysis["cumulative_metrics"]["pred_diff"],
-            "Cum Pred Preserve": analysis["preservation_metrics"]["pred"],
-            "Cum AUC Preserve": analysis["preservation_metrics"]["auc"],
-            "Cum AUPRC Preserve": analysis["preservation_metrics"]["auprc"],
-            "Cum F1 Preserve": analysis["preservation_metrics"]["f1"],
-        }
-        comparison.append(row)
-
-    return pd.DataFrame(comparison)
-
+def main():
+    # Define parameters
+    data_list = ["mimic3o", "physionet19"]
+    explainer_list = ["lime", "shap", "kernelshap", "ig", "deeplift", "fo", "afo", "fit", "winit", "deltashap"]
+    seed_list = ["0", "1", "2", "3", "4"]
+    base_path = "../output"
+    
+    try:
+        print(f"Finding result files in {base_path}...")
+        file_info_list = find_result_files(base_path, data_list, explainer_list, seed_list)
+        
+        if not file_info_list:
+            print("No result files found. Check the paths and file naming pattern.")
+            return
+        
+        print(f"Found {len(file_info_list)} result files")
+        
+        results_df = parse_results(file_info_list)
+        
+        if results_df.empty:
+            print("No results could be parsed from the files.")
+            return
+        
+        # Generate summaries for each dataset
+        generate_dataset_summaries(results_df, explainer_list)
+    
+    except Exception as e:
+        print(f"Error in main execution: {str(e)}")
+        import traceback
+        traceback.print_exc()
 
 if __name__ == "__main__":
-    base_path = "../output/new_vc/LSTM_VC/VitalCare"
-
-    try:
-        # Parse all results
-        all_results = parse_all_results(base_path)
-
-        # Create comparison table
-        comparison_df = compare_explainers(all_results)
-
-        # Sort by Method name
-        comparison_df = comparison_df.sort_values("Method")
-
-        # Print in CSV format
-        print(
-            "Method,Wall-Clock Time (s),Mask Count,Cum AUC Drop,Cum AUPRC Drop,Cum F1 Drop,Cum Pred Diff,Cum Pred Preserve,Cum AUC Preserve,Cum AUPRC Preserve,Cum F1 Preserve"
-        )
-
-        for _, row in comparison_df.iterrows():
-            values = [
-                row["Method"],
-                f"{row['Wall-Clock Time (s)']:.6f}",
-                f"{row['Mask Count']:.6f}",
-                f"{row['Cum AUC Drop']:.6f}",
-                f"{row['Cum AUPRC Drop']:.6f}",
-                f"{row['Cum F1 Drop']:.6f}",
-                f"{row['Cum Pred Diff']:.6f}",
-                f"{row['Cum Pred Preserve']:.6f}",
-                f"{row['Cum AUC Preserve']:.6f}",
-                f"{row['Cum AUPRC Preserve']:.6f}",
-                f"{row['Cum F1 Preserve']:.6f}",
-            ]
-            print(",".join(values))
-
-    except Exception as e:
-        print(f"Error processing results: {str(e)}")
+    main()
 # %%

@@ -150,22 +150,25 @@ run_main_table() {
     cv=0
     num_ensemble=1
 
-    # data_list="mimic3o physionet19"
-    data_list="mimic3o"
-    # modeltype_list="LSTM SEFT"
-    modeltype_list="LSTM"
+    data_list="mimic3o physionet19"
+    modeltype_list="LSTM SEFT"
+    # modeltype_list="LSTM"
     # explainer_list="lime shap kernelshap ig deeplift fo afo fit winit deltashap"
-    # explainer_list="deltashap ig deeplift fo afo fit winit lime kernelshap shap"
-    explainer_list="deltashap"
-    # seed_list="0 1 2 3 4"
-    seed_list="0"
+    explainer_list="deltashap ig deeplift fo afo fit winit lime kernelshap shap"
+    seed_list="0 1 2 3 4"
 
-    for modeltype in ${modeltype_list}; do
-        for data in ${data_list}; do
-            ckptpath=ckpt/${modeltype}/${data}/model.best.pth.tar
-            datapath=data/${data}
-            plotpath=plots/${data}
-            for explainer in ${explainer_list}; do
+    # for debugging
+    # data_list="mimic3o"
+    # modeltype_list="LSTM"
+    # explainer_list="deltashap ig"
+    # seed_list="0"
+
+    for explainer in ${explainer_list}; do
+        for modeltype in ${modeltype_list}; do
+            for data in ${data_list}; do
+                ckptpath=ckpt/${modeltype}/${data}/model.best.pth.tar
+                datapath=data/${data}
+                plotpath=plots/${data}
                 for seed in ${seed_list}; do
                     CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
                         --eval \
@@ -178,14 +181,14 @@ run_main_table() {
                         --numensemble ${num_ensemble} \
                         --ckptpath ${ckptpath} \
                         --explainer ${explainer} \
-                        --outpath output/${data}_${explainer}_${seed} \
-                        --resultfile ${data}_${explainer}_${seed} \
-                        --logpath logs/${data}_${explainer}_${seed} \
-                        --logfile ${data}_${explainer}_${seed} \
-                        --plotpath plots/${data}_${explainer}_${seed} \
+                        --outpath output/${modeltype}_${data}_${explainer}_${seed} \
+                        --resultfile ${modeltype}_${data}_${explainer}_${seed} \
+                        --logpath logs/${modeltype}_${data}_${explainer}_${seed} \
+                        --logfile ${modeltype}_${data}_${explainer}_${seed} \
+                        --plotpath plots/${modeltype}_${data}_${explainer}_${seed} \
                         --top 25 \
                         --vis False \
-                        2>&1
+                        2>&1 &
                     wait_n
                     i=$((i + 1))
                 done
@@ -202,10 +205,10 @@ wait_n() {
     fi
 }
 
-GPUS=(1 2 4 5 6 7)
+GPUS=(0 1 2 3 4 5 6 7)
 NUM_GPUS=${#GPUS[@]}
 i=0
-num_max_jobs=5
+num_max_jobs=8
 
 # test_vc_small
 # test_vc

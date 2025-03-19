@@ -50,7 +50,7 @@ class Masker:
         #     raise NotImplementedError(f"Mask method {mask_method} unrecognized")
         self.mask_method = mask_method
         self.top = top
-        
+
         self.balanced = balanced
         self.seed = seed
         self.local = isinstance(top, int)
@@ -90,38 +90,40 @@ class Masker:
         importance_masks = {}
         self.start_masked_count = {}
         self.all_masked_count = {}
-        
+
         if isinstance(x, torch.Tensor):
             x = x.cpu().numpy()
         if isinstance(mask, torch.Tensor):
             mask = mask.cpu().numpy()
-        
+
         batch_size, seq_len, feat_dim = x.shape
-        
+
         for cv, importance_scores in importances.items():
             # Reshape importance scores to (batch, features, time) to prioritize earlier times
             importance_scores = importance_scores.reshape(batch_size, feat_dim, -1)
             if self.absolutize:
                 importance_scores = np.abs(importance_scores)
-            
+
             new_x = x.copy()
             new_mask = mask.copy()
-            
+
             # Calculate the number of observed points for each sample in the batch
             if not self.last_obs_only:
                 observed_points_count = np.sum(mask, axis=(1, 2))
             else:
                 timewise_count = np.sum(mask, axis=2)
-                timewise_idx = (timewise_count != 0)
+                timewise_idx = timewise_count != 0
                 has_nonzero = timewise_idx.any(axis=1)
                 flip_idx = np.argmax(timewise_idx[:, ::-1], axis=1)
                 last_idx = (timewise_idx.shape[1] - 1) - flip_idx
                 last_idx[~has_nonzero] = 0
-                observed_points_count = timewise_count[np.arange(mask.shape[0]), last_idx]
-            
+                observed_points_count = timewise_count[
+                    np.arange(mask.shape[0]), last_idx
+                ]
+
             # Initialize importance mask
             importance_mask = np.zeros((batch_size, seq_len, feat_dim), dtype=bool)
-            
+
             # Reshape importance scores for easier processing
             if not self.last_obs_only:
                 batch_scores = importance_scores.reshape(batch_size, -1)
@@ -131,12 +133,12 @@ class Masker:
             # Calculate max elements to mask for each batch item
             max_to_mask = np.minimum(
                 (batch_scores.shape[-1] * self.top // 100),
-                observed_points_count.astype(int)
+                observed_points_count.astype(int),
             )
 
             # Create a mask of valid indices for each batch item
             valid_mask = np.zeros_like(batch_scores, dtype=bool)
-            
+
             # Get sorted indices for each batch element (either ascending or descending)
             if self.select_top:
                 # Descending order (large values first)
@@ -144,14 +146,16 @@ class Masker:
             else:
                 # Ascending order (small values first)
                 sorted_indices = np.argsort(batch_scores, axis=-1)
-            
+
             # For each batch item, mark the top/bottom indices as valid based on max_to_mask
             for b in range(batch_size):
                 if not self.last_obs_only:
-                    valid_mask[b, sorted_indices[b, :max_to_mask[b]]] = True
+                    valid_mask[b, sorted_indices[b, : max_to_mask[b]]] = True
                 else:
-                    valid_mask[b, last_idx[b], sorted_indices[b, last_idx[b], :max_to_mask[b]]] = True
-            
+                    valid_mask[
+                        b, last_idx[b], sorted_indices[b, last_idx[b], : max_to_mask[b]]
+                    ] = True
+
             # Find the coordinates of all valid indices
             if not self.last_obs_only:
                 valid_batch_indices, valid_flat_indices = np.where(valid_mask)
@@ -160,46 +164,45 @@ class Masker:
                 valid_time_indices = valid_flat_indices // feat_dim
                 valid_feature_indices = valid_flat_indices % feat_dim
             else:
-                valid_batch_indices, valid_time_indices, valid_feature_indices = np.where(valid_mask)
-            
+                valid_batch_indices, valid_time_indices, valid_feature_indices = (
+                    np.where(valid_mask)
+                )
+
             # Set all valid points in the importance mask
-            importance_mask[valid_batch_indices, valid_time_indices, valid_feature_indices] = True
-            
+            importance_mask[
+                valid_batch_indices, valid_time_indices, valid_feature_indices
+            ] = True
+
             # Apply masking - we still need to handle carry-forward logic
             # For t=0, set to NORMAL_VALUE
             t0_mask = valid_time_indices == 0
             if np.any(t0_mask):
                 b_indices = valid_batch_indices[t0_mask]
                 f_indices = valid_feature_indices[t0_mask]
-                
+
                 for i in range(len(b_indices)):
                     b, f = b_indices[i], f_indices[i]
                     new_x[b, 0, f] = 0
-            
+
             # For t>0, carry forward previous values
             for t in range(1, seq_len):
                 t_mask = valid_time_indices == t
                 if np.any(t_mask):
                     b_indices = valid_batch_indices[t_mask]
                     f_indices = valid_feature_indices[t_mask]
-                    
+
                     # Vectorized carry-forward
-                    new_x[b_indices, t, f_indices] = new_x[b_indices, t-1, f_indices]
-            
+                    new_x[b_indices, t, f_indices] = new_x[b_indices, t - 1, f_indices]
+
             # Set all masked values in the mask to 0
             new_mask[valid_batch_indices, valid_time_indices, valid_feature_indices] = 0
-            
+
             new_xs[cv] = new_x
             new_masks[cv] = new_mask
             importance_masks[cv] = importance_mask
-            
+
             self.start_masked_count[cv] = importance_mask
             self.all_masked_count[cv] = importance_mask
-            
-            # print(f"Masking stats for CV {cv}:")
-            # print(f"  Start masked count: {np.sum(self.start_masked_count[cv])}")
-            # print(f"  All masked count: {np.sum(self.all_masked_count[cv])}")
-        
         return new_xs, new_masks, importance_masks
 
     def mask_last_timestep(
@@ -213,119 +216,67 @@ class Masker:
         importance_masks = {}
         self.start_masked_count = {}
         self.all_masked_count = {}
-        
+
         if isinstance(x, torch.Tensor):
             x = x.cpu().numpy()
         if isinstance(mask, torch.Tensor):
             mask = mask.cpu().numpy()
-        
-        batch_size, seq_len, feat_dim = x.shape        
+
+        batch_size, seq_len, feat_dim = x.shape
         last_timestep = seq_len - 1
-        
+
         for cv, importance_scores in importances.items():
             last_ts_scores = importance_scores[:, last_timestep, :]
-            
             if self.absolutize:
                 last_ts_scores = np.abs(last_ts_scores)
 
             new_x = x.copy()
             new_mask = mask.copy()
-            
-            # Get observed points mask for the last timestep
+
             observed_mask = mask[:, last_timestep, :] > 0
-            
-            # Count observed points per instance
             observed_points_count = np.sum(observed_mask, axis=1)
-            
-            # Initialize importance mask
+
             importance_mask = np.zeros((batch_size, feat_dim), dtype=bool)
-            
-            # For each instance, determine points to mask
             for b in range(batch_size):
-                # Get observed features for this instance
                 instance_observed = observed_mask[b]
                 num_observed = observed_points_count[b]
-                
                 if num_observed == 0:
                     continue  # Skip if no observed points
-                    
-                # Get importance scores for this instance
+
                 instance_scores = last_ts_scores[b].copy()
-                
-                # For least important points (prediction preservation)
+                max_to_mask = np.ceil(0.01 * self.top * num_observed).astype(int)
                 if not self.select_top:
-                    # Handle instance-wise masking if enabled
-                    if hasattr(self, 'instance_wise') and self.instance_wise and hasattr(self, 'p_percent'):
-                        # Calculate how many observed points to mask based on p_percent
-                        num_to_mask = int(np.ceil(num_observed * self.p_percent))
-                        
-                        # Only consider observed points for ranking
-                        instance_scores[~instance_observed] = float('inf')  # Don't select unobserved
-                        
-                        # Find indices of lowest attribution scores among observed points
-                        lowest_indices = np.argsort(instance_scores)[:num_to_mask]
-                        
-                        # Mark these points for masking
-                        importance_mask[b, lowest_indices] = True
-                        
-                        # Also mask all unobserved points
-                        importance_mask[b, ~instance_observed] = True
-                    else:
-                        # Original behavior - mask top k least important
-                        if isinstance(self.top, float):
-                            max_to_mask = min(int(np.ceil(feat_dim * self.top)), num_observed)
-                        else:
-                            max_to_mask = min(self.top, num_observed)
-                        
-                        # Sort by ascending importance (least important first)
-                        sorted_indices = np.argsort(instance_scores)
-                        # Only select from observed features
-                        observed_sorted = sorted_indices[instance_observed[sorted_indices]]
-                        # Take top k least important
-                        to_mask = observed_sorted[:max_to_mask]
-                        importance_mask[b, to_mask] = True
+                    sorted_indices = np.argsort(instance_scores)
+                    observed_sorted = sorted_indices[instance_observed[sorted_indices]]
+                    to_mask = observed_sorted[:max_to_mask]
+                    importance_mask[b, to_mask] = True
                 else:
-                    # For most important points (performance drop)
-                    if isinstance(self.top, float):
-                        max_to_mask = min(int(np.ceil(feat_dim * self.top)), num_observed)
-                    else:
-                        max_to_mask = min(self.top, num_observed)
-                    
-                    # Only consider observed points
                     masked_scores = instance_scores.copy()
-                    masked_scores[~instance_observed] = float('-inf')  # Don't select unobserved
-                    
-                    # Sort by descending importance (most important first)
+                    masked_scores[~instance_observed] = float("-inf")
                     sorted_indices = np.argsort(-masked_scores)
                     to_mask = sorted_indices[:max_to_mask]
                     importance_mask[b, to_mask] = True
-            
-            # Apply masking
+
             valid_batch_indices, valid_feature_indices = np.where(importance_mask)
-            
             if last_timestep == 0:
-                # For t=0, set to mask_value (default 0)
                 for i in range(len(valid_batch_indices)):
                     b, f = valid_batch_indices[i], valid_feature_indices[i]
-                    new_x[b, 0, f] = self.mask_value
+                    new_x[b, 0, f] = 0
             else:
-                # For t>0, carry forward previous values
                 for i in range(len(valid_batch_indices)):
                     b, f = valid_batch_indices[i], valid_feature_indices[i]
-                    new_x[b, last_timestep, f] = new_x[b, last_timestep-1, f]
-            
-            # Update masks
+                    new_x[b, last_timestep, f] = new_x[b, last_timestep - 1, f]
+
             new_mask[valid_batch_indices, last_timestep, valid_feature_indices] = 0
-            
             new_xs[cv] = new_x
             new_masks[cv] = new_mask
-            
+
             full_importance_mask = np.zeros((batch_size, seq_len, feat_dim), dtype=bool)
             full_importance_mask[:, last_timestep, :] = importance_mask
             importance_masks[cv] = full_importance_mask
             self.start_masked_count[cv] = importance_mask
             self.all_masked_count[cv] = importance_mask
-        
+
         return new_xs, new_masks, importance_masks
 
     def _generate_arg_sort(self, scores, randomize_ties=True):

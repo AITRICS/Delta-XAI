@@ -24,8 +24,8 @@ from captum.attr import (
 
 from winit.models import TorchModel
 from winit.explainer.generator.generator import GeneratorTrainingResults
-from winit.config import NORMAL_VALUE, FEATURE_MAP
 from winit.utils import resolve_device
+# from winit.config import NORMAL_VALUE, FEATURE_MAP
 
 
 class BaselineType(Enum):
@@ -54,26 +54,13 @@ class BaseExplainer(abc.ABC):
         self.config = config
         self.explainer: Optional[Attribution] = None
 
-    def create_baseline(self, x, mask) -> Tuple:
-        """Create baseline with forward-backward filling using pandas.
-
-        Args:
-            input_list: List of input tensors of shape (batch, time, features)
-
-        Returns:
-            Tuple of (baseline_values, baseline_mask), both tensors of same shape as input
-        """
+    def create_baseline(self, x) -> torch.Tensor:
         if self.config.baseline_type == BaselineType.ZERO:
             baseline = torch.zeros_like(x)
-            baseline_mask = torch.ones_like(mask)
         else:
             baseline = x.clone()
-            baseline_mask = mask.clone()
-
-            # Carry forward previous timestep
             baseline[:, 1:, :] = x[:, :-1, :]
-            baseline_mask[:, 1:, :] = mask[:, :-1, :]
-        return baseline, baseline_mask
+        return baseline
 
     def setup_attribution(self) -> None:
         """Common setup for attribution"""
@@ -248,7 +235,7 @@ class LIMEExplainer(BaseExplainer):
         x, mask, _ = input
         x = self.preprocess_tensor(x).to(self.device)
 
-        baseline, baseline_mask = self.create_baseline(x, mask)
+        baseline = self.create_baseline(x)
         score = self.explainer.attribute(
             inputs=x,
             baselines=baseline,
@@ -288,7 +275,7 @@ class ShapExplainer(BaseExplainer):
         x = x.to(self.device)
         assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
 
-        baseline, baseline_mask = self.create_baseline(x, mask)
+        baseline = self.create_baseline(x)
         score = self.explainer.attribute(
             x,
             baselines=baseline,
@@ -327,7 +314,7 @@ class KernelShapExplainer(BaseExplainer):
         x, mask, _ = input
         x = x.to(self.device)
         assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
-        baseline, baseline_mask = self.create_baseline(x, mask)
+        baseline = self.create_baseline(x)
         score = self.explainer.attribute(
             x,
             # n_samples=10,
@@ -375,7 +362,7 @@ class DeepLiftShapExplainer(BaseExplainer):
         x, mask, _ = input
         x = x.to(self.device)
         assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
-        baseline, baseline_mask = self.create_baseline(x, mask)
+        baseline = self.create_baseline(x)
         score = self.explainer.attribute(
             x,
             # n_samples=10,
@@ -413,7 +400,7 @@ class GradientShapExplainer(BaseExplainer):
         x, mask, _ = input
         x = x.to(self.device)
         assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
-        baseline, baseline_mask = self.create_baseline(x, mask)
+        baseline = self.create_baseline(x)
         score = self.explainer.attribute(
             x,
             # n_samples=10,
@@ -439,7 +426,7 @@ class IGExplainer(BaseExplainer):
     def attribute(self, input) -> np.ndarray:
         self.setup_attribution()
         x, mask, _ = input
-        baseline, baseline_mask = self.create_baseline(x, mask)
+        baseline = self.create_baseline(x)
 
         # Add memory optimization parameters
         score = self.explainer.attribute(
@@ -492,7 +479,7 @@ class DeepLiftExplainer(BaseExplainer):
 
         # Create baseline
         x, mask, _ = input
-        baseline, baseline_mask = self.create_baseline(x, mask)
+        baseline = self.create_baseline(x)
         score = self.explainer.attribute(
             x,
             baselines=baseline,
