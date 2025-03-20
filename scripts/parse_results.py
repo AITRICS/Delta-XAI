@@ -7,28 +7,29 @@ from typing import Dict, List, Tuple
 import csv
 from pathlib import Path
 
-def find_result_files(base_path: str, data_list: List[str], explainer_list: List[str],
-                   seed_list: List[str]) -> List[Tuple[str, str, str, str]]:
+def find_result_files(base_path: str, data_list: List[str], modeltype_list: List[str], 
+                     explainer_list: List[str], seed_list: List[str]) -> List[Tuple[str, str, str, str, str]]:
     """
     Find result files based on the specific pattern provided.
     """
     result_files = []
     
-    for dataset in data_list:
-        for explainer in explainer_list:
-            for seed in seed_list:
-                file_path = f"{base_path}/{dataset}_{explainer}_{seed}/{dataset}/{dataset}_{explainer}_{seed}"
-                paths_to_check = [file_path, f"{file_path}.csv"]
-                
-                for path in paths_to_check:
-                    if os.path.exists(path):
-                        result_files.append((path, dataset, explainer, seed))
-                        print(f"Found result file: {path}")
-                        break
+    for modeltype in modeltype_list:
+        for dataset in data_list:
+            for explainer in explainer_list:
+                for seed in seed_list:
+                    file_path = f"{base_path}/{modeltype}_{dataset}_{explainer}_{seed}/{dataset}/{modeltype}_{dataset}_{explainer}_{seed}"
+                    paths_to_check = [file_path, f"{file_path}.csv"]
+                    
+                    for path in paths_to_check:
+                        if os.path.exists(path):
+                            result_files.append((path, modeltype, dataset, explainer, seed))
+                            print(f"Found result file: {path}")
+                            break
     
     return result_files
 
-def parse_results(file_info_list: List[Tuple[str, str, str, str]]) -> pd.DataFrame:
+def parse_results(file_info_list: List[Tuple[str, str, str, str, str]]) -> pd.DataFrame:
     """
     Parse the result files and combine them into a single DataFrame.
     """
@@ -46,11 +47,13 @@ def parse_results(file_info_list: List[Tuple[str, str, str, str]]) -> pd.DataFra
         'DELTASHAP': 'deltashap'
     }
     
-    for file_path, dataset, explainer, seed in file_info_list:
+    for file_path, modeltype, dataset, explainer, seed in file_info_list:
         try:
             df = pd.read_csv(file_path)
             if "dataset" not in df.columns:
                 df["dataset"] = dataset
+            if "modeltype" not in df.columns:
+                df["modeltype"] = modeltype
             if "explainer" not in df.columns:
                 df["explainer"] = explainer.upper()
             else:
@@ -77,12 +80,12 @@ def parse_results(file_info_list: List[Tuple[str, str, str, str]]) -> pd.DataFra
         traceback.print_exc()
         return pd.DataFrame()
 
-def generate_dataset_summaries(results_df, explainer_list):
+def generate_model_data_summaries(results_df, modeltype_list, data_list, explainer_list):
     """
-    Generate summary tables for each dataset.
+    Generate summary tables for each model and dataset combination.
     """
-    if "dataset" not in results_df.columns or "explainer" not in results_df.columns:
-        print("Warning: Required columns 'dataset' and 'explainer' not found in results.")
+    if any(col not in results_df.columns for col in ["dataset", "modeltype", "explainer"]):
+        print("Warning: Required columns 'dataset', 'modeltype', and 'explainer' not found in results.")
         return
     
     # Define the explainer order and names
@@ -113,66 +116,70 @@ def generate_dataset_summaries(results_df, explainer_list):
         "AUF1P"
     ]
     
-    # Process each dataset
-    datasets = results_df["dataset"].unique()
-    
-    for dataset in datasets:
-        print(f"\nProcessing dataset: {dataset}")
-        dataset_df = results_df[results_df["dataset"] == dataset]
-        
-        # Create summary data with all explainers
-        summary_data = []
-        
-        # Create a row for each explainer in the ordered list
-        for explainer in explainer_list:
-            row = {
-                "Name": explainer_config[explainer]
-            }
+    # Process each model-dataset combination
+    for modeltype in modeltype_list:
+        for dataset in data_list:
+            print(f"\nProcessing model: {modeltype}, dataset: {dataset}")
+            filtered_df = results_df[(results_df["modeltype"] == modeltype) & (results_df["dataset"] == dataset)]
             
-            # Get data for this explainer
-            explainer_data = dataset_df[dataset_df["explainer"] == explainer]
+            if filtered_df.empty:
+                print(f"No data found for model: {modeltype}, dataset: {dataset}")
+                continue
             
-            # If we have data for this explainer, calculate statistics
-            if not explainer_data.empty:
-                for metric in metrics_config:
-                    if metric in explainer_data.columns:
-                        mean_val = explainer_data[metric].mean()
-                        se_val = explainer_data[metric].std(ddof=1) / (len(explainer_data) ** 0.5) if len(explainer_data) > 0 else 0
-                        row[metric] = f"{mean_val:.4f}±{se_val:.4f}"
-                    else:
+            # Create summary data with all explainers
+            summary_data = []
+            
+            # Create a row for each explainer in the ordered list
+            for explainer in explainer_list:
+                row = {
+                    "Name": explainer_config[explainer]
+                }
+                
+                # Get data for this explainer
+                explainer_data = filtered_df[filtered_df["explainer"] == explainer]
+                
+                # If we have data for this explainer, calculate statistics
+                if not explainer_data.empty:
+                    for metric in metrics_config:
+                        if metric in explainer_data.columns:
+                            mean_val = explainer_data[metric].mean()
+                            se_val = explainer_data[metric].std(ddof=1) / (len(explainer_data) ** 0.5) if len(explainer_data) > 0 else 0
+                            row[metric] = f"{mean_val * 10000:.2f}±{se_val * 10000:.2f}"
+                        else:
+                            row[metric] = "N/A"
+                else:
+                    for metric in metrics_config:
                         row[metric] = "N/A"
-            else:
-                for metric in metrics_config:
-                    row[metric] = "N/A"
+                
+                summary_data.append(row)
             
-            summary_data.append(row)
-        
-        # Create DataFrame
-        summary_df = pd.DataFrame(summary_data)
-        
-        # Ensure all columns exist
-        for col in ["Name"] + metrics_config:
-            if col not in summary_df.columns:
-                summary_df[col] = "N/A"
-        
-        # Select and order columns
-        summary_df = summary_df[["Name"] + metrics_config]
-        
-        # Save summary
-        filename = f"{dataset}_summary.csv"
-        summary_df.to_csv(filename, index=False)
-        print(f"Saved summary to {filename}")
+            # Create DataFrame
+            summary_df = pd.DataFrame(summary_data)
+            
+            # Ensure all columns exist
+            for col in ["Name"] + metrics_config:
+                if col not in summary_df.columns:
+                    summary_df[col] = "N/A"
+            
+            # Select and order columns
+            summary_df = summary_df[["Name"] + metrics_config]
+            
+            # Save summary
+            filename = f"{modeltype}_{dataset}_summary.csv"
+            summary_df.to_csv(filename, index=False)
+            print(f"Saved summary to {filename}")
 
 def main():
     # Define parameters
     data_list = ["mimic3o", "physionet19"]
-    explainer_list = ["lime", "shap", "kernelshap", "ig", "deeplift", "fo", "afo", "fit", "winit", "deltashap"]
+    modeltype_list = ["LSTM", "SEFT"]
+    explainer_list = ["deltashap", "ig", "deeplift", "fo", "afo", "fit", "winit", "lime", "kernelshap", "shap"]
     seed_list = ["0", "1", "2", "3", "4"]
     base_path = "../output"
     
     try:
         print(f"Finding result files in {base_path}...")
-        file_info_list = find_result_files(base_path, data_list, explainer_list, seed_list)
+        file_info_list = find_result_files(base_path, data_list, modeltype_list, explainer_list, seed_list)
         
         if not file_info_list:
             print("No result files found. Check the paths and file naming pattern.")
@@ -186,8 +193,8 @@ def main():
             print("No results could be parsed from the files.")
             return
         
-        # Generate summaries for each dataset
-        generate_dataset_summaries(results_df, explainer_list)
+        # Generate summaries for each model-dataset combination
+        generate_model_data_summaries(results_df, modeltype_list, data_list, explainer_list)
     
     except Exception as e:
         print(f"Error in main execution: {str(e)}")

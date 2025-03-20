@@ -174,7 +174,7 @@ run_main_table() {
                         --eval \
                         --cv ${cv} \
                         --data ${data} \
-                        --testbs 1000 \
+                        --testbs 500 \
                         --explainerseed ${seed} \
                         --datapath ${datapath} \
                         --modeltype ${modeltype} \
@@ -208,7 +208,7 @@ wait_n() {
 GPUS=(0 1 2 3 4 5 6 7)
 NUM_GPUS=${#GPUS[@]}
 i=0
-num_max_jobs=8
+num_max_jobs=6
 
 # test_vc_small
 # test_vc

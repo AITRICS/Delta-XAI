@@ -244,16 +244,16 @@ class Masker:
                     continue  # Skip if no observed points
 
                 instance_scores = last_ts_scores[b].copy()
-                max_to_mask = np.ceil(0.01 * self.top * num_observed).astype(int)
-                if not self.select_top:
-                    sorted_indices = np.argsort(instance_scores)
-                    observed_sorted = sorted_indices[instance_observed[sorted_indices]]
-                    to_mask = observed_sorted[:max_to_mask]
+                if self.select_top:
+                    # For highest attributed features
+                    max_to_mask = np.ceil(0.01 * self.top * num_observed).astype(int)
+                    sorted_indices = np.argsort(-instance_scores)  # Descending order (highest first)
+                    to_mask = sorted_indices[:max_to_mask]
                     importance_mask[b, to_mask] = True
                 else:
-                    masked_scores = instance_scores.copy()
-                    masked_scores[~instance_observed] = float("-inf")
-                    sorted_indices = np.argsort(-masked_scores)
+                    # For lowest attributed features
+                    max_to_mask = np.ceil(0.01 * self.top * num_observed + (feat_dim - num_observed)).astype(int)
+                    sorted_indices = np.argsort(instance_scores)  # Ascending order (lowest first)
                     to_mask = sorted_indices[:max_to_mask]
                     importance_mask[b, to_mask] = True
 
