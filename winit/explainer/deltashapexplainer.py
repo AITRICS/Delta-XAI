@@ -3,7 +3,6 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from captum.attr import GradientShap
-
 # from captum.attr import GradientShap, ShapleyValueSampling
 from captum.attr._utils.attribution import PerturbationAttribution
 from captum._utils.common import _format_additional_forward_args
@@ -26,10 +25,6 @@ class ScoreDeltaWrapper(nn.Module):
 
 
 class ShapleyValueSampling(PerturbationAttribution):
-    """
-    Fully batched Shapley Value Sampling with a single forward pass.
-    """
-
     def __init__(self, forward_func):
         PerturbationAttribution.__init__(self, forward_func)
 
@@ -42,14 +37,10 @@ class ShapleyValueSampling(PerturbationAttribution):
         feature_mask=None,
         n_samples=25,
     ):
-        """
-        Batched Shapley Value Sampling attribution.
-        """
         if baselines is None:
             baselines = torch.zeros_like(inputs)
         additional_forward_args = _format_additional_forward_args(additional_forward_args)
 
-        # Handle feature mask
         if feature_mask is None:
             feature_indices = torch.arange(inputs.shape[-1], device=inputs.device)
             feature_mask = feature_indices.expand(inputs.shape)
@@ -64,7 +55,6 @@ class ShapleyValueSampling(PerturbationAttribution):
                 j = torch.randint(i, total_features, (n_samples,), device=device)
                 rows = torch.arange(n_samples, device=device)
                 
-                # Store temporary values
                 temp = all_permutations[rows, i].clone()
                 all_permutations[rows, i] = all_permutations[rows, j].clone()
                 all_permutations[rows, j] = temp
@@ -76,13 +66,12 @@ class ShapleyValueSampling(PerturbationAttribution):
             cumulative_masks = torch.zeros((n_samples, total_features + 1, *input_shape), device=device)
             
             expanded_baseline = baselines.unsqueeze(0).expand(n_samples, *input_shape)
-            cumulative_masks[:, 0] = expanded_baseline  # Start with baseline
+            cumulative_masks[:, 0] = expanded_baseline
             
             current_tensor = expanded_baseline.clone()
             
-            # Handle mask interpolation
             last_mask = additional_forward_args[0]
-            mask_diff = last_mask - torch.zeros_like(last_mask)  # Difference between input mask and baseline mask
+            mask_diff = last_mask - torch.zeros_like(last_mask)
             
             expanded_last_mask = torch.zeros_like(last_mask).unsqueeze(0).expand(n_samples, *last_mask.shape)
             cumulative_masks_for_last_mask = torch.zeros((n_samples, total_features + 1, *last_mask.shape), device=device)
@@ -92,38 +81,25 @@ class ShapleyValueSampling(PerturbationAttribution):
             for pos in range(total_features):
                 feat_indices = all_permutations[:, pos]
                 
-                # Update feature values
                 current_tensor = current_tensor + feature_masks_expanded[feat_indices] * feature_diff.expand_as(current_tensor)
                 cumulative_masks[:, pos + 1] = current_tensor
                 
-                # Update mask values
                 current_mask = current_mask + feature_masks_expanded[feat_indices] * mask_diff.expand_as(current_mask)
                 cumulative_masks_for_last_mask[:, pos + 1] = current_mask
             
-            batch_size = baselines.shape[0]
             seq_len = baselines.shape[1]
             feature_dim = baselines.shape[2]
-            
-            # import pdb; pdb.set_trace()
             
             expanded_last_data = cumulative_masks.reshape(-1, seq_len, feature_dim)
             expanded_last_mask = cumulative_masks_for_last_mask.reshape(-1, *last_mask.shape[1:])
 
-            # Prepare forward arguments with proper interpolated masks
             rest_data = additional_forward_args[1]
             rest_mask = additional_forward_args[2]
-            
             repeat_factor = expanded_last_data.shape[0] // rest_data.shape[0]
             expanded_rest_data = rest_data.repeat_interleave(repeat_factor, dim=0)
             expanded_rest_mask = rest_mask.repeat_interleave(repeat_factor, dim=0)
             
-            forward_args = [
-                expanded_last_data,
-                expanded_last_mask,
-                expanded_rest_data,
-                expanded_rest_mask,
-            ]
-            
+            forward_args = [expanded_last_data, expanded_last_mask, expanded_rest_data, expanded_rest_mask]
             all_outputs = self._run_forward(self.forward_func, forward_args, target)
 
             if not isinstance(all_outputs, torch.Tensor):
@@ -139,7 +115,6 @@ class ShapleyValueSampling(PerturbationAttribution):
             return attribution_tensor
 
     def _run_forward(self, forward_func, args, target=None):
-        """Run forward function with unpacked arguments."""
         result = forward_func(*args)
         if target is not None:
             return result[target]
