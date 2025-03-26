@@ -322,7 +322,6 @@ class FITExplainer(BaseExplainer):
 
         # For t=0 or single timestep, use zero strategy
         if num_time <= 1:
-            self.log.info("Using zero strategy for t=0 or single timestep")
             return counterfactuals
 
         # Generate generator-based counterfactuals
@@ -330,13 +329,10 @@ class FITExplainer(BaseExplainer):
             f for f, s in self.feature_strategies.items() if s == "generator"
         ]
         if generator_features and self.generator is not None:
-            self.log.info(f"x_in shape: {x_in.shape}")
-            self.log.info(f"num_time: {num_time}")
-            
             x_in_gen = x_in
             x_current_gen = x_current if x_current is not None else None
             
-            self.log.info(f"x_in_gen shape: {x_in_gen.shape}")
+            # self.log.info(f"x_in_gen shape: {x_in_gen.shape}")
             
             mu_z, std_z = self.generator.get_z_mu_std(x_in_gen)
             x_hat_t, _ = self.generator.forward_conditional_multisample_from_z_mu_std(
@@ -344,14 +340,14 @@ class FITExplainer(BaseExplainer):
             )
             
             if x_hat_t is None:
-                self.log.warning("x_hat_t is None! Falling back to carry_forward strategy")
+                # self.log.warning("x_hat_t is None! Falling back to carry_forward strategy")
                 for f in generator_features:
                     self.feature_strategies[f] = "carry_forward"
             else:
-                self.log.info(f"x_hat_t shape: {x_hat_t.shape}")
+                # self.log.info(f"x_hat_t shape: {x_hat_t.shape}")
                 if len(x_hat_t.shape) == 2:
                     x_hat_t = x_hat_t.unsqueeze(0).repeat(self.n_samples, 1, 1)
-                    self.log.info(f"Reshaped x_hat_t shape: {x_hat_t.shape}")
+                    # self.log.info(f"Reshaped x_hat_t shape: {x_hat_t.shape}")
                 
                 for f in generator_features:
                     try:

@@ -108,6 +108,7 @@ class ExplanationRunner:
         verbose_eval: int = 10,
         early_stopping: bool = True,
         num_ensemble: int = 10,
+        multi_gpu: bool = True,
     ) -> None:
         """
         Initialize the base models.
@@ -125,6 +126,10 @@ class ExplanationRunner:
                Training metrics is logged at every given verbose_eval epoch.
             early_stopping:
                Whether apply early stopping or not.
+            num_ensemble:
+               Number of ensemble models to train.
+            multi_gpu:
+               Whether to use multiple GPUs for the model.
         """
         self.model_trainers = ModelTrainerWithCv(
             self.dataset,
@@ -137,6 +142,7 @@ class ExplanationRunner:
             verbose_eval,
             early_stopping,
             num_ensemble,
+            multi_gpu=multi_gpu,
         )
 
     def train_model(
@@ -273,15 +279,11 @@ class ExplanationRunner:
             )
         config = ExplainerConfig(
             device=self.device,
-            # n_samples=50,
             baseline_type=BaselineType.ZERO,
             additional_args=explainer_dict,
         )
         config.last_timestep_only = args["last_timestep_only"]
 
-        # import pdb; pdb.set_trace()
-
-        # Create explainers for each CV fold
         self.explainers = {}
         for cv in self.dataset.cv_to_use():
             if explainer_name == "afo":
@@ -321,7 +323,10 @@ class ExplanationRunner:
                     args=args,
                 )
             elif explainer_name == "deltashap":
-                config.baseline_type = BaselineType.CARRY_FORWARD
+                # import pdb; pdb.set_trace()
+                config.baseline_type = BaselineType.CARRY_FORWARD if args["deltashap_baseline"] == "carryforward" else BaselineType.ZERO
+                config.n_samples = args["deltashap_n_samples"]
+                config.additional_args["normalize"] = args["deltashap_normalize"]
                 explainer = DeltaShapExplainer(
                     config,
                     self.model_trainers.model_trainers[cv].model,
@@ -427,9 +432,9 @@ class ExplanationRunner:
             )
 
         for cv in self.dataset.cv_to_use():
-            self.explainers[cv].set_model(
-                self.model_trainers.model_trainers[cv].model, set_eval=set_eval
-            )
+            # Get the model, unwrapping from DataParallel and PredictWrapper if needed
+            model = self.model_trainers.model_trainers[cv].model
+            self.explainers[cv].set_model(model, set_eval=set_eval)
 
     def run_attributes(self) -> None:
         """
@@ -498,82 +503,44 @@ class ExplanationRunner:
                 batch = [x.to(self.device) for x in batch]
                 values, masks = batch[0], batch[1]
 
-                # Run attribution
                 start_time = time.time()
-                score = self.explainers[cv].attribute(batch)
 
-                # import pdb; pdb.set_trace()
+                # Run attribution
+                score = self.explainers[cv].attribute(batch)
 
                 end_time = time.time()
                 total_time += end_time - start_time
                 num_batches += 1
 
                 # Handle masking if needed (for specific model types)
-                if (
-                    isinstance(self.explainers[cv].base_model, (mTAND, SeFT))
-                    and masks is not None
-                ):
+                if isinstance(self.explainers[cv].base_model, (mTAND, SeFT)) and masks is not None:
                     score[masks.cpu() == 0] = float("-inf")
 
                 importance_scores.append(score)
 
                 # # Calculate temporal predictions if visualization is enabled
-                # if self.args.get("vis", False) and i == 0:
-                #     predictions = []
-                #     carry_forward_predictions = []
+                if self.args.get("vis", False) and i == 0:
+                    with torch.no_grad():
+                        values, masks = values[:self.args["num_vis"]], masks[:self.args["num_vis"]]
 
-                #     with torch.no_grad():
-                #         # Only process the last timestep (t = values.shape[1] - 1)
-                #         t = values.shape[1] - 1
+                        predictions = self.explainers[cv].base_model.predict(values, mask=masks)
+                        cf_values, cf_masks = values.clone(), masks.clone()
+                        cf_values[:, -1, :], cf_masks[:, -1, :] = values[:, -2, :], masks[:, -2, :]
+                        carry_forward_predictions = self.explainers[cv].base_model.predict(cf_values, mask=cf_masks)
 
-                #         # Current input setup
-                #         curr_v = values[:, : t + 1, :]
-                #         curr_masks = masks[:, : t + 1, :] if masks is not None else None
-                #         timesteps = torch.linspace(0, 1, values.shape[1])[: t + 1].to(
-                #             self.device
-                #         )
-
-                #         # Normal prediction
-                #         pred = self.explainers[cv].base_model.predict(
-                #             curr_v, curr_masks, timesteps
-                #         )
-                #         predictions.append(pred[:, -1].detach().cpu().numpy())
-
-                #         cf_v = curr_v.clone()
-                #         cf_v[:, -1, :] = curr_v[
-                #             :, -2, :
-                #         ]  # Use previous timestep values
-
-                #         # Get prediction with carry-forward input
-                #         cf_pred = self.explainers[cv].base_model.predict(
-                #             cf_v, curr_masks, timesteps
-                #         )
-                #         carry_forward_predictions.append(
-                #             cf_pred[:, -1].detach().cpu().numpy()
-                #         )
-
-                #     # Process predictions for visualization
-                #     predictions = np.array(predictions)
-                #     carry_forward_predictions = np.array(
-                #         [
-                #             p if p is not None else predictions[0]
-                #             for p in carry_forward_predictions
-                #         ]
-                #     )
-
-                #     visualize_temporal_evolution(
-                #         feature_values=values.cpu().numpy(),
-                #         masks=masks.cpu().numpy() if masks is not None else None,
-                #         predictions=predictions,
-                #         # feature_names=list(FEATURE_MAP.keys()),
-                #     )
-                #     visualize_per_sample_attribution(
-                #         attributions=score,
-                #         predictions=predictions,
-                #         carry_forward_predictions=carry_forward_predictions,
-                #         mask_test=masks.cpu().numpy() if masks is not None else None,
-                #         # feature_names=list(FEATURE_MAP.keys()),
-                #     )
+                    # visualize_temporal_evolution(
+                    #     feature_values=values.cpu().numpy(),
+                    #     masks=masks.cpu().numpy(),
+                    #     predictions=predictions.cpu().numpy(),
+                    #     feature_names=list(FEATURE_MAP.keys()),
+                    # )
+                    visualize_per_sample_attribution(
+                        attributions=score,
+                        predictions=predictions.cpu().numpy(),
+                        carry_forward_predictions=carry_forward_predictions.cpu().numpy(),
+                        mask_test=masks.cpu().numpy(),
+                        feature_names=list(FEATURE_MAP.keys()),
+                    )
 
             importance_scores = np.concatenate(importance_scores, 0)
             all_importance_scores[cv] = importance_scores

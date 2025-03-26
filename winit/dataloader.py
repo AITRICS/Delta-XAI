@@ -500,98 +500,98 @@ class Mimic3o(WinITDataset):
         return "mimic3o"
 
     def load_data(self):
-        # # TODO: debugging (remove)
-        # mini_data_path = os.path.join(self.data_path, "test_debug.pkl")
-        # if os.path.exists(mini_data_path):
-        #     with open(mini_data_path, 'rb') as f:
-        #         test_data_pkl = pickle.load(f)
-        # else:
-        #     with open(os.path.join(self.data_path, "test.pkl"), 'rb') as _f:
-        #         test_data_pkl = pickle.load(_f)
+        # TODO: debugging (remove)
+        mini_data_path = os.path.join(self.data_path, "test_debug.pkl")
+        if os.path.exists(mini_data_path):
+            with open(mini_data_path, 'rb') as f:
+                test_data_pkl = pickle.load(f)
+        else:
+            with open(os.path.join(self.data_path, "test.pkl"), 'rb') as _f:
+                test_data_pkl = pickle.load(_f)
 
-        #     pids = np.array(test_data_pkl['pid'])
-        #     data = np.array(test_data_pkl['data'])
-        #     mask = np.array(test_data_pkl['mask'])
-        #     labels = np.array(test_data_pkl['label'])
+            pids = np.array(test_data_pkl['pid'])
+            data = np.array(test_data_pkl['data'])
+            mask = np.array(test_data_pkl['mask'])
+            labels = np.array(test_data_pkl['label'])
 
-        #     positive_indices = np.where(labels == 1)[0][:100]
-        #     negative_indices = np.where(labels == 0)[0][:100]
-        #     selected_indices = np.concatenate((positive_indices, negative_indices))
+            positive_indices = np.where(labels == 1)[0][:100]
+            negative_indices = np.where(labels == 0)[0][:100]
+            selected_indices = np.concatenate((positive_indices, negative_indices))
 
-        #     mini_data = {
-        #         'pid': pids[selected_indices],
-        #         'data': data[selected_indices],
-        #         'mask': mask[selected_indices],
-        #         'label': labels[selected_indices],
-        #     }            
-        #     with open(mini_data_path, 'wb') as f:
-        #         pickle.dump(mini_data, f)
-        #     test_data_pkl = mini_data
+            mini_data = {
+                'pid': pids[selected_indices],
+                'data': data[selected_indices],
+                'mask': mask[selected_indices],
+                'label': labels[selected_indices],
+            }            
+            with open(mini_data_path, 'wb') as f:
+                pickle.dump(mini_data, f)
+            test_data_pkl = mini_data
 
-        # # Extract data from pickle
-        # # test_pid_list = test_data_pkl['pid']
-        # test_data_list = np.array(test_data_pkl['data'])
-        # test_mask_list = np.array(test_data_pkl['mask'])
-        # test_label_list = np.array(test_data_pkl['label'])
-        # self.test_loader = DataLoader(
-        #     TensorDataset(torch.Tensor(test_data_list), torch.Tensor(test_mask_list), torch.Tensor(test_label_list)),
-        #     batch_size=self.testbs if self.testbs is not None else len(test_data_list),
-        #     shuffle=False
-        # )    
-        # self.train_loaders = self.valid_loaders = [self.test_loader]
-
-        # ================================================
-        test_data_pkl = pickle.load(open(os.path.join(self.data_path, "test.pkl"), 'rb'))
+        # Extract data from pickle
+        # test_pid_list = test_data_pkl['pid']
         test_data_list = np.array(test_data_pkl['data'])
         test_mask_list = np.array(test_data_pkl['mask'])
         test_label_list = np.array(test_data_pkl['label'])
-        
-        # import pdb; pdb.set_trace()
-        
         self.test_loader = DataLoader(
             TensorDataset(torch.Tensor(test_data_list), torch.Tensor(test_mask_list), torch.Tensor(test_label_list)),
             batch_size=self.testbs if self.testbs is not None else len(test_data_list),
             shuffle=False
-        )
+        )    
+        self.train_loaders = self.valid_loaders = [self.test_loader]
 
-        # Load train and validation data if needed
-        if self.args.get("train", False) or self.args.get("traingen", False) or "afo" in self.args.get("explainer", []):
-            # Load training data
-            train_path = os.path.join(self.data_path, "train.pkl")
-            with open(train_path, 'rb') as f:
-                train_data_pkl = pickle.load(f)
+        # ================================================
+        # test_data_pkl = pickle.load(open(os.path.join(self.data_path, "test.pkl"), 'rb'))
+        # test_data_list = np.array(test_data_pkl['data'])
+        # test_mask_list = np.array(test_data_pkl['mask'])
+        # test_label_list = np.array(test_data_pkl['label'])
+        
+        # # import pdb; pdb.set_trace()
+        
+        # self.test_loader = DataLoader(
+        #     TensorDataset(torch.Tensor(test_data_list), torch.Tensor(test_mask_list), torch.Tensor(test_label_list)),
+        #     batch_size=self.testbs if self.testbs is not None else len(test_data_list),
+        #     shuffle=False
+        # )
 
-            train_data = np.array(train_data_pkl['data'])
-            train_mask = np.array(train_data_pkl['mask'])
-            train_labels = np.array(train_data_pkl['label'])
+        # # Load train and validation data if needed
+        # if self.args.get("train", False) or self.args.get("traingen", False) or "afo" in self.args.get("explainer", []):
+        #     # Load training data
+        #     train_path = os.path.join(self.data_path, "train.pkl")
+        #     with open(train_path, 'rb') as f:
+        #         train_data_pkl = pickle.load(f)
+
+        #     train_data = np.array(train_data_pkl['data'])
+        #     train_mask = np.array(train_data_pkl['mask'])
+        #     train_labels = np.array(train_data_pkl['label'])
             
-            self.train_loaders = [
-                DataLoader(
-                    TensorDataset(torch.Tensor(train_data), torch.Tensor(train_mask), torch.Tensor(train_labels)),
-                    batch_size=self.batch_size,
-                    shuffle=True
-                )
-            ]
+        #     self.train_loaders = [
+        #         DataLoader(
+        #             TensorDataset(torch.Tensor(train_data), torch.Tensor(train_mask), torch.Tensor(train_labels)),
+        #             batch_size=self.batch_size,
+        #             shuffle=True
+        #         )
+        #     ]
 
-            # Load validation data
-            valid_path = os.path.join(self.data_path, "val.pkl")
-            with open(valid_path, 'rb') as f:
-                valid_data_pkl = pickle.load(f)
+        #     # Load validation data
+        #     valid_path = os.path.join(self.data_path, "val.pkl")
+        #     with open(valid_path, 'rb') as f:
+        #         valid_data_pkl = pickle.load(f)
 
-            valid_data = np.array(valid_data_pkl['data'])
-            valid_mask = np.array(valid_data_pkl['mask'])
-            valid_labels = np.array(valid_data_pkl['label'])
+        #     valid_data = np.array(valid_data_pkl['data'])
+        #     valid_mask = np.array(valid_data_pkl['mask'])
+        #     valid_labels = np.array(valid_data_pkl['label'])
             
-            self.valid_loaders = [
-                DataLoader(
-                    TensorDataset(torch.Tensor(valid_data), torch.Tensor(valid_mask), torch.Tensor(valid_labels)),
-                    batch_size=self.batch_size,
-                    shuffle=False
-                )
-            ]
-        else:
-            self.train_loaders = None
-            self.valid_loaders = None
+        #     self.valid_loaders = [
+        #         DataLoader(
+        #             TensorDataset(torch.Tensor(valid_data), torch.Tensor(valid_mask), torch.Tensor(valid_labels)),
+        #             batch_size=self.batch_size,
+        #             shuffle=False
+        #         )
+        #     ]
+        # else:
+        #     self.train_loaders = None
+        #     self.valid_loaders = None
 
 
 class Physionet19(Mimic3o):

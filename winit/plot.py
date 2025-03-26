@@ -426,7 +426,11 @@ def visualize_per_sample_attribution(
     mask_test,
     feature_names=None,
     save_dir="plots/attributions",
+    visualize_last_timestep=True,
 ):
+    """
+    Visualize attribution scores for prediction differences.
+    """
     # Set up fonts
     font_path = "scripts/Times New Roman.ttf"
     TITLE_SIZE = 20
@@ -436,55 +440,58 @@ def visualize_per_sample_attribution(
     times_new_roman_label = FontProperties(fname=font_path, size=LABEL_SIZE)
 
     if feature_names is None:
-        feature_names = [f"Feature {i}" for i in range(attributions.shape[1])]
+        feature_names = [f"Feature {i}" for i in range(attributions.shape[2])]
 
     batch_size = attributions.shape[0]
+    num_timesteps = attributions.shape[1]
     os.makedirs(save_dir, exist_ok=True)
 
     # Round all values to 2 decimal places
-    attributions = np.round(attributions * 100, 2)
-    predictions = np.round(predictions * 100, 2)
-    carry_forward_predictions = np.round(carry_forward_predictions * 100, 2)
+    attributions = np.round(100 * attributions, 2)
+    predictions = np.round(100 * predictions, 2)
+    carry_forward_predictions = np.round(100 * carry_forward_predictions, 2)
+
+    # Check dimensions and make sure they're compatible
+    if len(predictions.shape) == 1:
+        predictions = predictions.reshape(-1, 1)
+    if len(carry_forward_predictions.shape) == 1:
+        carry_forward_predictions = carry_forward_predictions.reshape(-1, 1)
 
     # Transpose mask_test from (B,F,T) to (B,T,F) if needed
     if torch.is_tensor(mask_test):
         mask_test = mask_test.cpu().numpy()
-    mask_test = np.transpose(mask_test, (0, 2, 1))
+    
+    # Check mask_test shape and transpose if needed
+    if mask_test.shape[1] != num_timesteps:
+        mask_test = np.transpose(mask_test, (0, 2, 1))
 
     # For each sample
-    for sample_idx in range(batch_size):
+    for sample_idx in range(min(batch_size, len(predictions))):
         # Create sample directory
         sample_dir = os.path.join(
             save_dir, f"sample_{sample_idx:03d}"
         )  # Use 3-digit padding
         os.makedirs(sample_dir, exist_ok=True)
 
-        # For consecutive timesteps
-        for t in range(1, len(predictions)):
-            # Calculate total prediction difference
-            pred_diff = predictions[t, sample_idx] - predictions[t - 1, sample_idx]
+        # Determine which timesteps to visualize
+        if visualize_last_timestep:
+            timesteps_to_viz = [num_timesteps - 1]  # Just the last timestep
+        else:
+            timesteps_to_viz = range(1, num_timesteps)  # All timesteps except the first
 
-            if pred_diff == 0:
-                continue
+        # For selected timesteps
+        for t in timesteps_to_viz:
+            # Get the prediction values safely
+            pred_val = float(predictions[sample_idx]) if predictions.shape[1] == 1 else float(predictions[sample_idx, 0])
+            cf_val = float(carry_forward_predictions[sample_idx]) if carry_forward_predictions.shape[1] == 1 else float(carry_forward_predictions[sample_idx, 0])
+            
+            curr_attrs = attributions[sample_idx, t, :]
 
-            # Calculate carry-forward difference
-            cf_diff = (
-                carry_forward_predictions[t, sample_idx]
-                - predictions[t - 1, sample_idx]
-            )
-            remaining_diff = pred_diff - cf_diff
+            # values = np.zeros(len(curr_attrs) + 1)
+            values = curr_attrs
+            # feature_names_with_cf = ["Delayed Effect"] + list(feature_names)
+            feature_names_with_cf = list(feature_names)
 
-            # Get feature attributions for current sample
-            curr_attrs = attributions[sample_idx, :, t]
-            curr_attrs *= remaining_diff / curr_attrs.sum()
-
-            # Prepare data for plotting
-            values = np.zeros(len(curr_attrs) + 1)
-            values[0] = cf_diff
-            values[1:] = curr_attrs
-            feature_names_with_cf = ["Delayed Effect"] + list(feature_names)
-
-            # Sort by absolute attribution value
             order = np.argsort(np.abs(values))
             active_mask = np.abs(values[order]) >= 0.01
             order = order[active_mask]
@@ -498,11 +505,11 @@ def visualize_per_sample_attribution(
             plt.style.use("default")
             row_height = 0.5
             # Set a minimum figure height of 3 and scale based on number of features
-            fig_height = num_features * row_height * 1.5
+            fig_height = max(3, num_features * row_height * 1.5)
             plt.figure(figsize=(12, fig_height))
 
             # Plot variables
-            base_value = predictions[t - 1, sample_idx]
+            base_value = pred_val
             rng = range(num_features)
             prev_loc = base_value
             loc = base_value
@@ -513,12 +520,12 @@ def visualize_per_sample_attribution(
             renderer = fig.canvas.get_renderer()
             bbox = ax.get_window_extent().transformed(fig.dpi_scale_trans.inverted())
             width = bbox.width
-            xlen = predictions[t, sample_idx] - base_value
-            bbox_to_xscale = xlen / width
+            xlen = cf_val - base_value
+            bbox_to_xscale = xlen / width if abs(xlen) > 1e-6 else 1.0
 
             for i, idx in enumerate(order):
-                sval = values[idx]
-                color = "#D62728" if sval >= 0 else "#0072B2"
+                sval = float(values[idx])  # Convert to float to ensure it's a scalar
+                color = "#E9608E" if sval >= 0 else "#4AADDE"
 
                 # Draw vertical line connecting previous bar end to current bar start
                 if i > 0:
@@ -615,7 +622,7 @@ def visualize_per_sample_attribution(
             ax2.set_xlim(ax.get_xlim())
             ax2.set_xticks([base_value])
             ax2.set_xticklabels(
-                [f"Previous: {base_value:.2f}"], fontproperties=times_new_roman_label
+                [f"Baseline Input: {base_value:.2f}"], fontproperties=times_new_roman_label
             )
             ax2.xaxis.set_ticks_position("bottom")
             ax2.xaxis.set_label_position("bottom")
@@ -628,9 +635,9 @@ def visualize_per_sample_attribution(
             # Top label for "Current"
             ax3 = ax.twiny()
             ax3.set_xlim(ax.get_xlim())
-            ax3.set_xticks([predictions[t, sample_idx]])
+            ax3.set_xticks([cf_val])
             ax3.set_xticklabels(
-                [f"Current: {predictions[t, sample_idx]:.2f}"],
+                [f"Current Input: {cf_val:.2f}"],
                 fontproperties=times_new_roman_label,
             )
             ax3.xaxis.set_ticks_position("top")
@@ -646,7 +653,7 @@ def visualize_per_sample_attribution(
                 base_value, -1, 1, color="gray", linestyle="--", linewidth=0.5, zorder=-1
             )
             plt.axvline(
-                predictions[t, sample_idx],
+                cf_val,
                 0,
                 1,
                 color="gray",
@@ -669,40 +676,23 @@ def visualize_per_sample_attribution(
 
             for prev_t in range(t - 1, -1, -1):
                 # Sum across features for the timestep
-                if np.sum(mask_numpy[prev_t, :]) > 0:
+                if prev_t < mask_numpy.shape[0] and np.sum(mask_numpy[prev_t, :]) > 0:
                     last_observed_time = prev_t
                     break
 
             # Format title with the last observed time
             title_time = last_observed_time if last_observed_time != -1 else t - 1
-            print(f"{last_observed_time=} {t=}")
             plt.title(
-                f"Score: {base_value:.2f} → {predictions[t, sample_idx]:.2f} (Timestep = {t}) Difference = {pred_diff:+.2f}",
+                f"Score: {base_value:.2f} → {cf_val:.2f} Difference = {cf_val - base_value:+.2f}",
                 fontproperties=times_new_roman_title,
             )
 
-            # Update axis labels with Times New Roman font
-            plt.gca().set_yticklabels(
-                [feature_names_with_cf[i] for i in order],
-                fontproperties=times_new_roman_label,
-            )
-
-            # Update bottom label for "Previous"
-            ax2.set_xticklabels(
-                [f"Previous: {base_value:.2f}"], fontproperties=times_new_roman_label
-            )
-            ax2.tick_params(axis="x", pad=20)  # Set padding separately
-
-            # Update top label for "Current"
-            ax3.set_xticklabels(
-                [f"Current: {predictions[t, sample_idx]:.2f}"],
-                fontproperties=times_new_roman_label,
-            )
-            ax3.tick_params(axis="x", pad=10)  # Set padding separately
-
-            plt.tight_layout()
-
-            save_path = os.path.join(sample_dir, f"sample_{sample_idx:03d}_{t:03d}.png")
+            # Special filename for last timestep
+            if t == num_timesteps - 1:
+                save_path = os.path.join(sample_dir, f"sample_{sample_idx:03d}_last_timestep.png")
+            else:
+                save_path = os.path.join(sample_dir, f"sample_{sample_idx:03d}_{t:03d}.png")
+                
             logging.info(f"Saving plot to: {save_path}")
             plt.savefig(
                 save_path,
@@ -732,9 +722,6 @@ def visualize_temporal_evolution(
     masks = np.transpose(masks, (0, 2, 1))
     predictions = np.round(predictions * 100, 2)
 
-    print(f"{predictions=}")
-    print(f"{predictions.shape=}")
-
     # Set up fonts with increased sizes
     font_path = "scripts/Times New Roman.ttf"
     TITLE_SIZE = 48
@@ -750,25 +737,81 @@ def visualize_temporal_evolution(
     )
 
     # Color palette
+    # base_colors = [
+    #     "#000000",  # Black (PULSE)
+    #     "#1A1A1A",  # Dark Gray (RESP)
+    #     "#D62728",  # Bright Red (SBP)
+    #     "#FF9896",  # Light Red (DBP)
+    #     "#2CA02C",  # Dark Green (TEMP)
+    #     "#98DF8A",  # Light Green (SpO2)
+    #     "#1F77B4",  # Dark Blue (GCS)
+    #     "#AEC7E8",  # Light Blue (BILIRUBIN)
+    #     "#FF7F0E",  # Dark Orange (LACTATE)
+    #     "#FFBB78",  # Light Orange (CREATININE)
+    #     "#9467BD",  # Dark Purple (PLATELET)
+    #     "#C5B0D5",  # Light Purple (APH)
+    #     "#8C564B",  # Dark Brown (SODIUM)
+    #     "#C49C94",  # Light Brown (POTASSIUM)
+    #     "#E377C2",  # Dark Pink (HEMATOCRIT)
+    #     "#F7B6D2",  # Light Pink (WBC)
+    #     "#7F7F7F",  # Dark Gray (HCO3)
+    #     "#C7C7C7",  # Light Gray (CRP)
+    # ]
+
     base_colors = [
-        "#000000",  # Black (PULSE)
-        "#1A1A1A",  # Dark Gray (RESP)
-        "#D62728",  # Bright Red (SBP)
-        "#FF9896",  # Light Red (DBP)
-        "#2CA02C",  # Dark Green (TEMP)
-        "#98DF8A",  # Light Green (SpO2)
-        "#1F77B4",  # Dark Blue (GCS)
-        "#AEC7E8",  # Light Blue (BILIRUBIN)
-        "#FF7F0E",  # Dark Orange (LACTATE)
-        "#FFBB78",  # Light Orange (CREATININE)
-        "#9467BD",  # Dark Purple (PLATELET)
-        "#C5B0D5",  # Light Purple (APH)
-        "#8C564B",  # Dark Brown (SODIUM)
-        "#C49C94",  # Light Brown (POTASSIUM)
-        "#E377C2",  # Dark Pink (HEMATOCRIT)
-        "#F7B6D2",  # Light Pink (WBC)
-        "#7F7F7F",  # Dark Gray (HCO3)
-        "#C7C7C7",  # Light Gray (CRP)
+        # Base colors
+        "#000000",  # Black (Height)
+        "#1F77B4",  # Blue (Hours)
+        "#FF7F0E",  # Orange (DBP)
+        "#2CA02C",  # Green (FiO2)
+        "#D62728",  # Red (Glucose)
+        "#9467BD",  # Purple (HR)
+        "#8C564B",  # Brown (MBP)
+        "#E377C2",  # Pink (SpO2)
+        "#7F7F7F",  # Gray (RR)
+        "#BCBD22",  # Olive (SBP)
+        "#17BECF",  # Cyan (Temp)
+        "#AEC7E8",  # Light Blue (Weight)
+        "#FFBB78",  # Light Orange (pH)
+        
+        # Extended palette for categorical features
+        "#98DF8A",  # Light Green (Cap. Refill)
+        
+        # GCS Eye - Blue family
+        "#1F77B4",  # Blue
+        "#6BAED6",  # Medium Blue
+        "#9ECAE1",  # Light Blue
+        "#C6DBEF",  # Very Light Blue
+        
+        # GCS Motor - Red family
+        "#D62728",  # Red
+        "#E6550D",  # Dark Orange
+        "#FD8D3C",  # Medium Orange
+        "#FDAE6B",  # Light Orange
+        "#FDD0A2",  # Very Light Orange
+        "#FEE6CE",  # Pale Orange
+        
+        # GCS Total - Green family
+        "#2CA02C",  # Green
+        "#31A354",  # Darker Green
+        "#74C476",  # Medium Green
+        "#A1D99B",  # Light Green
+        "#C7E9C0",  # Very Light Green
+        "#41AB5D",  # Forrest Green
+        "#78C679",  # Grass Green
+        "#ADDD8E",  # Mint Green
+        "#D9F0A3",  # Pale Green
+        "#F7FCB9",  # Lightest Green
+        "#FFFFCC",  # Very Pale Yellow
+        "#EDF8B1",  # Pale Yellow
+        "#C7E9B4",  # Very Pale Green
+        
+        # GCS Verbal - Purple family
+        "#9467BD",  # Purple
+        "#8C6BB1",  # Medium Purple
+        "#9E9AC8",  # Light Purple
+        "#DADAEB",  # Very Light Purple
+        "#F2F0F7"   # Pale Purple
     ]
 
     MAES_COLOR = "#1F4D78"  # Navy blue for MAES plot

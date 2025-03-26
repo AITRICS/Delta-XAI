@@ -405,14 +405,11 @@ class WinITExplainer(BaseExplainer):
             f for f, s in self.feature_strategies.items() if s == "generator"
         ]
         if generator_features and self.generators is not None:
-            self.log.info(f"x_in shape: {x_in.shape}")
-            self.log.info(f"num_time: {num_time}")
-
             # Input is already in correct shape (B x T x F)
             x_in_gen = x_in
             x_current_gen = x_current if x_current is not None else None
 
-            self.log.info(f"x_in_gen shape: {x_in_gen.shape}")
+            # self.log.info(f"x_in_gen shape: {x_in_gen.shape}")
 
             if isinstance(self.generators, FeatureGenerator):
                 # Handle FeatureGenerator

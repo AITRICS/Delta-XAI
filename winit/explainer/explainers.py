@@ -271,6 +271,8 @@ class ShapExplainer(BaseExplainer):
         orig_cudnn_setting = torch.backends.cudnn.enabled
         torch.backends.cudnn.enabled = False
 
+        # import pdb; pdb.set_trace()
+
         x, mask, _ = input
         x = x.to(self.device)
         assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
@@ -433,7 +435,7 @@ class IGExplainer(BaseExplainer):
             x,
             baselines=baseline,
             additional_forward_args=(mask,),
-            internal_batch_size=x.shape[0],
+            # internal_batch_size=x.shape[0],
         )
 
         self.cleanup_attribution()
@@ -454,7 +456,7 @@ class DeepLiftExplainer(BaseExplainer):
         self.explainer = None
 
     def _initialize_explainer(self) -> None:
-        # Wrap the predict method in a module if it's a function
+        # # Wrap the predict method in a module if it's a function
         class ModelWrapper(nn.Module):
             def __init__(self, predict_func):
                 super().__init__()
@@ -467,17 +469,19 @@ class DeepLiftExplainer(BaseExplainer):
         self.explainer = DeepLift(wrapped_model)
 
     def attribute(self, input) -> np.ndarray:
-        self.base_model.zero_grad()
-        self.base_model.eval()
+        # import pdb; pdb.set_trace()
 
-        orig_cudnn_setting = torch.backends.cudnn.enabled
-        torch.backends.cudnn.enabled = False
+        # self.base_model.zero_grad()
+        # self.base_model.eval()
 
-        assert (
-            self.base_model.num_states == 1
-        ), "TODO: Implement retrospective for > 1 class"
+        # orig_cudnn_setting = torch.backends.cudnn.enabled
+        # torch.backends.cudnn.enabled = False
 
-        # Create baseline
+        # assert (
+        #     self.base_model.num_states == 1
+        # ), "TODO: Implement retrospective for > 1 class"
+
+        self.setup_attribution()
         x, mask, _ = input
         baseline = self.create_baseline(x)
         score = self.explainer.attribute(
@@ -486,7 +490,7 @@ class DeepLiftExplainer(BaseExplainer):
             additional_forward_args=(mask,),
         )
 
-        torch.backends.cudnn.enabled = orig_cudnn_setting
+        self.cleanup_attribution()
         return score.detach().cpu().numpy()
 
     def _get_base_name(self) -> str:
@@ -519,6 +523,8 @@ class FOExplainer(BaseExplainer):
             .unsqueeze(0)
             .repeat(batch_size, 1)
         )
+        # import pdb; pdb.set_trace()
+        
         for t in range(t_len):
             # Fixed order of arguments: x, mask, delta, static, timesteps
             p_y_t = self.base_model.predict(

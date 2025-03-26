@@ -1,5 +1,6 @@
 import math
 import abc
+import functools
 import pdb
 
 import numpy as np
@@ -636,8 +637,10 @@ class SeFT(TorchModel):
             nn.LayerNorm(nhid),
             nn.Linear(nhid, self.output_dim),
         )
+        
+        self.sigmoid = nn.Sigmoid()
 
-    def forward(self, input, mask=None, timestep=None, static=None, timesteps=None, ignore_static=False, return_all=False):
+    def forward(self, input, mask=None, timestep=None, static=None, timesteps=None, ignore_static=False, return_all=False, predict_mode=False):
         batch_size, seq_len, _ = input.shape
         device = input.device
 
@@ -728,6 +731,9 @@ class SeFT(TorchModel):
             head_features = attended.sum(dim=2)
             combined_features = head_features.reshape(batch_size, -1)
             output = self.output_net(combined_features)
+
+        if predict_mode:
+            output = self.sigmoid(output)
         return output
 
     def encoding(self, input, mask=None, timestep=None, static=None, timesteps=None, ignore_static=False, return_all=False):
@@ -1120,7 +1126,7 @@ class LSTM(nn.Module):
         self.sigmoid = nn.Sigmoid()
         self.num_states = num_classes
 
-    def forward(self, x, mask=None, timestep=None, static=None, timesteps=None, ignore_static=False, return_all=False):
+    def forward(self, x, mask=None, timestep=None, static=None, timesteps=None, ignore_static=False, return_all=False, predict_mode=False):
         h, _ = self.lstm(x)
         h = torch.mean(h, 1)
         output = self.fc1(h)
@@ -1128,7 +1134,42 @@ class LSTM(nn.Module):
         output = self.bn(output)
         output = self.dropout(output)
         output = self.fc2(output)
+        if predict_mode:
+            output = self.sigmoid(output)
         return output
 
     def predict(self, x, mask=None, static=None, timesteps=None, ignore_static=False, return_all=False):
         return self.sigmoid(self.forward(x, mask, static, timesteps, ignore_static, return_all))
+
+
+class PredictWrapper(nn.Module):
+    """
+    Wrapper that makes predict method work with DataParallel by redirecting through forward
+    """
+    def __init__(self, model):
+        super(PredictWrapper, self).__init__()
+        self.model = model
+        
+    def forward(self, *args, **kwargs):
+        return self.model(*args, **kwargs)
+
+    def predict(self, *args, **kwargs):
+        kwargs['predict_mode'] = True
+        print(f"{args=}")
+        print(f"{kwargs=}")
+        return self.forward(*args, **kwargs)
+    
+    def __getattr__(self, name):
+        """
+        Forward attribute access to the wrapped model
+        """
+        try:
+            return super().__getattr__(name)
+        except AttributeError:
+            # If the attribute doesn't exist in the wrapper, try to get it from the model
+            if hasattr(self.model, name):
+                return getattr(self.model, name)
+            elif hasattr(self.model, 'module') and hasattr(getattr(self.model, 'module'), name):
+                return getattr(self.model.module, name)
+            else:
+                raise AttributeError(f"Neither 'PredictWrapper' nor the wrapped model has attribute '{name}'")

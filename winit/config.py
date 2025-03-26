@@ -6,26 +6,114 @@ import warnings
 warnings.filterwarnings(action="ignore")
 
 
-FEATURE_MAP = {
-    "PULSE": 0,
-    "RESP": 1,
-    "SBP": 2,
-    "DBP": 3,
-    "TEMP": 4,
-    "SpO2": 5,
-    "GCS": 6,
-    "BILIRUBIN": 7,
-    "LACTATE": 8,
-    "CREATININE": 9,
-    "PLATELET": 10,
-    "APH": 11,
-    "SODIUM": 12,
-    "POTASSIUM": 13,
-    "HEMATOCRIT": 14,
-    "WBC": 15,
-    "HCO3": 16,
-    "CRP": 17,
+# FEATURE_MAP = { # VitalCare
+#     "PULSE": 0,
+#     "RESP": 1,
+#     "SBP": 2,
+#     "DBP": 3,
+#     "TEMP": 4,
+#     "SpO2": 5,
+#     "GCS": 6,
+#     "BILIRUBIN": 7,
+#     "LACTATE": 8,
+#     "CREATININE": 9,
+#     "PLATELET": 10,
+#     "APH": 11,
+#     "SODIUM": 12,
+#     "POTASSIUM": 13,
+#     "HEMATOCRIT": 14,
+#     "WBC": 15,
+#     "HCO3": 16,
+#     "CRP": 17,
+# }
+
+FEATURE_MAP = { # MIMIC-III
+    "Height": 0,
+    "Hours": 1,
+    "DBP": 2,
+    "FiO2": 3,
+    "Glucose": 4,
+    "HR": 5,
+    "MBP": 6,
+    "SpO2": 7,
+    "RR": 8,
+    "SBP": 9,
+    "Temp": 10,
+    "Weight": 11,
+    "pH": 12,
+    "Cap. Refill": 13,
+    "GCS-E0": 14,
+    "GCS-E1": 15,
+    "GCS-E2": 16,
+    "GCS-E3": 17,
+    "GCS-M0": 18,
+    "GCS-M1": 19,
+    "GCS-M2": 20,
+    "GCS-M3": 21,
+    "GCS-M4": 22,
+    "GCS-M5": 23,
+    "GCS-T0": 24,
+    "GCS-T1": 25,
+    "GCS-T2": 26,
+    "GCS-T3": 27,
+    "GCS-T4": 28,
+    "GCS-T5": 29,
+    "GCS-T6": 30,
+    "GCS-T7": 31,
+    "GCS-T8": 32,
+    "GCS-T9": 33,
+    "GCS-T10": 34,
+    "GCS-T11": 35,
+    "GCS-T12": 36,
+    "GCS-V0": 37,
+    "GCS-V1": 38,
+    "GCS-V2": 39,
+    "GCS-V3": 40,
+    "GCS-V4": 41
 }
+
+# FEATURE_MAP = { # PhysioNet 2019
+#     "Gender": 0,
+#     "Unit1": 1,
+#     "Unit2": 2,
+#     "Age": 3,
+#     "HospAdmTime": 4,
+#     "Hours": 5,
+#     "HR": 6,
+#     "SpO2": 7,
+#     "Temp": 8,
+#     "SBP": 9,
+#     "MAP": 10,
+#     "DBP": 11,
+#     "RR": 12,
+#     "EtCO2": 13,
+#     "BE": 14,
+#     "HCO3": 15,
+#     "FiO2": 16,
+#     "pH": 17,
+#     "PaCO2": 18,
+#     "SaO2": 19,
+#     "AST": 20,
+#     "BUN": 21,
+#     "AlkPhos": 22,
+#     "Ca": 23,
+#     "Cl": 24,
+#     "Cr": 25,
+#     "BiliD": 26,
+#     "Glucose": 27,
+#     "Lactate": 28,
+#     "Mg": 29,
+#     "Phos": 30,
+#     "K": 31,
+#     "BiliT": 32,
+#     "TropI": 33,
+#     "Hct": 34,
+#     "Hgb": 35,
+#     "PTT": 36,
+#     "WBC": 37,
+#     "Fib": 38,
+#     "Plt": 39
+# }
 
 FEATURE_RANGE = {
     "PULSE": (0, 300),
@@ -133,8 +221,10 @@ def get_args():
     parser.add_argument("--samples", type=int, default=-1, help="Number of samples in generating masked features in WinIT")
     parser.add_argument("--top_p", type=float, default=0.2, help="Top p for masked features in WinIT")
 
-    # carryforward_args
-    parser.add_argument("--forecaster", type=str, choices=["linear", "mlp"], default="linear", help="Forecaster for carryforward")
+    # DeltaSHAP args
+    parser.add_argument("--deltashap_n_samples", type=int, default=25, help="Number of samples for DeltaSHAP")
+    parser.add_argument("--deltashap_normalize", type=eval, default=True, help="Normalize DeltaSHAP scores")
+    parser.add_argument("--deltashap_baseline", type=str, default="carryforward", choices=["carryforward", "zero"], help="Baseline for DeltaSHAP")
 
     # eval args
     parser.add_argument("--maskseed", type=int, default=43814, help="Seed for tie breaker on importance scores.")
@@ -144,5 +234,6 @@ def get_args():
     parser.add_argument("--numensemble", type=int, default=1, help="Number of ensemble models")
 
     parser.add_argument("--vis", type=eval, default=False, help="Visualize explanations")
+    parser.add_argument("--num_vis", type=int, default=10, help="Number of samples to visualize")
     parser.add_argument("--device", type=str, default="cuda", help="Device to run the model on")
     return parser.parse_args()

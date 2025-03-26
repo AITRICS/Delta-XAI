@@ -36,6 +36,7 @@ class ShapleyValueSampling(PerturbationAttribution):
         additional_forward_args=None,
         feature_mask=None,
         n_samples=25,
+        normalize=True,
     ):
         if baselines is None:
             baselines = torch.zeros_like(inputs)
@@ -98,20 +99,29 @@ class ShapleyValueSampling(PerturbationAttribution):
             repeat_factor = expanded_last_data.shape[0] // rest_data.shape[0]
             expanded_rest_data = rest_data.repeat_interleave(repeat_factor, dim=0)
             expanded_rest_mask = rest_mask.repeat_interleave(repeat_factor, dim=0)
-            
             forward_args = [expanded_last_data, expanded_last_mask, expanded_rest_data, expanded_rest_mask]
             all_outputs = self._run_forward(self.forward_func, forward_args, target)
 
-            if not isinstance(all_outputs, torch.Tensor):
-                all_outputs = torch.tensor(all_outputs, dtype=torch.float, device=device)
-            if all_outputs.dim() == 0:
-                all_outputs = all_outputs.unsqueeze(0)
-            
             all_outputs = all_outputs.view(n_samples, total_features + 1, -1)
             marginal_contributions = all_outputs[:, 1:] - all_outputs[:, :-1]
             feature_masks = feature_masks_expanded[all_permutations]
+
             marginal_contributions = marginal_contributions.unsqueeze(-1).unsqueeze(-1)
             attribution_tensor = (marginal_contributions * feature_masks).sum(dim=(0, 1)) / n_samples
+
+            if normalize:
+                self.original_output = all_outputs[0, -1, :]
+                self.baseline_output = all_outputs[0, 0, :]
+                
+                pred_diff = self.original_output - self.baseline_output
+                attribution_sum = attribution_tensor.sum(dim=(1, 2))
+
+                non_zero_mask = (attribution_sum != 0)
+                scale_factor = torch.ones_like(attribution_sum)
+                scale_factor[non_zero_mask] = pred_diff[non_zero_mask] / attribution_sum[non_zero_mask]
+                scale_factor = scale_factor.view(-1, 1, 1)
+
+                attribution_tensor = attribution_tensor * scale_factor
             return attribution_tensor
 
     def _run_forward(self, forward_func, args, target=None):
@@ -123,6 +133,7 @@ class ShapleyValueSampling(PerturbationAttribution):
 
 class DeltaShapExplainer(BaseExplainer):
     def __init__(self, config, base_model, **kwargs):
+        # import pdb; pdb.set_trace()
         super().__init__(config)
         self.base_model = ScoreDeltaWrapper(base_model)
 
@@ -137,8 +148,6 @@ class DeltaShapExplainer(BaseExplainer):
         orig_cudnn_setting = torch.backends.cudnn.enabled
         torch.backends.cudnn.enabled = False
 
-        # import pdb; pdb.set_trace()
-
         data, mask, _ = input
         last_data, rest_data = data[:, -1, :].unsqueeze(1), data[:, :-1, :]
         last_mask, rest_mask = mask[:, -1, :].unsqueeze(1), mask[:, :-1, :]
@@ -150,8 +159,9 @@ class DeltaShapExplainer(BaseExplainer):
         attribution = self.explainer.attribute(
             last_data,
             baselines=last_baseline,
-            n_samples=25,
             additional_forward_args=(last_mask, rest_data, rest_mask),
+            n_samples=self.config.n_samples,
+            normalize=self.config.additional_args["normalize"],
         )
         score[:, -1, :] = attribution.squeeze(1)
 

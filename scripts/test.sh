@@ -150,11 +150,15 @@ run_main_table() {
     cv=0
     num_ensemble=1
 
-    data_list="mimic3o physionet19"
-    modeltype_list="LSTM SEFT"
-    # modeltype_list="LSTM"
+    data_list="mimic3o"
+    # data_list="physionet19"
+    # modeltype_list="LSTM SEFT"
+    modeltype_list="LSTM"
+    # modeltype_list="SEFT"
     # explainer_list="lime shap kernelshap ig deeplift fo afo fit winit deltashap"
-    explainer_list="deltashap ig deeplift fo afo fit winit lime kernelshap shap"
+    # explainer_list="deltashap ig deeplift fo afo fit winit lime kernelshap shap"
+    # explainer_list="deeplift"
+    explainer_list="deltashap"
     seed_list="0 1 2 3 4"
 
     # for debugging
@@ -170,11 +174,12 @@ run_main_table() {
                 datapath=data/${data}
                 plotpath=plots/${data}
                 for seed in ${seed_list}; do
-                    CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
+                    # CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
+                    CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
                         --eval \
                         --cv ${cv} \
                         --data ${data} \
-                        --testbs 500 \
+                        --testbs 1000 \
                         --explainerseed ${seed} \
                         --datapath ${datapath} \
                         --modeltype ${modeltype} \
@@ -187,8 +192,8 @@ run_main_table() {
                         --logfile ${modeltype}_${data}_${explainer}_${seed} \
                         --plotpath plots/${modeltype}_${data}_${explainer}_${seed} \
                         --top 25 \
-                        --vis False \
-                        2>&1 &
+                        --vis True \
+                        2>&1
                     wait_n
                     i=$((i + 1))
                 done
