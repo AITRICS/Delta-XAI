@@ -2,7 +2,6 @@ train_gen() {
     modeltype=LSTM
     # data_list="mimic3o physionet19"
     data_list="mimic3o"
-    # data_list="physionet19"
     # explainer_list="fit winit"
     explainer_list="winit"
 
