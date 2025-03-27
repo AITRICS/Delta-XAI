@@ -1055,8 +1055,6 @@ class LSTM_VC(TorchModel):
         self, x, age, timesteps=None, ignore_static=False, return_all=False
     ):
         x = x.nan_to_num()
-        # import pdb; pdb.set_trace()
-        # print(f"{x.shape=}")
         if x.shape[1] < self.num_timesteps:  # x shape is B x T x F
             last_timestep = x[:, -1:, :]  # Get last timestep, keeping dims
             num_repeats = self.num_timesteps - x.shape[1]
@@ -1114,9 +1112,6 @@ class LSTM(nn.Module):
     def __init__(self, num_inputs, num_classes):
         super(LSTM, self).__init__()
 
-        print(f"{num_inputs=}")
-        print(f"{num_classes=}")
-
         self.lstm = nn.LSTM(num_inputs, 10, 1, batch_first=True, bidirectional=True)
         self.fc1 = nn.Linear(20, 64)
         self.relu = nn.ReLU()
@@ -1155,8 +1150,6 @@ class PredictWrapper(nn.Module):
 
     def predict(self, *args, **kwargs):
         kwargs['predict_mode'] = True
-        print(f"{args=}")
-        print(f"{kwargs=}")
         return self.forward(*args, **kwargs)
     
     def __getattr__(self, name):

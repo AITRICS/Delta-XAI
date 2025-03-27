@@ -173,6 +173,7 @@ def get_args():
     parser.add_argument("--dataseed", type=int, default=1234, help="random state for data split")
     parser.add_argument("--datapath", type=str, default=None, help="path to data")
     parser.add_argument("--explainerseed", type=int, default=2345, help="random state for explainer")
+    parser.add_argument("--device", type=str, default="cuda", help="Device to run the model on")
 
     # paths
     parser.add_argument("--outpath", type=str, default="./output/", help="path to output files")
@@ -234,6 +235,6 @@ def get_args():
     parser.add_argument("--numensemble", type=int, default=1, help="Number of ensemble models")
 
     parser.add_argument("--vis", type=eval, default=False, help="Visualize explanations")
+    parser.add_argument("--vis_dir", type=str, default="plots", help="Visualize explanations")
     parser.add_argument("--num_vis", type=int, default=10, help="Number of samples to visualize")
-    parser.add_argument("--device", type=str, default="cuda", help="Device to run the model on")
     return parser.parse_args()

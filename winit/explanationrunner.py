@@ -508,6 +508,8 @@ class ExplanationRunner:
                 # Run attribution
                 score = self.explainers[cv].attribute(batch)
 
+                # import pdb; pdb.set_trace()
+
                 end_time = time.time()
                 total_time += end_time - start_time
                 num_batches += 1
@@ -519,28 +521,27 @@ class ExplanationRunner:
                 importance_scores.append(score)
 
                 # # Calculate temporal predictions if visualization is enabled
-                if self.args.get("vis", False) and i == 0:
-                    with torch.no_grad():
-                        values, masks = values[:self.args["num_vis"]], masks[:self.args["num_vis"]]
+                # if self.args.get("vis", False) and i == 0:
+                #     # import pdb; pdb.set_trace()
+                #     with torch.no_grad():
+                #         values, masks = values[:self.args["num_vis"]], masks[:self.args["num_vis"]]
+                #         predictions = self.explainers[cv].explainer.original_output[:self.args["num_vis"]]
+                #         carry_forward_predictions = self.explainers[cv].explainer.baseline_output[:self.args["num_vis"]]
 
-                        predictions = self.explainers[cv].base_model.predict(values, mask=masks)
-                        cf_values, cf_masks = values.clone(), masks.clone()
-                        cf_values[:, -1, :], cf_masks[:, -1, :] = values[:, -2, :], masks[:, -2, :]
-                        carry_forward_predictions = self.explainers[cv].base_model.predict(cf_values, mask=cf_masks)
-
-                    # visualize_temporal_evolution(
-                    #     feature_values=values.cpu().numpy(),
-                    #     masks=masks.cpu().numpy(),
-                    #     predictions=predictions.cpu().numpy(),
-                    #     feature_names=list(FEATURE_MAP.keys()),
-                    # )
-                    visualize_per_sample_attribution(
-                        attributions=score,
-                        predictions=predictions.cpu().numpy(),
-                        carry_forward_predictions=carry_forward_predictions.cpu().numpy(),
-                        mask_test=masks.cpu().numpy(),
-                        feature_names=list(FEATURE_MAP.keys()),
-                    )
+                #     # visualize_temporal_evolution(
+                #     #     feature_values=values.cpu().numpy(),
+                #     #     masks=masks.cpu().numpy(),
+                #     #     predictions=predictions.cpu().numpy(),
+                #     #     feature_names=list(FEATURE_MAP.keys()),
+                #     # )
+                #     visualize_per_sample_attribution(
+                #         attributions=score[:self.args["num_vis"]],
+                #         predictions=predictions.cpu().numpy(),
+                #         carry_forward_predictions=carry_forward_predictions.cpu().numpy(),
+                #         mask_test=masks.cpu().numpy(),
+                #         feature_names=list(FEATURE_MAP.keys()),
+                #         save_dir=self.args["vis_dir"]
+                #     )
 
             importance_scores = np.concatenate(importance_scores, 0)
             all_importance_scores[cv] = importance_scores
@@ -724,7 +725,7 @@ class ExplanationRunner:
                 plotter = BoxPlotter(
                     self.dataset,
                     self.plot_path,
-                    num_to_plot=min(20, len(x_test)),
+                    num_to_plot=min(self.args["num_vis"], len(x_test)),
                     explainer_name=self.get_explainer_name(),
                 )
 
@@ -1062,7 +1063,7 @@ class ExplanationRunner:
                 plotter = BoxPlotter(
                     self.dataset,
                     pathlib.Path(self.plot_path),
-                    num_to_plot=min(10, len(x_test)),
+                    num_to_plot=min(self.args["num_vis"], len(x_test)),
                     explainer_name=self.get_explainer_name(),
                 )
 

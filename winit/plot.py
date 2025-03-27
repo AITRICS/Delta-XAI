@@ -67,6 +67,11 @@ class BoxPlotter:
         new_masks = {cv: safe_transpose(new_masks[cv]) for cv in new_masks}
         importance_masks = {cv: safe_transpose(importance_masks[cv]) for cv in importance_masks}
 
+        # optional: scale importances and predictions by 100 for better visualization
+        importances = {cv: importances[cv] * 100 for cv in importances}
+        orig_preds = {cv: orig_preds[cv] * 100 for cv in orig_preds}
+        new_preds = {cv: new_preds[cv] * 100 for cv in new_preds}
+
         # Set up fonts
         font_path = "scripts/Times New Roman.ttf"
         TITLE_SIZE = 28
@@ -103,7 +108,7 @@ class BoxPlotter:
                     fig, axes = plt.subplots(3, 2, figsize=(15, 14))
 
                     # Main title with Times New Roman font
-                    title_text = f"Sample {i} (Label: {label_val:.0f}, Original Pred: {orig_pred_val:.3f}, Masked Pred: {new_pred_val:.3f})"
+                    title_text = f"Sample {i} (Label: {'Positive' if label_val == 1 else 'Negative'}, Original Prediction: {orig_pred_val:.3f}, Masked Prediction: {new_pred_val:.3f})"
                     fig.suptitle(title_text, fontproperties=times_new_roman_title, y=0.95)
 
                     # Function to add calibrated indices with Times New Roman font
@@ -182,7 +187,7 @@ class BoxPlotter:
                                 if torch.is_tensor(importance_unaggregated[i])
                                 else importance_unaggregated[i]
                             ),
-                            "title": "Feature Importance",
+                            "title": "Feature Attributions",
                             "cmap": "Blues",
                             "pos": (2, 0),
                             "symmetric": False,
@@ -193,7 +198,7 @@ class BoxPlotter:
                                 if torch.is_tensor(importance_masks[cv][i])
                                 else importance_masks[cv][i]
                             ),
-                            "title": "Removed Point",
+                            "title": "Removed Points",
                             "cmap": "gray_r",
                             "pos": (2, 1),
                             "symmetric": False,
@@ -446,54 +451,29 @@ def visualize_per_sample_attribution(
     num_timesteps = attributions.shape[1]
     os.makedirs(save_dir, exist_ok=True)
 
-    # Round all values to 2 decimal places
-    attributions = np.round(100 * attributions, 2)
-    predictions = np.round(100 * predictions, 2)
-    carry_forward_predictions = np.round(100 * carry_forward_predictions, 2)
-
-    # Check dimensions and make sure they're compatible
-    if len(predictions.shape) == 1:
-        predictions = predictions.reshape(-1, 1)
-    if len(carry_forward_predictions.shape) == 1:
-        carry_forward_predictions = carry_forward_predictions.reshape(-1, 1)
-
-    # Transpose mask_test from (B,F,T) to (B,T,F) if needed
-    if torch.is_tensor(mask_test):
-        mask_test = mask_test.cpu().numpy()
-    
-    # Check mask_test shape and transpose if needed
-    if mask_test.shape[1] != num_timesteps:
-        mask_test = np.transpose(mask_test, (0, 2, 1))
+    attributions = 100 * attributions
+    predictions = 100 * predictions
+    carry_forward_predictions = 100 * carry_forward_predictions
 
     # For each sample
     for sample_idx in range(min(batch_size, len(predictions))):
-        # Create sample directory
-        sample_dir = os.path.join(
-            save_dir, f"sample_{sample_idx:03d}"
-        )  # Use 3-digit padding
-        os.makedirs(sample_dir, exist_ok=True)
-
         # Determine which timesteps to visualize
         if visualize_last_timestep:
             timesteps_to_viz = [num_timesteps - 1]  # Just the last timestep
         else:
             timesteps_to_viz = range(1, num_timesteps)  # All timesteps except the first
 
+        # import pdb; pdb.set_trace()
+
         # For selected timesteps
         for t in timesteps_to_viz:
             # Get the prediction values safely
-            pred_val = float(predictions[sample_idx]) if predictions.shape[1] == 1 else float(predictions[sample_idx, 0])
-            cf_val = float(carry_forward_predictions[sample_idx]) if carry_forward_predictions.shape[1] == 1 else float(carry_forward_predictions[sample_idx, 0])
-            
+            orig_pred = predictions[sample_idx]
+            base_pred = carry_forward_predictions[sample_idx]
             curr_attrs = attributions[sample_idx, t, :]
 
-            # values = np.zeros(len(curr_attrs) + 1)
-            values = curr_attrs
-            # feature_names_with_cf = ["Delayed Effect"] + list(feature_names)
-            feature_names_with_cf = list(feature_names)
-
-            order = np.argsort(np.abs(values))
-            active_mask = np.abs(values[order]) >= 0.01
+            order = np.argsort(np.abs(curr_attrs))
+            active_mask = np.abs(curr_attrs[order]) >= 0.01
             order = order[active_mask]
             num_features = len(order)
 
@@ -509,10 +489,9 @@ def visualize_per_sample_attribution(
             plt.figure(figsize=(12, fig_height))
 
             # Plot variables
-            base_value = pred_val
             rng = range(num_features)
-            prev_loc = base_value
-            loc = base_value
+            prev_loc = base_pred
+            loc = base_pred
 
             # Get figure parameters for text positioning
             fig = plt.gcf()
@@ -520,11 +499,11 @@ def visualize_per_sample_attribution(
             renderer = fig.canvas.get_renderer()
             bbox = ax.get_window_extent().transformed(fig.dpi_scale_trans.inverted())
             width = bbox.width
-            xlen = cf_val - base_value
+            xlen = orig_pred - base_pred
             bbox_to_xscale = xlen / width if abs(xlen) > 1e-6 else 1.0
 
             for i, idx in enumerate(order):
-                sval = float(values[idx])  # Convert to float to ensure it's a scalar
+                sval = float(curr_attrs[idx])  # Convert to float to ensure it's a scalar
                 color = "#E9608E" if sval >= 0 else "#4AADDE"
 
                 # Draw vertical line connecting previous bar end to current bar start
@@ -574,7 +553,7 @@ def visualize_per_sample_attribution(
                             f"{sval:+.2f}",
                             ha="left",
                             va="center",
-                            color=color,
+                            color="black",
                             fontsize=12,
                             fontproperties=times_new_roman_label,
                         )
@@ -585,7 +564,7 @@ def visualize_per_sample_attribution(
                             f"{sval:+.2f}",
                             ha="right",
                             va="center",
-                            color=color,
+                            color="black",
                             fontsize=12,
                             fontproperties=times_new_roman_label,
                         )
@@ -596,7 +575,7 @@ def visualize_per_sample_attribution(
 
             # Add special connecting line for base value
             plt.plot(
-                [base_value, base_value],
+                [orig_pred, orig_pred],
                 [rng[-1] - 0.4, rng[-1] + 0.4],
                 color="gray",
                 linestyle="--",
@@ -606,10 +585,7 @@ def visualize_per_sample_attribution(
 
             # Customize plot
             plt.gca().set_yticks(range(num_features))
-            plt.gca().set_yticklabels(
-                [feature_names_with_cf[i] for i in order],
-                fontproperties=times_new_roman_label,
-            )
+            plt.gca().set_yticklabels([feature_names[i] for i in order], fontproperties=times_new_roman_label)
 
             # Set x-axis ticks font
             ax.tick_params(axis="x", labelsize=12)
@@ -620,9 +596,9 @@ def visualize_per_sample_attribution(
             # Bottom label for "Previous"
             ax2 = ax.twiny()
             ax2.set_xlim(ax.get_xlim())
-            ax2.set_xticks([base_value])
+            ax2.set_xticks([base_pred])
             ax2.set_xticklabels(
-                [f"Baseline Input: {base_value:.2f}"], fontproperties=times_new_roman_label
+                [f"Baseline Input: {base_pred:.2f}"], fontproperties=times_new_roman_label
             )
             ax2.xaxis.set_ticks_position("bottom")
             ax2.xaxis.set_label_position("bottom")
@@ -635,9 +611,9 @@ def visualize_per_sample_attribution(
             # Top label for "Current"
             ax3 = ax.twiny()
             ax3.set_xlim(ax.get_xlim())
-            ax3.set_xticks([cf_val])
+            ax3.set_xticks([orig_pred])
             ax3.set_xticklabels(
-                [f"Current Input: {cf_val:.2f}"],
+                [f"Current Input: {orig_pred:.2f}"],
                 fontproperties=times_new_roman_label,
             )
             ax3.xaxis.set_ticks_position("top")
@@ -648,12 +624,10 @@ def visualize_per_sample_attribution(
             ax3.spines["left"].set_visible(False)
             ax3.spines["bottom"].set_visible(False)
 
-            # Add vertical reference lines
+            y_max = (rng[0] + 0.4 - ax.get_ylim()[0]) / (ax.get_ylim()[1] - ax.get_ylim()[0])
+            plt.axvline(base_pred, 0, y_max, color="gray", linestyle="--", linewidth=0.5, zorder=-1)
             plt.axvline(
-                base_value, -1, 1, color="gray", linestyle="--", linewidth=0.5, zorder=-1
-            )
-            plt.axvline(
-                cf_val,
+                orig_pred,
                 0,
                 1,
                 color="gray",
@@ -683,15 +657,15 @@ def visualize_per_sample_attribution(
             # Format title with the last observed time
             title_time = last_observed_time if last_observed_time != -1 else t - 1
             plt.title(
-                f"Score: {base_value:.2f} → {cf_val:.2f} Difference = {cf_val - base_value:+.2f}",
+                f"Score: {base_pred:.2f} → {orig_pred:.2f} (Difference = {orig_pred - base_pred:+.2f})",
                 fontproperties=times_new_roman_title,
             )
 
             # Special filename for last timestep
             if t == num_timesteps - 1:
-                save_path = os.path.join(sample_dir, f"sample_{sample_idx:03d}_last_timestep.png")
+                save_path = os.path.join(save_dir, f"sample_{sample_idx:03d}_last_timestep.png")
             else:
-                save_path = os.path.join(sample_dir, f"sample_{sample_idx:03d}_{t:03d}.png")
+                save_path = os.path.join(save_dir, f"sample_{sample_idx:03d}_{t:03d}.png")
                 
             logging.info(f"Saving plot to: {save_path}")
             plt.savefig(
