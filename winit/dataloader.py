@@ -213,6 +213,7 @@ class Mimic(WinITDataset):
         self.file_name = file_name
 
     def load_data(self, train_ratio=0.8):
+        import pdb; pdb.set_trace()
         with (self.data_path / self.file_name).open("rb") as f:
             data = pickle.load(f)
         feature_size = len(data[0][0])

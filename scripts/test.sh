@@ -79,11 +79,20 @@ run_main_table() {
     seed_list="0 1 2 3 4"
     for explainer in ${explainer_list}; do
         for modeltype in ${modeltype_list}; do
+            if [ "${modeltype}" = "SEFT" ]; then
+                num_max_jobs=1
+            else
+                num_max_jobs=5
+            fi
+
             for data in ${data_list}; do
                 ckptpath=ckpt/${modeltype}/${data}/model.best.pth.tar
                 datapath=data/${data}
                 plotpath=plots/${data}
                 for seed in ${seed_list}; do
+                    wait_n
+                    i=$((i + 1))
+
                     # CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
                     CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
                         --eval \
@@ -103,18 +112,17 @@ run_main_table() {
                         --plotpath plots/${modeltype}_${data}_${explainer}_${seed} \
                         --vis False \
                         2>&1
-                    wait_n
-                    i=$((i + 1))
                 done
             done
         done
     done
 
+    num_max_jobs=5
     data_list="mimic3o physionet19"
     modeltype_list="LSTM SEFT"
-    # explainer_list="lime shap kernelshap ig deeplift fo afo fit winit deltashap"
-    # explainer_list="deltashap ig deeplift fo afo fit winit lime kernelshap shap"
-    explainer_list="deltashap"
+    # explainer_list="lime kernelshap ig deeplift fo afo fit winit deltashap"
+    # explainer_list="deltashap ig deeplift fo afo fit winit lime kernelshap"
+    explainer_list="ig deeplift winit"
     seed_list="0 1 2 3 4"
     for explainer in ${explainer_list}; do
         for modeltype in ${modeltype_list}; do
@@ -123,6 +131,9 @@ run_main_table() {
                 datapath=data/${data}
                 plotpath=plots/${data}
                 for seed in ${seed_list}; do
+                    wait_n
+                    i=$((i + 1))
+
                     # CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
                     CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
                         --eval \
@@ -141,9 +152,187 @@ run_main_table() {
                         --logfile ${modeltype}_${data}_${explainer}_${seed} \
                         --plotpath plots/${modeltype}_${data}_${explainer}_${seed} \
                         --vis False \
-                        2>&1
+                        2>&1 &
+                done
+            done
+        done
+    done
+
+    num_max_jobs=1
+    data_list="mimic3o physionet19"
+    modeltype_list="SEFT"
+    explainer_list="fo fit"
+    seed_list="0 1 2 3 4"
+    for explainer in ${explainer_list}; do
+        if [ "${explainer}" = "fo" ]; then
+            testbs=1000
+        else
+            testbs=400
+        fi
+
+        for modeltype in ${modeltype_list}; do
+            for data in ${data_list}; do
+                ckptpath=ckpt/${modeltype}/${data}/model.best.pth.tar
+                datapath=data/${data}
+                plotpath=plots/${data}
+                for seed in ${seed_list}; do
                     wait_n
                     i=$((i + 1))
+
+                    # CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
+                    CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
+                        --eval \
+                        --cv ${cv} \
+                        --data ${data} \
+                        --testbs ${testbs} \
+                        --explainerseed ${seed} \
+                        --datapath ${datapath} \
+                        --modeltype ${modeltype} \
+                        --numensemble ${num_ensemble} \
+                        --ckptpath ${ckptpath} \
+                        --explainer ${explainer} \
+                        --outpath output/${modeltype}_${data}_${explainer}_${seed} \
+                        --resultfile ${modeltype}_${data}_${explainer}_${seed} \
+                        --logpath logs/${modeltype}_${data}_${explainer}_${seed} \
+                        --logfile ${modeltype}_${data}_${explainer}_${seed} \
+                        --plotpath plots/${modeltype}_${data}_${explainer}_${seed} \
+                        --vis False \
+                        2>&1 &
+                done
+            done
+        done
+    done
+
+    num_max_jobs=1
+    data_list="mimic3o physionet19"
+    modeltype_list="SEFT"
+    explainer_list="fo fit"
+    seed_list="0 1 2 3 4"
+    for explainer in ${explainer_list}; do
+        if [ "${explainer}" = "fo" ]; then
+            testbs=1000
+        else
+            testbs=400
+        fi
+
+        for modeltype in ${modeltype_list}; do
+            for data in ${data_list}; do
+                ckptpath=ckpt/${modeltype}/${data}/model.best.pth.tar
+                datapath=data/${data}
+                plotpath=plots/${data}
+                for seed in ${seed_list}; do
+                    wait_n
+                    i=$((i + 1))
+
+                    # CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
+                    CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
+                        --eval \
+                        --cv ${cv} \
+                        --data ${data} \
+                        --testbs ${testbs} \
+                        --explainerseed ${seed} \
+                        --datapath ${datapath} \
+                        --modeltype ${modeltype} \
+                        --numensemble ${num_ensemble} \
+                        --ckptpath ${ckptpath} \
+                        --explainer ${explainer} \
+                        --outpath output/${modeltype}_${data}_${explainer}_${seed} \
+                        --resultfile ${modeltype}_${data}_${explainer}_${seed} \
+                        --logpath logs/${modeltype}_${data}_${explainer}_${seed} \
+                        --logfile ${modeltype}_${data}_${explainer}_${seed} \
+                        --plotpath plots/${modeltype}_${data}_${explainer}_${seed} \
+                        --vis False \
+                        2>&1 &
+                done
+            done
+        done
+    done
+
+    num_max_jobs=1
+    data_list="mimic3o"
+    modeltype_list="LSTM SEFT"
+    explainer_list="afo"
+    seed_list="0 1 2 3 4"
+    for explainer in ${explainer_list}; do
+        for modeltype in ${modeltype_list}; do
+            if [ "${modeltype}" = "SEFT" ]; then
+                testbs=2000
+            else
+                testbs=20000
+            fi
+
+            for data in ${data_list}; do
+                ckptpath=ckpt/${modeltype}/${data}/model.best.pth.tar
+                datapath=data/${data}
+                plotpath=plots/${data}
+                for seed in ${seed_list}; do
+                    wait_n
+                    i=$((i + 1))
+
+                    # CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
+                    CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
+                        --eval \
+                        --cv ${cv} \
+                        --data ${data} \
+                        --testbs ${testbs} \
+                        --explainerseed ${seed} \
+                        --datapath ${datapath} \
+                        --modeltype ${modeltype} \
+                        --numensemble ${num_ensemble} \
+                        --ckptpath ${ckptpath} \
+                        --explainer ${explainer} \
+                        --outpath output/${modeltype}_${data}_${explainer}_${seed} \
+                        --resultfile ${modeltype}_${data}_${explainer}_${seed} \
+                        --logpath logs/${modeltype}_${data}_${explainer}_${seed} \
+                        --logfile ${modeltype}_${data}_${explainer}_${seed} \
+                        --plotpath plots/${modeltype}_${data}_${explainer}_${seed} \
+                        --vis False \
+                        2>&1 &
+                done
+            done
+        done
+    done
+
+    num_max_jobs=5
+    data_list="mimic3o physionet19"
+    modeltype_list="LSTM SEFT"
+    explainer_list="kernelshap"
+    seed_list="0 1 2 3 4"
+    for explainer in ${explainer_list}; do
+        for modeltype in ${modeltype_list}; do
+            if [ "${modeltype}" = "SEFT" ]; then
+                testbs=2000
+            else
+                testbs=20000
+            fi
+
+            for data in ${data_list}; do
+                ckptpath=ckpt/${modeltype}/${data}/model.best.pth.tar
+                datapath=data/${data}
+                plotpath=plots/${data}
+                for seed in ${seed_list}; do
+                    wait_n
+                    i=$((i + 1))
+
+                    # CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
+                    CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
+                        --eval \
+                        --cv ${cv} \
+                        --data ${data} \
+                        --testbs ${testbs} \
+                        --explainerseed ${seed} \
+                        --datapath ${datapath} \
+                        --modeltype ${modeltype} \
+                        --numensemble ${num_ensemble} \
+                        --ckptpath ${ckptpath} \
+                        --explainer ${explainer} \
+                        --outpath output/${modeltype}_${data}_${explainer}_${seed} \
+                        --resultfile ${modeltype}_${data}_${explainer}_${seed} \
+                        --logpath logs/${modeltype}_${data}_${explainer}_${seed} \
+                        --logfile ${modeltype}_${data}_${explainer}_${seed} \
+                        --plotpath plots/${modeltype}_${data}_${explainer}_${seed} \
+                        --vis False \
+                        2>&1 &
                 done
             done
         done
@@ -347,6 +536,6 @@ num_max_jobs=1
 
 # test_vc_small
 # test_vc
-# run_main_table
-ablation_study
+run_main_table
+# ablation_study
 # vis
