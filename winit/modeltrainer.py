@@ -7,6 +7,7 @@ from typing import Dict
 
 import numpy as np
 import torch
+import torch.nn as nn
 from sklearn.metrics import (
     roc_auc_score,
     recall_score,
@@ -28,10 +29,12 @@ from winit.models import (
     LSTM,
     LSTM_VC,
     EnsembleModel,
+    PredictWrapper,
     # ScoreDeltaModel,
     # ScoreDeltaEnsembleModel,
 )
 from winit.utils import resolve_device
+# from winit.model_utils import PredictWrapper
 
 
 @dataclasses.dataclass(frozen=True)
@@ -68,6 +71,7 @@ class ModelTrainer:
         verbose_eval: int = 10,
         early_stopping: bool = True,
         num_ensemble: int = 10,
+        multi_gpu: bool = True,
     ):
         """
         Constructor
@@ -95,6 +99,8 @@ class ModelTrainer:
                Training metrics is logged at every given verbose_eval epoch.
             early_stopping:
                Whether apply early stopping or not.
+            multi_gpu:
+               Whether to use multiple GPUs for the model.
         """
         self.feature_size = feature_size
         self.num_timesteps = num_timesteps
@@ -107,6 +113,8 @@ class ModelTrainer:
         self.model_type = model_type
         self.model: TorchModel | None = None
         self.num_ensemble = num_ensemble
+        self.multi_gpu = multi_gpu
+        self.log = logging.getLogger(ModelTrainer.__name__)
 
         # if model_type in ["GRU", "LSTM"] or model_type is None:
         if model_type == "GRU" or model_type is None:
@@ -196,7 +204,30 @@ class ModelTrainer:
         self.early_stopping = early_stopping
         self.model_file_name = model_file_name
         # self.model_file_name.parent.mkdir(parents=True, exist_ok=True)
-        self.log = logging.getLogger(ModelTrainer.__name__)
+
+        # If using multi-GPU, determine which GPU to use for this trainer
+        if self.multi_gpu and torch.cuda.device_count() > 1:
+            # Extract device index if device is in format 'cuda:X'
+            if isinstance(device, str) and ':' in device:
+                device_idx = int(device.split(':')[1])
+            else:
+                device_idx = 0
+            
+            # Set the device for this trainer
+            torch.cuda.set_device(device_idx)
+            self.log.info(f"Setting CUDA device to {device_idx}")
+
+    def _init_model(self):
+        """Initialize the model and prepare it for multi-GPU if needed"""
+        # Use the existing PredictWrapper from models.py
+        self.model = self.model.to(self.device)
+        
+        # Wrap with DataParallel if multi_gpu is enabled
+        if self.multi_gpu and torch.cuda.device_count() > 1:
+            gpu_count = torch.cuda.device_count()
+            self.log.info(f"Using {gpu_count} GPUs for model training")
+            self.model = nn.DataParallel(self.model)
+            self.model = PredictWrapper(self.model)
 
     def train_model(
         self,
@@ -229,6 +260,9 @@ class ModelTrainer:
                Use all the timestep for training. Otherwise, only use the last timestep.
 
         """
+        # Initialize model for multi-GPU if needed
+        self._init_model()
+        
         optimizer = torch.optim.Adam(
             self.model.parameters(), lr=lr, weight_decay=weight_decay
         )
@@ -236,7 +270,6 @@ class ModelTrainer:
         valid_results_trend = []
 
         best_auc = 0
-        self.model.to(self.device)
         for epoch in range(num_epochs):
             train_results = self._run_one_epoch(
                 train_loader,
@@ -280,23 +313,15 @@ class ModelTrainer:
         """
         Load the model for the file.
         """
-        # import pdb; pdb.set_trace()
         checkpoint = torch.load(str(self.model_file_name), map_location=self.device)
         self.model.load_state_dict(checkpoint["model_state"])
+        self.model = self.model.to(self.device)
 
-        # for i in range(len(self.model.model_list)):
-        #     checkpoint = torch.load(
-        #         f"ckpt/LSTM_VC/VitalCare/model.dtr.{i}.pth.tar",
-        #         map_location=self.device,
-        #     )
-        #     self.model.model_list[i].load_state_dict(checkpoint["model_state"])
-        #     self.model.model_list[i].to(self.device)
-        #     self.model.model_list[i].eval()
-        #     self.model.load_state_dict(
-        #         torch.load(
-        #             str(self.model_file_name), map_location=torch.device(self.device)
-        #         )["model_state"]
-        #     )
+        # import pdb; pdb.set_trace()
+
+        if self.multi_gpu and torch.cuda.device_count() > 1:
+            self.model = nn.DataParallel(self.model)
+            self.model = PredictWrapper(self.model)
 
     def get_test_results(self, test_loader, use_all_times: bool) -> EpochResult:
         """
@@ -345,6 +370,8 @@ class ModelTrainer:
         for batch in data:
             x, mask, _ = batch
             x, mask = x.to(self.device), mask.to(self.device)
+            
+            # Use forward method which will be parallelized by DataParallel
             logits = self.model(x, mask)
 
             # For binary classification, output is shape [B, 1]
@@ -633,6 +660,7 @@ class ModelTrainerWithCv:
         verbose_eval: int = 10,
         early_stopping: bool = True,
         num_ensemble: int = 10,
+        multi_gpu: bool = True,
     ):
         """
         Constructor
@@ -694,6 +722,7 @@ class ModelTrainerWithCv:
                 verbose_eval,
                 early_stopping,
                 num_ensemble,
+                multi_gpu,
             )
 
     def train_models(

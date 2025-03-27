@@ -1,5 +1,6 @@
 import math
 import abc
+import functools
 import pdb
 
 import numpy as np
@@ -636,8 +637,10 @@ class SeFT(TorchModel):
             nn.LayerNorm(nhid),
             nn.Linear(nhid, self.output_dim),
         )
+        
+        self.sigmoid = nn.Sigmoid()
 
-    def forward(self, input, mask=None, timestep=None, static=None, timesteps=None, ignore_static=False, return_all=False):
+    def forward(self, input, mask=None, timestep=None, static=None, timesteps=None, ignore_static=False, return_all=False, predict_mode=False):
         batch_size, seq_len, _ = input.shape
         device = input.device
 
@@ -728,6 +731,9 @@ class SeFT(TorchModel):
             head_features = attended.sum(dim=2)
             combined_features = head_features.reshape(batch_size, -1)
             output = self.output_net(combined_features)
+
+        if predict_mode:
+            output = self.sigmoid(output)
         return output
 
     def encoding(self, input, mask=None, timestep=None, static=None, timesteps=None, ignore_static=False, return_all=False):
@@ -1049,8 +1055,6 @@ class LSTM_VC(TorchModel):
         self, x, age, timesteps=None, ignore_static=False, return_all=False
     ):
         x = x.nan_to_num()
-        # import pdb; pdb.set_trace()
-        # print(f"{x.shape=}")
         if x.shape[1] < self.num_timesteps:  # x shape is B x T x F
             last_timestep = x[:, -1:, :]  # Get last timestep, keeping dims
             num_repeats = self.num_timesteps - x.shape[1]
@@ -1108,9 +1112,6 @@ class LSTM(nn.Module):
     def __init__(self, num_inputs, num_classes):
         super(LSTM, self).__init__()
 
-        print(f"{num_inputs=}")
-        print(f"{num_classes=}")
-
         self.lstm = nn.LSTM(num_inputs, 10, 1, batch_first=True, bidirectional=True)
         self.fc1 = nn.Linear(20, 64)
         self.relu = nn.ReLU()
@@ -1120,7 +1121,7 @@ class LSTM(nn.Module):
         self.sigmoid = nn.Sigmoid()
         self.num_states = num_classes
 
-    def forward(self, x, mask=None, timestep=None, static=None, timesteps=None, ignore_static=False, return_all=False):
+    def forward(self, x, mask=None, timestep=None, static=None, timesteps=None, ignore_static=False, return_all=False, predict_mode=False):
         h, _ = self.lstm(x)
         h = torch.mean(h, 1)
         output = self.fc1(h)
@@ -1128,7 +1129,40 @@ class LSTM(nn.Module):
         output = self.bn(output)
         output = self.dropout(output)
         output = self.fc2(output)
+        if predict_mode:
+            output = self.sigmoid(output)
         return output
 
     def predict(self, x, mask=None, static=None, timesteps=None, ignore_static=False, return_all=False):
         return self.sigmoid(self.forward(x, mask, static, timesteps, ignore_static, return_all))
+
+
+class PredictWrapper(nn.Module):
+    """
+    Wrapper that makes predict method work with DataParallel by redirecting through forward
+    """
+    def __init__(self, model):
+        super(PredictWrapper, self).__init__()
+        self.model = model
+        
+    def forward(self, *args, **kwargs):
+        return self.model(*args, **kwargs)
+
+    def predict(self, *args, **kwargs):
+        kwargs['predict_mode'] = True
+        return self.forward(*args, **kwargs)
+    
+    def __getattr__(self, name):
+        """
+        Forward attribute access to the wrapped model
+        """
+        try:
+            return super().__getattr__(name)
+        except AttributeError:
+            # If the attribute doesn't exist in the wrapper, try to get it from the model
+            if hasattr(self.model, name):
+                return getattr(self.model, name)
+            elif hasattr(self.model, 'module') and hasattr(getattr(self.model, 'module'), name):
+                return getattr(self.model.module, name)
+            else:
+                raise AttributeError(f"Neither 'PredictWrapper' nor the wrapped model has attribute '{name}'")

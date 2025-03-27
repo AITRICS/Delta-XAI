@@ -104,8 +104,7 @@ def generate_model_data_summaries(results_df, modeltype_list, data_list, explain
     
     # Define metrics
     metrics_config = [
-        "elapsed_time",
-        "avg_masked_count",
+        # "avg_masked_count",
         "AUPD",
         "AUAUCD",
         "AUAPRD",
@@ -113,7 +112,8 @@ def generate_model_data_summaries(results_df, modeltype_list, data_list, explain
         "APPP",
         "AUAUCP",
         "AUAPRP",
-        "AUF1P"
+        "AUF1P",
+        "elapsed_time",
     ]
     
     # Process each model-dataset combination
@@ -141,10 +141,14 @@ def generate_model_data_summaries(results_df, modeltype_list, data_list, explain
                 # If we have data for this explainer, calculate statistics
                 if not explainer_data.empty:
                     for metric in metrics_config:
-                        if metric in explainer_data.columns:
+                        if metric in explainer_data.columns and metric not in ["elapsed_time", "avg_masked_count"]:
                             mean_val = explainer_data[metric].mean()
                             se_val = explainer_data[metric].std(ddof=1) / (len(explainer_data) ** 0.5) if len(explainer_data) > 0 else 0
                             row[metric] = f"{mean_val * 10000:.2f}±{se_val * 10000:.2f}"
+                        elif metric in explainer_data.columns and metric in ["elapsed_time", "avg_masked_count"]:
+                            mean_val = explainer_data[metric].mean()
+                            se_val = explainer_data[metric].std(ddof=1) / (len(explainer_data) ** 0.5) if len(explainer_data) > 0 else 0
+                            row[metric] = f"{mean_val:.2f}±{se_val:.2f}"
                         else:
                             row[metric] = "N/A"
                 else:
@@ -173,7 +177,8 @@ def main():
     # Define parameters
     data_list = ["mimic3o", "physionet19"]
     modeltype_list = ["LSTM", "SEFT"]
-    explainer_list = ["deltashap", "ig", "deeplift", "fo", "afo", "fit", "winit", "lime", "kernelshap", "shap"]
+    # explainer_list = ["deltashap", "ig", "deeplift", "fo", "afo", "fit", "winit", "lime", "kernelshap", "shap"]
+    explainer_list = ["lime", "shap", "kernelshap","ig", "deeplift", "fo", "afo", "fit", "winit", "deltashap"]
     seed_list = ["0", "1", "2", "3", "4"]
     base_path = "../output"
     
