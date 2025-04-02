@@ -279,7 +279,7 @@ class ExplanationRunner:
             )
         config = ExplainerConfig(
             device=self.device,
-            baseline_type=BaselineType.ZERO,
+            baseline_type="zero",
             additional_args=explainer_dict,
         )
         config.last_timestep_only = args["last_timestep_only"]
@@ -296,8 +296,9 @@ class ExplanationRunner:
                     feature_size=config.additional_args["feature_size"],
                     data_name=config.additional_args["data_name"],
                     path=self._get_generator_path(cv),
-                    # counterfactual_strategy=config.baseline_type,
                     counterfactual_strategy="generator",
+                    # counterfactual_strategy="carry_forwrad",
+                    # counterfactual_strategy=config.baseline_type,
                 )
             elif explainer_name == "winit":
                 explainer = WinITExplainer(
@@ -449,6 +450,32 @@ class ExplanationRunner:
             self.dataset.test_loader
         )
 
+    # # TODO: remove below
+    # def run_attributes(self) -> None:
+    #     """
+    #     Run attribution method for the explainer on the test set.
+    #     """
+    #     if self.explainers is None:
+    #         raise RuntimeError(
+    #             "explainer is not initialized. Call get_explainer to initialize."
+    #         )
+
+    #     # import pdb; pdb.set_trace()
+
+    #     # Create a new test loader with batch size 1
+    #     original_test_dataset = self.dataset.test_loader.dataset
+    #     single_batch_loader = torch.utils.data.DataLoader(
+    #         original_test_dataset,
+    #         batch_size=1,
+    #         shuffle=False,  # Maintain original order
+    #         num_workers=self.dataset.test_loader.num_workers,
+    #         pin_memory=getattr(self.dataset.test_loader, 'pin_memory', False)
+    #     )
+        
+    #     self.importances, self.elapsed_times = self._run_attributes_recursive(
+    #         single_batch_loader
+    #     )
+
     def _run_attributes_recursive(
         self, dataloader: DataLoader
     ) -> Dict[int, np.ndarray]:
@@ -514,19 +541,33 @@ class ExplanationRunner:
                 total_time += end_time - start_time
                 num_batches += 1
 
-                # Handle masking if needed (for specific model types)
-                if isinstance(self.explainers[cv].base_model, (mTAND, SeFT)) and masks is not None:
-                    score[masks.cpu() == 0] = float("-inf")
+                # # Handle masking if needed (for specific model types)
+                # if isinstance(self.explainers[cv].base_model, (mTAND, SeFT)) and masks is not None:
+                #     score[masks.cpu() == 0] = float("-inf")
 
                 importance_scores.append(score)
 
-                # # Calculate temporal predictions if visualization is enabled
+                # Calculate temporal predictions if visualization is enabled
                 # if self.args.get("vis", False) and i == 0:
                 #     # import pdb; pdb.set_trace()
                 #     with torch.no_grad():
                 #         values, masks = values[:self.args["num_vis"]], masks[:self.args["num_vis"]]
+                #         carry_forward_values = values.clone()
+                #         carry_forward_values[:, -1, :] = carry_forward_values[:, -2, :]
+
                 #         predictions = self.explainers[cv].explainer.original_output[:self.args["num_vis"]]
                 #         carry_forward_predictions = self.explainers[cv].explainer.baseline_output[:self.args["num_vis"]]
+
+                #     visualize_per_sample_attribution(
+                #         attributions=score[:self.args["num_vis"]],
+                #         predictions=predictions.cpu().numpy(),
+                #         carry_forward_predictions=carry_forward_predictions.cpu().numpy(),
+                #         mask_test=masks.cpu().numpy(),
+                #         inputs=values.cpu().numpy()[:self.args["num_vis"]],
+                #         carry_forward_inputs=carry_forward_values.cpu().numpy()[:self.args["num_vis"]],
+                #         feature_names=list(FEATURE_MAP.keys()),
+                #         save_dir=self.args["vis_dir"]
+                #     )
 
                 #     # visualize_temporal_evolution(
                 #     #     feature_values=values.cpu().numpy(),
@@ -534,14 +575,6 @@ class ExplanationRunner:
                 #     #     predictions=predictions.cpu().numpy(),
                 #     #     feature_names=list(FEATURE_MAP.keys()),
                 #     # )
-                #     visualize_per_sample_attribution(
-                #         attributions=score[:self.args["num_vis"]],
-                #         predictions=predictions.cpu().numpy(),
-                #         carry_forward_predictions=carry_forward_predictions.cpu().numpy(),
-                #         mask_test=masks.cpu().numpy(),
-                #         feature_names=list(FEATURE_MAP.keys()),
-                #         save_dir=self.args["vis_dir"]
-                #     )
 
             importance_scores = np.concatenate(importance_scores, 0)
             all_importance_scores[cv] = importance_scores

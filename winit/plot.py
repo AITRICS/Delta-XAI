@@ -14,7 +14,7 @@ from matplotlib.font_manager import FontProperties
 
 from winit.dataloader import WinITDataset
 from winit.utils import aggregate_scores
-from winit.config import FEATURE_MAP
+from winit.config import FEATURE_MAP, FEATURE_MEAN, FEATURE_STD, FEATURE_INDEX_TO_NAME
 
 
 class BoxPlotter:
@@ -429,12 +429,25 @@ def visualize_per_sample_attribution(
     predictions,
     carry_forward_predictions,
     mask_test,
+    inputs=None,
+    carry_forward_inputs=None,
     feature_names=None,
     save_dir="plots/attributions",
     visualize_last_timestep=True,
 ):
     """
     Visualize attribution scores for prediction differences.
+    
+    Args:
+        attributions: Attribution scores
+        predictions: Model predictions
+        carry_forward_predictions: Baseline predictions
+        mask_test: Masks indicating observed features
+        inputs: Current input values (optional)
+        carry_forward_inputs: Baseline input values (optional)
+        feature_names: Names of features
+        save_dir: Directory to save plots
+        visualize_last_timestep: Whether to visualize only the last timestep
     """
     # Set up fonts
     font_path = "scripts/Times New Roman.ttf"
@@ -463,8 +476,6 @@ def visualize_per_sample_attribution(
         else:
             timesteps_to_viz = range(1, num_timesteps)  # All timesteps except the first
 
-        # import pdb; pdb.set_trace()
-
         # For selected timesteps
         for t in timesteps_to_viz:
             # Get the prediction values safely
@@ -473,7 +484,7 @@ def visualize_per_sample_attribution(
             curr_attrs = attributions[sample_idx, t, :]
 
             order = np.argsort(np.abs(curr_attrs))
-            active_mask = np.abs(curr_attrs[order]) >= 0.01
+            active_mask = np.abs(curr_attrs[order]) > 0
             order = order[active_mask]
             num_features = len(order)
 
@@ -481,11 +492,13 @@ def visualize_per_sample_attribution(
             if num_features == 0:
                 continue
 
-            # Setup plot
-            plt.style.use("default")
+            # Set a maximum figure height to prevent excessively tall figures
+            max_fig_height = 20  # Maximum height in inches
             row_height = 0.5
-            # Set a minimum figure height of 3 and scale based on number of features
-            fig_height = max(3, num_features * row_height * 1.5)
+            base_height = max(3, num_features * row_height)  # Calculate base height
+
+            # Apply scaling but cap at maximum height
+            fig_height = min(base_height * 1.5, max_fig_height)
             plt.figure(figsize=(12, fig_height))
 
             # Plot variables
@@ -529,7 +542,7 @@ def visualize_per_sample_attribution(
 
                 ax.add_patch(rect)
 
-                # Add value label
+                # Add value label (without input values)
                 txt_obj = plt.text(
                     loc + sval / 2,
                     rng[i],
@@ -585,7 +598,44 @@ def visualize_per_sample_attribution(
 
             # Customize plot
             plt.gca().set_yticks(range(num_features))
-            plt.gca().set_yticklabels([feature_names[i] for i in order], fontproperties=times_new_roman_label)
+            
+            # Create enhanced y-tick labels with unnormalized feature values
+            y_tick_labels = []
+
+            for idx in order:  # Only create labels for the features we're actually showing
+                feature_name = feature_names[idx]
+                if inputs is not None and carry_forward_inputs is not None:
+                    # Get normalized values
+                    curr_input_norm = inputs[sample_idx, -1, idx].item()
+                    base_input_norm = carry_forward_inputs[sample_idx, -1, idx].item()
+                    
+                    # Get mean and std for unnormalization
+                    # feature_idx = FEATURE_MAP.get(feature_name, idx)
+                    mean = FEATURE_MEAN[feature_name] if feature_name in FEATURE_MEAN.keys() else 0
+                    std = FEATURE_STD[feature_name] if feature_name in FEATURE_STD.keys() else 1
+                    
+                    # Unnormalize values
+                    curr_input_unnorm = curr_input_norm * std + mean
+                    base_input_unnorm = base_input_norm * std + mean
+                    
+                    # Format based on the specific feature requirements
+                    if "Glascow" in feature_name or feature_name in [
+                        "Hours", "Diastolic Blood Pressure", "Systolic Blood Pressure", 
+                        "Mean Arterial Pressure", "Heart Rate", "Glucose", 
+                        "Oxygen Saturation", "Respiratory Rate", "Capillary Refill Rate"
+                    ]:
+                        # Integer format
+                        feature_name = f"{feature_name} ({int(base_input_unnorm)} → {int(curr_input_unnorm)})"
+                    elif feature_name in ["Height", "Weight", "pH", "Temperature"]:
+                        # 2 decimal places
+                        feature_name = f"{feature_name} ({base_input_unnorm:.2f} → {curr_input_unnorm:.2f})"
+                    else:
+                        # Default to 1 decimal place for any other features
+                        feature_name = f"{feature_name} ({base_input_unnorm:.1f} → {curr_input_unnorm:.1f})"
+                
+                y_tick_labels.append(feature_name)
+            
+            plt.gca().set_yticklabels(y_tick_labels, fontproperties=times_new_roman_label)
 
             # Set x-axis ticks font
             ax.tick_params(axis="x", labelsize=12)
@@ -598,7 +648,7 @@ def visualize_per_sample_attribution(
             ax2.set_xlim(ax.get_xlim())
             ax2.set_xticks([base_pred])
             ax2.set_xticklabels(
-                [f"Baseline Input: {base_pred:.2f}"], fontproperties=times_new_roman_label
+                [f"Base Score: {base_pred:.2f}"], fontproperties=times_new_roman_label
             )
             ax2.xaxis.set_ticks_position("bottom")
             ax2.xaxis.set_label_position("bottom")
@@ -613,7 +663,7 @@ def visualize_per_sample_attribution(
             ax3.set_xlim(ax.get_xlim())
             ax3.set_xticks([orig_pred])
             ax3.set_xticklabels(
-                [f"Current Input: {orig_pred:.2f}"],
+                [f"Current Score: {orig_pred:.2f}"],
                 fontproperties=times_new_roman_label,
             )
             ax3.xaxis.set_ticks_position("top")
@@ -657,7 +707,7 @@ def visualize_per_sample_attribution(
             # Format title with the last observed time
             title_time = last_observed_time if last_observed_time != -1 else t - 1
             plt.title(
-                f"Score: {base_pred:.2f} → {orig_pred:.2f} (Difference = {orig_pred - base_pred:+.2f})",
+                f"Score Evolution: {base_pred:.2f} → {orig_pred:.2f} (Difference = {orig_pred - base_pred:+.2f})",
                 fontproperties=times_new_roman_title,
             )
 

@@ -264,7 +264,7 @@ class WinITExplainer(BaseExplainer):
                             .unsqueeze(0)
                             .repeat(self.num_samples, 1, 1, 1)
                         )
-                        mask_hat_in[:, :, time_past : t + 1, f] = 1  # Values exist
+                        mask_hat_in[:, :, time_past : t + 1, f] = 0  # Values exist
 
                         time_hat_in = (
                             timesteps[:, : t + 1]

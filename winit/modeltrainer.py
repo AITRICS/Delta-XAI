@@ -415,6 +415,13 @@ class ModelTrainer:
             loss_criterion = torch.nn.BCEWithLogitsLoss()
 
         all_labels, all_probs = [], []
+        # import pdb; pdb.set_trace()
+        # Print dataset size
+        # total_samples = 0
+        # for batch in dataloader:
+        #     x, _, _ = batch
+        #     total_samples += x.shape[0]
+        # self.log.info(f"Dataset size: {total_samples} samples")
         for batch in dataloader:
             # Unpack the batch
             x, mask, labels = batch

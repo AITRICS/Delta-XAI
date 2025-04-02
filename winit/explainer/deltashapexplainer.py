@@ -72,20 +72,21 @@ class ShapleyValueSampling(PerturbationAttribution):
             current_tensor = expanded_baseline.clone()
             
             last_mask = additional_forward_args[0]
-            mask_diff = last_mask - torch.zeros_like(last_mask)
             
             expanded_last_mask = torch.zeros_like(last_mask).unsqueeze(0).expand(n_samples, *last_mask.shape)
             cumulative_masks_for_last_mask = torch.zeros((n_samples, total_features + 1, *last_mask.shape), device=device)
             
             current_mask = expanded_last_mask.clone()
             
+            # import pdb; pdb.set_trace()
+
             for pos in range(total_features):
                 feat_indices = all_permutations[:, pos]
                 
                 current_tensor = current_tensor + feature_masks_expanded[feat_indices] * feature_diff.expand_as(current_tensor)
                 cumulative_masks[:, pos + 1] = current_tensor
                 
-                current_mask = current_mask + feature_masks_expanded[feat_indices] * mask_diff.expand_as(current_mask)
+                current_mask = current_mask + feature_masks_expanded[feat_indices] * last_mask.expand_as(current_mask)
                 cumulative_masks_for_last_mask[:, pos + 1] = current_mask
             
             seq_len = baselines.shape[1]
