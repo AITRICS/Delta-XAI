@@ -717,6 +717,42 @@ class KernelShapExplainer(BaseExplainer):
         return "KernelSHAP"
 
 
+class GradientShapExplainer(BaseExplainer):
+    """
+    The explainer for GradientSHAP using zeros as the baseline and the captum
+    implementation. Multiclass case is not implemented.
+    """
+
+    def __init__(self, config: ExplainerConfig):
+        super().__init__(config)
+        self.explainer = None
+
+    def _initialize_explainer(self) -> None:
+        self.explainer = GradientShap(self.base_model.predict, multiply_by_inputs=False)
+
+    def attribute(self, input) -> np.ndarray:
+        self.base_model.zero_grad()
+        self.base_model.eval()
+
+        # Save and restore cudnn enabled
+        orig_cudnn_setting = torch.backends.cudnn.enabled
+        torch.backends.cudnn.enabled = False
+
+        x, mask, _ = input
+        x = x.to(self.device)
+        score = self.explainer.attribute(
+            x,
+            baselines=torch.cat([0 * x, 1 * x]),
+            additional_forward_args=(mask,),
+        )
+
+        torch.backends.cudnn.enabled = orig_cudnn_setting
+        return score.detach().cpu().numpy()
+
+    def _get_base_name(self) -> str:
+        return "KernelSHAP"
+
+
 class DeepLiftShapExplainer(BaseExplainer):
     """
     The explainer for DeepLiftSHAP using zeros as the baseline and the captum
@@ -765,42 +801,42 @@ class DeepLiftShapExplainer(BaseExplainer):
         return "DeepLiftSHAP"
 
 
-class GradientShapExplainer(BaseExplainer):
-    """
-    The explainer for GradientSHAP using zeros as the baseline and the captum
-    implementation. Multiclass case is not implemented.
-    """
+# class GradientShapExplainer(BaseExplainer):
+#     """
+#     The explainer for GradientSHAP using zeros as the baseline and the captum
+#     implementation. Multiclass case is not implemented.
+#     """
 
-    def __init__(self, config: ExplainerConfig):
-        super().__init__(config)
-        self.explainer = None
+#     def __init__(self, config: ExplainerConfig):
+#         super().__init__(config)
+#         self.explainer = None
 
-    def _initialize_explainer(self) -> None:
-        self.explainer = GradientShap(self.base_model.predict)
+#     def _initialize_explainer(self) -> None:
+#         self.explainer = GradientShap(self.base_model.predict)
 
-    def attribute(self, input) -> np.ndarray:
-        self.base_model.zero_grad()
-        self.base_model.eval()
+#     def attribute(self, input) -> np.ndarray:
+#         self.base_model.zero_grad()
+#         self.base_model.eval()
 
-        # Save and restore cudnn enabled
-        orig_cudnn_setting = torch.backends.cudnn.enabled
-        torch.backends.cudnn.enabled = False
+#         # Save and restore cudnn enabled
+#         orig_cudnn_setting = torch.backends.cudnn.enabled
+#         torch.backends.cudnn.enabled = False
 
-        x, mask, _ = input
-        x = x.to(self.device)
-        assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
-        baseline = self.create_baseline(x)
-        score = self.explainer.attribute(
-            x,
-            # n_samples=10,
-            baselines=baseline,
-            additional_forward_args=(mask,),
-        )
-        torch.backends.cudnn.enabled = orig_cudnn_setting
-        return score.detach().cpu().numpy()
+#         x, mask, _ = input
+#         x = x.to(self.device)
+#         assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
+#         baseline = self.create_baseline(x)
+#         score = self.explainer.attribute(
+#             x,
+#             # n_samples=10,
+#             baselines=baseline,
+#             additional_forward_args=(mask,),
+#         )
+#         torch.backends.cudnn.enabled = orig_cudnn_setting
+#         return score.detach().cpu().numpy()
 
-    def _get_base_name(self) -> str:
-        return "GradientSHAP"
+#     def _get_base_name(self) -> str:
+#         return "GradientSHAP"
 
 
 class IGExplainer(BaseExplainer):

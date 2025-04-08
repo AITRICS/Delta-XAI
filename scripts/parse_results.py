@@ -38,6 +38,7 @@ def parse_results(file_info_list: List[Tuple[str, str, str, str, str]]) -> pd.Da
         'LIME': 'lime',
         'SHAP': 'shap',
         'KERNELSHAP': 'kernelshap',
+        'GRADIENTSHAP': 'gradientshap',
         'IG': 'ig',
         'DEEPLIFT': 'deeplift',
         'FO': 'fo',
@@ -94,6 +95,7 @@ def generate_model_data_summaries(results_df, modeltype_list, data_list, explain
         "lime": "LIME",
         # "shap": "SHAP",
         "kernelshap": "KernelSHAP",
+        "gradientshap": "GradientSHAP",
         "ig": "IG",
         "deeplift": "DeepLIFT",
         "fo": "FO",
@@ -180,7 +182,7 @@ def main():
     # Define parameters
     data_list = ["mimic3o", "physionet19"]
     modeltype_list = ["LSTM", "SEFT"]
-    explainer_list = ["deltashap", "ig", "deeplift", "fo", "afo", "fit", "winit", "lime", "kernelshap"]
+    explainer_list = ["deltashap", "ig", "deeplift", "fo", "afo", "fit", "winit", "lime", "kernelshap", "gradientshap"]
     # explainer_list = ["lime", "shap", "kernelshap","ig", "deeplift", "fo", "afo", "fit", "winit", "deltashap"]
     seed_list = ["0", "1", "2", "3", "4"]
     base_path = "../output"

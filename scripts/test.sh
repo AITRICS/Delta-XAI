@@ -169,19 +169,62 @@ run_main_table() {
     #     done
     # done
 
-    num_max_jobs=5
-    data_list="mimic3o physionet19"
-    modeltype_list="LSTM"
-    explainer_list="fit"
-    seed_list="0 1 2 3 4"
-    for explainer in ${explainer_list}; do
-        if [ "${explainer}" = "fo" ]; then
-            testbs=1000
-        else
-            testbs=400
-        fi
+    # num_max_jobs=5
+    # data_list="mimic3o physionet19"
+    # modeltype_list="LSTM"
+    # explainer_list="fit"
+    # seed_list="0 1 2 3 4"
+    # for explainer in ${explainer_list}; do
+    #     if [ "${explainer}" = "fo" ]; then
+    #         testbs=1000
+    #     else
+    #         testbs=400
+    #     fi
 
+    #     for modeltype in ${modeltype_list}; do
+    #         for data in ${data_list}; do
+    #             ckptpath=ckpt/${modeltype}/${data}/model.best.pth.tar
+    #             datapath=data/${data}
+    #             plotpath=plots/${data}
+    #             for seed in ${seed_list}; do
+    #                 wait_n
+    #                 i=$((i + 1))
+
+    #                 # CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
+    #                 CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
+    #                     --eval \
+    #                     --cv ${cv} \
+    #                     --data ${data} \
+    #                     --testbs ${testbs} \
+    #                     --explainerseed ${seed} \
+    #                     --datapath ${datapath} \
+    #                     --modeltype ${modeltype} \
+    #                     --numensemble ${num_ensemble} \
+    #                     --ckptpath ${ckptpath} \
+    #                     --explainer ${explainer} \
+    #                     --outpath output/${modeltype}_${data}_${explainer}_${seed} \
+    #                     --resultfile ${modeltype}_${data}_${explainer}_${seed} \
+    #                     --logpath logs/${modeltype}_${data}_${explainer}_${seed} \
+    #                     --logfile ${modeltype}_${data}_${explainer}_${seed} \
+    #                     --plotpath plots/${modeltype}_${data}_${explainer}_${seed} \
+    #                     --vis False \
+    #                     2>&1 &
+    #             done
+    #         done
+    #     done
+    # done
+
+    num_max_jobs=5
+    # data_list="mimic3o physionet19"
+    data_list="physionet19"
+    modeltype_list="LSTM"
+    explainer_list="gradientshap"
+    seed_list="0 1 2 3 4"
+
+    for explainer in ${explainer_list}; do
         for modeltype in ${modeltype_list}; do
+            testbs=10000
+
             for data in ${data_list}; do
                 ckptpath=ckpt/${modeltype}/${data}/model.best.pth.tar
                 datapath=data/${data}
@@ -208,53 +251,7 @@ run_main_table() {
                         --logfile ${modeltype}_${data}_${explainer}_${seed} \
                         --plotpath plots/${modeltype}_${data}_${explainer}_${seed} \
                         --vis False \
-                        2>&1 &
-                done
-            done
-        done
-    done
-
-    num_max_jobs=5
-    data_list="mimic3o physionet19"
-    modeltype_list="LSTM"
-    explainer_list="kernelshap"
-    seed_list="0 1 2 3 4"
-
-    for explainer in ${explainer_list}; do
-        for modeltype in ${modeltype_list}; do
-            if [ "${modeltype}" = "SEFT" ]; then
-                testbs=250
-            else
-                testbs=10000
-            fi
-
-            for data in ${data_list}; do
-                ckptpath=ckpt/${modeltype}/${data}/model.best.pth.tar
-                datapath=data/${data}
-                plotpath=plots/${data}
-                for seed in ${seed_list}; do
-                    wait_n
-                    i=$((i + 1))
-
-                    # CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
-                    CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
-                        --eval \
-                        --cv ${cv} \
-                        --data ${data} \
-                        --testbs ${testbs} \
-                        --explainerseed ${seed} \
-                        --datapath ${datapath} \
-                        --modeltype ${modeltype} \
-                        --numensemble ${num_ensemble} \
-                        --ckptpath ${ckptpath} \
-                        --explainer ${explainer} \
-                        --outpath output/${modeltype}_${data}_${explainer}_${seed} \
-                        --resultfile ${modeltype}_${data}_${explainer}_${seed} \
-                        --logpath logs/${modeltype}_${data}_${explainer}_${seed} \
-                        --logfile ${modeltype}_${data}_${explainer}_${seed} \
-                        --plotpath plots/${modeltype}_${data}_${explainer}_${seed} \
-                        --vis False \
-                        2>&1 &
+                        2>&1
                 done
             done
         done

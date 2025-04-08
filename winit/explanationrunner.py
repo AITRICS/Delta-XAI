@@ -450,31 +450,31 @@ class ExplanationRunner:
             self.dataset.test_loader
         )
 
-    # # TODO: remove below
-    # def run_attributes(self) -> None:
-    #     """
-    #     Run attribution method for the explainer on the test set.
-    #     """
-    #     if self.explainers is None:
-    #         raise RuntimeError(
-    #             "explainer is not initialized. Call get_explainer to initialize."
-    #         )
+    # TODO: remove below
+    def run_attributes(self) -> None:
+        """
+        Run attribution method for the explainer on the test set.
+        """
+        if self.explainers is None:
+            raise RuntimeError(
+                "explainer is not initialized. Call get_explainer to initialize."
+            )
 
-    #     # import pdb; pdb.set_trace()
+        # import pdb; pdb.set_trace()
 
-    #     # Create a new test loader with batch size 1
-    #     original_test_dataset = self.dataset.test_loader.dataset
-    #     single_batch_loader = torch.utils.data.DataLoader(
-    #         original_test_dataset,
-    #         batch_size=1,
-    #         shuffle=False,  # Maintain original order
-    #         num_workers=self.dataset.test_loader.num_workers,
-    #         pin_memory=getattr(self.dataset.test_loader, 'pin_memory', False)
-    #     )
+        # Create a new test loader with batch size 1
+        original_test_dataset = self.dataset.test_loader.dataset
+        single_batch_loader = torch.utils.data.DataLoader(
+            original_test_dataset,
+            batch_size=1,
+            shuffle=False,  # Maintain original order
+            num_workers=self.dataset.test_loader.num_workers,
+            pin_memory=getattr(self.dataset.test_loader, 'pin_memory', False)
+        )
         
-    #     self.importances, self.elapsed_times = self._run_attributes_recursive(
-    #         single_batch_loader
-    #     )
+        self.importances, self.elapsed_times = self._run_attributes_recursive(
+            single_batch_loader
+        )
 
     def _run_attributes_recursive(
         self, dataloader: DataLoader
