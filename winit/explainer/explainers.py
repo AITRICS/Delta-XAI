@@ -15,7 +15,6 @@ from captum.attr import (
     Attribution,
     Lime,
     ShapleyValueSampling,
-    # KernelShap,
     DeepLiftShap,
     GradientShap,
     IntegratedGradients,
@@ -31,6 +30,7 @@ from winit.utils import resolve_device
 class BaselineType(Enum):
     ZERO = "zero"
     CARRY_FORWARD = "carry_forward"
+    TIME_DELTA = "time_delta"
 
 
 @dataclass
@@ -54,9 +54,15 @@ class BaseExplainer(abc.ABC):
         self.config = config
         self.explainer: Optional[Attribution] = None
 
-    def create_baseline(self, x) -> torch.Tensor:
+    def create_baseline(self, x, time_delta=1) -> torch.Tensor:
+        # import pdb; pdb.set_trace()
         if self.config.baseline_type == BaselineType.ZERO:
             baseline = torch.zeros_like(x)
+        elif self.config.baseline_type == BaselineType.TIME_DELTA:
+            # import pdb; pdb.set_trace()
+            baseline = x.clone()
+            baseline[:, :-time_delta, :] = x[:, :-time_delta, :]
+            baseline[:, -time_delta:, :] = x[:, -time_delta-1:-1, :]
         else:
             baseline = x.clone()
             baseline[:, 1:, :] = x[:, :-1, :]
@@ -96,7 +102,9 @@ class BaseExplainer(abc.ABC):
 
     def get_name(self) -> str:
         """Return the full name of the explainer, including baseline type"""
-        return self._get_base_name()
+        base_name = self._get_base_name()
+        baseline_suffix = f"_{self.config.baseline_type.value}" if self.config.baseline_type else ""
+        return f"{base_name}{baseline_suffix}"
 
     def train_generators(
         self, train_loader, valid_loader, num_epochs=300
@@ -740,9 +748,11 @@ class GradientShapExplainer(BaseExplainer):
 
         x, mask, _ = input
         x = x.to(self.device)
+        baseline = self.create_baseline(x)
         score = self.explainer.attribute(
             x,
-            baselines=torch.cat([0 * x, 1 * x]),
+            # baselines=torch.cat([0 * x, 1 * x]),
+            baselines=baseline,
             additional_forward_args=(mask,),
         )
 
@@ -750,7 +760,7 @@ class GradientShapExplainer(BaseExplainer):
         return score.detach().cpu().numpy()
 
     def _get_base_name(self) -> str:
-        return "KernelSHAP"
+        return "GradientSHAP"
 
 
 class DeepLiftShapExplainer(BaseExplainer):
@@ -853,6 +863,8 @@ class IGExplainer(BaseExplainer):
         x, mask, _ = input
         baseline = self.create_baseline(x)
 
+        # import pdb; pdb.set_trace()
+
         # Add memory optimization parameters
         score = self.explainer.attribute(
             x,
@@ -866,6 +878,12 @@ class IGExplainer(BaseExplainer):
 
     def _get_base_name(self) -> str:
         return "IG"
+        
+    def get_name(self) -> str:
+        """Return the full name of the explainer, including baseline type"""
+        base_name = self._get_base_name()
+        baseline_suffix = f"_{self.config.baseline_type.value}" if self.config.baseline_type else ""
+        return f"{base_name}{baseline_suffix}"
 
 
 class DeepLiftExplainer(BaseExplainer):
