@@ -17,3 +17,5 @@ dynamask/winit_paper_results/
 *.png
 *.gz
 .idea/
+checkpoints/
+lightning_logs/

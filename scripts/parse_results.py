@@ -221,7 +221,7 @@ def generate_model_data_summaries(results_df, modeltype_list, data_list, explain
     # Define metrics to include in the summary
     metrics_config = [
         "AUPD", "AUAUCD", "AUAPRD", "AUF1D",
-        "APPP", "AUAUCP", "AUAPRP", "AUF1P",
+        "AUPP", "AUAUCP", "AUAPRP", "AUF1P",
         "elapsed_time"
     ]
     
@@ -676,7 +676,7 @@ if __name__ == "__main__":
 #     # Define metrics to analyze
 #     metrics_list = [
 #         "AUPD", "AUAUCD", "AUAPRD", "AUF1D",
-#         "APPP", "AUAUCP", "AUAPRP", "AUF1P",
+#         "AUPP", "AUAUCP", "AUAPRP", "AUF1P",
 #         "Wall-Clock Time"
 #     ]
     
