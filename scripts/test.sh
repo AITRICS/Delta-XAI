@@ -10,7 +10,8 @@ run_main_table() {
     # explainer_dataset_pairs="TIMING:mimic3o DeltaSHAP:physionet19 GradSHAP:mimic3o GradSHAP:physionet19"
     # explainer_dataset_pairs="NashIG:mimic3o NashIG:physionet19"
     # explainer_dataset_pairs="GT:mimic3o GT:physionet19 TIMING:mimic3o TIMING:physionet19 IG:mimic3o IG:physionet19 DeepLIFT:mimic3o DeepLIFT:physionet19"
-    explainer_dataset_pairs="GT:mimic3o GT:physionet19"
+    # explainer_dataset_pairs="GT:mimic3o GT:physionet19"
+    explainer_dataset_pairs="TIMING:mimic3o TIMING:physionet19"
     num_max_jobs=8
     
     for pair in ${explainer_dataset_pairs}; do
@@ -289,6 +290,6 @@ NUM_GPUS=${#GPUS[@]}
 i=1
 num_max_jobs=5
 
-# run_main_table
+run_main_table
 # ablation_study
-vis
+# vis
