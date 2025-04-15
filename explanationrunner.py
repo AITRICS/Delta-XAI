@@ -308,6 +308,9 @@ class ExplanationRunner:
                 explainer = ExplainerClass(
                     config, self.model_trainers.model_trainers[cv].model
                 )
+            elif explainer_name == "GT":
+                config.top = args["top"]
+                explainer = ExplainerClass(config)
             else:
                 explainer = ExplainerClass(config)
 
@@ -1212,35 +1215,33 @@ class ExplanationRunner:
             explainer_name=self.get_explainer_name(),
         )
 
-        orig_preds = {}
-        for cv in self.dataset.cv_to_use():
-            with torch.no_grad():
-                sample_importances = self.importances[cv][: len(x_test)]
+        # orig_preds = {}
+        # for cv in self.dataset.cv_to_use():
+        #     with torch.no_grad():
+        #         sample_importances = self.importances[cv][: len(x_test)]
 
-                self.explainers[cv].set_model(
-                    self.model_trainers.model_trainers[cv].model
-                )
-                batch = [x_test, mask_test, y_test]
-                self.explainers[cv].attribute(batch)
+        #         self.explainers[cv].set_model(
+        #             self.model_trainers.model_trainers[cv].model
+        #         )
+        #         batch = [x_test, mask_test, y_test]
+        #         self.explainers[cv].attribute(batch)
 
-                predictions = self.explainers[cv].explainer.original_output
-                carry_forward_predictions = self.explainers[
-                    cv
-                ].explainer.baseline_output
+        #         predictions = self.explainers[cv].explainer.original_output
+        #         carry_forward_predictions = self.explainers[cv].explainer.baseline_output
 
-                carry_forward_values = x_test.clone()
-                carry_forward_values[:, -1, :] = carry_forward_values[:, -2, :]
+        #         carry_forward_values = x_test.clone()
+        #         carry_forward_values[:, -1, :] = carry_forward_values[:, -2, :]
 
-                visualize_per_sample_attribution(
-                    attributions=sample_importances,
-                    predictions=predictions.cpu().numpy(),
-                    carry_forward_predictions=carry_forward_predictions.cpu().numpy(),
-                    mask_test=mask_test.cpu().numpy(),
-                    inputs=x_test.cpu().numpy(),
-                    carry_forward_inputs=carry_forward_values.cpu().numpy(),
-                    feature_names=list(FEATURE_MAP.keys()),
-                    save_dir=self.out_path / "visualizations",
-                )
+        #         visualize_per_sample_attribution(
+        #             attributions=sample_importances,
+        #             predictions=predictions.cpu().numpy(),
+        #             carry_forward_predictions=carry_forward_predictions.cpu().numpy(),
+        #             mask_test=mask_test.cpu().numpy(),
+        #             inputs=x_test.cpu().numpy(),
+        #             carry_forward_inputs=carry_forward_values.cpu().numpy(),
+        #             feature_names=list(FEATURE_MAP.keys()),
+        #             save_dir=self.out_path / "visualizations",
+        #         )
 
         # Check for masked data visualizations
         if hasattr(self, "masked_data") and self.masked_data is not None:

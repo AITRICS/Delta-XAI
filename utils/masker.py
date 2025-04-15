@@ -113,7 +113,9 @@ class Masker:
                 if self.instance_wise and self.p_percent is not None:
                     max_to_mask = np.ceil(self.p_percent * num_observed_all).astype(int)
                 else:
-                    max_to_mask = np.ceil(0.01 * self.top * num_observed_all).astype(int)
+                    max_to_mask = np.ceil(0.01 * self.top * num_observed_all).astype(
+                        int
+                    )
                 max_to_mask = min(max_to_mask, len(valid_scores))
 
                 if self.select_top:
@@ -122,9 +124,14 @@ class Masker:
                 else:
                     sorted_indices = np.argsort(valid_scores)
                     if self.instance_wise:
-                        max_to_mask = np.ceil(self.p_percent * num_observed_all).astype(int)
+                        max_to_mask = np.ceil(self.p_percent * num_observed_all).astype(
+                            int
+                        )
                     else:
-                        max_to_mask = np.ceil(0.01 * self.top * num_observed_all + (flattened_scores.shape[1] - num_observed_all)).astype(int)
+                        max_to_mask = np.ceil(
+                            0.01 * self.top * num_observed_all
+                            + (flattened_scores.shape[1] - num_observed_all)
+                        ).astype(int)
                     max_to_mask = min(max_to_mask, len(valid_scores))
                     to_mask_indices = valid_indices[sorted_indices[:max_to_mask]]
 

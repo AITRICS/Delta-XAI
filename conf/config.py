@@ -9,8 +9,6 @@ import logging
 import pathlib
 from datetime import datetime
 from typing import Dict, Any, List
-import numpy as np
-import pandas as pd
 
 from data.dataloader import (
     Mimic,

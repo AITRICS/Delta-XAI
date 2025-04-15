@@ -5,11 +5,6 @@ from explainer.base import BaseExplainer, ExplainerConfig, BaselineType
 
 
 class FO(BaseExplainer):
-    """
-    The explainer for feature occlusion. The implementation is simplified from the FIT repository.
-    https://github.com/sanatonek/time_series_explainability/blob/master/TSX/explainers.py
-    """
-
     def __init__(self, config: ExplainerConfig):
         super().__init__(config)
         self.explainer = None
@@ -32,7 +27,6 @@ class FO(BaseExplainer):
         )
         
         for t in range(t_len):
-            # Fixed order of arguments: x, mask, delta, static, timesteps
             p_y_t = self.base_model.predict(
                 x[:, : t + 1, :],
                 mask[:, : t + 1, :],
@@ -64,4 +58,4 @@ class FO(BaseExplainer):
         return score
 
     def _get_base_name(self) -> str:
-        return "FO" 
+        return "FO"

@@ -20,7 +20,7 @@ def find_result_files(base_path: str, data_list: List[str], modeltype_list: List
                 for seed in seed_list:
                     # Try different possible file paths and extensions
                     # First, look for exact matches
-                    base_file_path = f"{base_path}/{modeltype}_{dataset}_{explainer}_{seed}/{dataset}/{modeltype}_{dataset}_{explainer}_{seed}"
+                    base_file_path = f"{base_path}/{modeltype}_{dataset}_{explainer}_{seed}/{dataset}/"
                     paths_to_check = [
                         base_file_path,                  # No extension
                         f"{base_file_path}.csv",         # .csv extension
@@ -298,17 +298,55 @@ def generate_model_data_summaries(results_df, modeltype_list, data_list, explain
             summary_df.to_csv(filename, index=False)
             print(f"Saved summary to {filename}")
 
+# def main():
+#     # Define parameters
+#     data_list = ["mimic3o", "physionet19"]
+#     # modeltype_list = ["LSTM", "SEFT"]
+#     modeltype_list = ["LSTM"]
+#     # explainer_list = ["deltashap", "ig", "deeplift", "fo", "afo", "fit", "winit", "lime", "kernelshap", "gradientshap"]
+#     explainer_list = ["deltashap", "ig", "deeplift", "gradientshap", "timing"]
+#     # explainer_list = ["deltashap", "ig", "deeplift", "fo", "afo", "fit", "winit", "lime", "gradientshap", "timing"]
+#     # explainer_list = ["lime", "shap", "kernelshap","ig", "deeplift", "fo", "afo", "fit", "winit", "deltashap"]
+#     seed_list = ["0", "1", "2", "3", "4"]
+#     base_path = "../output/neurips"
+    
+#     try:
+#         print(f"Finding result files in {base_path}...")
+#         file_info_list = find_result_files(base_path, data_list, modeltype_list, explainer_list, seed_list)
+        
+#         if not file_info_list:
+#             print("No result files found. Check the paths and file naming pattern.")
+#             return
+        
+#         print(f"Found {len(file_info_list)} result files")
+        
+#         results_df = parse_results(file_info_list)
+        
+#         if results_df.empty:
+#             print("No results could be parsed from the files.")
+#             return
+        
+#         # Generate summaries for each model-dataset combination
+#         generate_model_data_summaries(results_df, modeltype_list, data_list, explainer_list)
+    
+#     except Exception as e:
+#         print(f"Error in main execution: {str(e)}")
+#         import traceback
+#         traceback.print_exc()
+
+# if __name__ == "__main__":
+#     main()
+
+
+
 def main():
     # Define parameters
     data_list = ["mimic3o", "physionet19"]
-    # modeltype_list = ["LSTM", "SEFT"]
     modeltype_list = ["LSTM"]
-    # explainer_list = ["deltashap", "ig", "deeplift", "fo", "afo", "fit", "winit", "lime", "kernelshap", "gradientshap"]
-    explainer_list = ["deltashap", "ig", "deeplift", "gradientshap", "timing"]
-    # explainer_list = ["deltashap", "ig", "deeplift", "fo", "afo", "fit", "winit", "lime", "gradientshap", "timing"]
-    # explainer_list = ["lime", "shap", "kernelshap","ig", "deeplift", "fo", "afo", "fit", "winit", "deltashap"]
-    seed_list = ["0", "1", "2", "3", "4"]
-    base_path = "../output/neurips"
+    explainer_list = ["GT", "IG", "DeepLIFT", "TIMING"]
+    # seed_list = ["0", "1", "2", "3", "4"]
+    seed_list = ["0"]
+    base_path = "../output"
     
     try:
         print(f"Finding result files in {base_path}...")
@@ -336,7 +374,6 @@ def main():
 
 if __name__ == "__main__":
     main()
-
 
 
 

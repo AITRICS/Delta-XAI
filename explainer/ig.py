@@ -1,8 +1,7 @@
 import numpy as np
-import torch
 from captum.attr import IntegratedGradients
 
-from explainer.base import BaseExplainer, ExplainerConfig
+from explainer.base import BaseExplainer
 
 
 class IG(BaseExplainer):
