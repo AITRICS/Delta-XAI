@@ -560,38 +560,17 @@ class Params:
 
     def get_maskers(self, explainer: BaseExplainer) -> List[Masker]:
         maskers = []
-        seed = self.argdict["maskseed"]
         absolutize = not isinstance(explainer, (WinIT, FIT))
         num_last_timesteps = self.argdict["num_last_timesteps"]
 
-        for drop, aggregate_method in itertools.product(
-            self.argdict["drop"], self.argdict["aggregate"]
-        ):
-            if drop == "bal":
-                mask_methods = ["std"]
-                top = self.argdict["top"]
-                balanced = True
-            elif drop == "local":
-                mask_methods = self.argdict["mask"]
-                top = self.argdict["top"]
-                balanced = False
-            else:
-                mask_methods = self.argdict["mask"]
-                top = self.argdict["toppc"]
-                balanced = False
-
-            for mask_method in mask_methods:
-                maskers.append(
-                    Masker(
-                        mask_method,
-                        top,
-                        balanced,
-                        seed,
-                        absolutize,
-                        aggregate_method,
-                        num_last_timesteps=num_last_timesteps,
-                    )
-                )
+        top = self.argdict["top"]
+        maskers.append(
+            Masker(
+                top,
+                absolutize,
+                num_last_timesteps,
+            )
+        )
         return maskers
 
 
@@ -623,6 +602,7 @@ def get_args():
         "--device", type=str, default="cuda", help="Device to run the model on"
     )
 
+
     # paths
     parser.add_argument(
         "--outpath", type=str, default="./output/", help="path to output files"
@@ -633,6 +613,10 @@ def get_args():
         default="./ckpt/",
         help="path to model and generator files",
     )
+    parser.add_argument(
+        "--numensemble", type=int, default=1, help="Number of ensemble models"
+    )
+
     parser.add_argument(
         "--resultfile", type=str, default="results.csv", help="result csv file name"
     )
@@ -648,9 +632,6 @@ def get_args():
     )
     parser.add_argument(
         "--eval", action="store_true", help="run feature importance evalation"
-    )
-    parser.add_argument(
-        "--drop", type=str, nargs="+", default=["local"], help="drop features"
     )
     parser.add_argument(
         "--cum",
@@ -754,9 +735,6 @@ def get_args():
         default=-1,
         help="Number of samples in generating masked features in WinIT",
     )
-    parser.add_argument(
-        "--top_p", type=float, default=0.2, help="Top p for masked features in WinIT"
-    )
 
     # DeltaSHAP args
     parser.add_argument(
@@ -798,18 +776,8 @@ def get_args():
         default=1,
         help="Number of last timesteps to mask",
     )
-    parser.add_argument(
-        "--aggregate",
-        type=str,
-        nargs="+",
-        default=["mean"],
-        choices=["mean", "max", "absmax"],
-        help="Aggregating methods for observations over windows.",
-    )
-    parser.add_argument(
-        "--numensemble", type=int, default=1, help="Number of ensemble models"
-    )
 
+    # visualization args
     parser.add_argument(
         "--vis", type=eval, default=False, help="Visualize explanations"
     )

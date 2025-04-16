@@ -24,6 +24,8 @@ class IG(BaseExplainer):
             additional_forward_args=(mask,),
         )
 
+        # import pdb; pdb.set_trace()
+
         self.cleanup_attribution()
         return score.detach().cpu().numpy()
 

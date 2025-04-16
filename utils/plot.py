@@ -36,7 +36,6 @@ class BoxPlotter:
     def plot_combined_visualization(
         self,
         importances: Dict[int, np.ndarray],
-        aggregate_method: str,
         x_test: np.ndarray,
         mask_test: np.ndarray,
         new_xs: Dict[int, np.ndarray],
@@ -89,10 +88,6 @@ class BoxPlotter:
         # Use self.plot_path directly as it's set from the command line argument
         base_path = pathlib.Path(str(self.plot_path))  # Convert to Path object
         for cv, importance_unaggregated in importances.items():
-            importance_scores = aggregate_scores(
-                importance_unaggregated, aggregate_method
-            )
-
             for i in range(self.num_to_plot):
                 try:
                     # Get label value
@@ -192,9 +187,10 @@ class BoxPlotter:
                                 else importance_unaggregated[i]
                             ),
                             "title": "Feature Attributions",
-                            "cmap": "Blues",
+                            "cmap": "RdBu_r",
                             "pos": (2, 0),
-                            "symmetric": False,
+                            "symmetric": True,
+                            "center": 0,
                         },
                         {
                             "data": (
@@ -216,23 +212,35 @@ class BoxPlotter:
                         ax = axes[config["pos"]]
                         data = np.asarray(config["data"], dtype=np.float32)
 
-                        # Set vmin/vmax based on config
-                        if config["symmetric"]:
+                        # Special handling for Feature Attributions
+                        if config["title"] == "Feature Attributions":
                             abs_max = float(np.max(np.abs(data)))
-                            vmin = config.get("vmin", -abs_max)
-                            vmax = abs_max
+                            norm = plt.Normalize(vmin=-abs_max, vmax=abs_max)
+                            im = ax.imshow(
+                                np.abs(data),
+                                cmap=config["cmap"],
+                                interpolation="nearest",
+                                aspect="auto",
+                                norm=norm
+                            )
                         else:
-                            vmin = config.get("vmin", None)
-                            vmax = config.get("vmax", None)
+                            # Original handling for other plots
+                            if config["symmetric"]:
+                                abs_max = float(np.max(np.abs(data)))
+                                vmin = config.get("vmin", -abs_max)
+                                vmax = abs_max
+                            else:
+                                vmin = config.get("vmin", None)
+                                vmax = config.get("vmax", None)
 
-                        im = ax.imshow(
-                            data,
-                            cmap=config["cmap"],
-                            interpolation="nearest",
-                            aspect="auto",
-                            vmin=vmin,
-                            vmax=vmax,
-                        )
+                            im = ax.imshow(
+                                data,
+                                cmap=config["cmap"],
+                                interpolation="nearest",
+                                aspect="auto",
+                                vmin=vmin,
+                                vmax=vmax,
+                            )
 
                         # Add calibrated indices
                         add_calibrated_indices(ax, data)
@@ -270,7 +278,6 @@ class BoxPlotter:
                     save_dir = (
                         base_path
                         / self.explainer_name
-                        / aggregate_method
                         / mask_name
                         / f"cv_{cv}"
                     )

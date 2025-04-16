@@ -36,7 +36,7 @@ def resolve_device(device: torch.device | str | None) -> torch.device:
         return torch.device(device)
 
 
-def aggregate_scores(scores: np.ndarray, aggregate_method: str) -> np.ndarray:
+def aggregate_scores(scores: np.ndarray) -> np.ndarray:
     """
     Run aggregation of the WinIT importance scores. If the importance scores is rank 3, return
     the scores.
@@ -66,21 +66,7 @@ def aggregate_scores(scores: np.ndarray, aggregate_method: str) -> np.ndarray:
         relevant_obs = -relevant_windows + t - 1
         relevant_scores = scores[:, :, relevant_windows, relevant_obs]
         relevant_scores = np.nan_to_num(relevant_scores)
-        if aggregate_method == "absmax":
-            score_max = relevant_scores.max(axis=-1)
-            score_min = relevant_scores.min(axis=-1)
-            aggregated_scores[:, :, t] = np.where(
-                -score_min > score_max, score_min, score_max
-            )
-        elif aggregate_method == "max":
-            aggregated_scores[:, :, t] = relevant_scores.max(axis=-1)
-        elif aggregate_method == "mean":
-            aggregated_scores[:, :, t] = relevant_scores.mean(axis=-1)
-        else:
-            raise NotImplementedError(
-                f"Aggregation method {aggregate_method} unrecognized"
-            )
-
+        aggregated_scores[:, :, t] = relevant_scores.mean(axis=-1)
     return aggregated_scores
 
 

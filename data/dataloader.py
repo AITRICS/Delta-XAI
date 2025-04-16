@@ -501,7 +501,6 @@ class Mimic3o(DeltaXAIDataset):
 
     def load_data(self):
         if self.args.get("vis", False):
-            # TODO: debugging (remove)
             mini_data_path = os.path.join(self.data_path, "test_debug.pkl")
             if os.path.exists(mini_data_path):
                 with open(mini_data_path, 'rb') as f:
@@ -515,8 +514,8 @@ class Mimic3o(DeltaXAIDataset):
                 mask = np.array(test_data_pkl['mask'])
                 labels = np.array(test_data_pkl['label'])
 
-                positive_indices = np.where(labels == 1)[0][:100]
-                negative_indices = np.where(labels == 0)[0][:100]
+                positive_indices = np.where(labels == 1)[0][:self.args["num_vis"]]
+                negative_indices = np.where(labels == 0)[0][:self.args["num_vis"]]
                 selected_indices = np.concatenate((positive_indices, negative_indices))
 
                 mini_data = {

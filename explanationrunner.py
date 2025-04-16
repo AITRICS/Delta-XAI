@@ -2,8 +2,7 @@ from __future__ import annotations
 
 import logging
 import pathlib
-import pickle as pkl
-from typing import Any, Dict, List, Type
+from typing import Any, Dict, List
 from tqdm import tqdm
 import time
 
@@ -16,6 +15,12 @@ from torch.utils.data import DataLoader
 
 from data.dataloader import SimulatedData, DeltaXAIDataset
 from explainer.base import BaseExplainer, ExplainerConfig, BaselineType
+# from explainer.fit import FIT
+# from explainer.winit import WinIT
+# from explainer.dynamask import Dynamask
+# from explainer.extrmask import Extrmask
+# from explainer.contralsp import ContraLSP
+
 from models.generator import GeneratorTrainingResults
 from modeltrainer import ModelTrainerWithCv
 from utils.masker import Masker
@@ -379,12 +384,6 @@ class ExplanationRunner:
     def _get_generator_path(self, cv: int) -> pathlib.Path:
         return pathlib.Path(self.ckpt_path).parent / self.dataset.get_name() / str(cv)
 
-    def _get_importance_path(self) -> pathlib.Path:
-        return self.out_path / self.dataset.get_name()
-
-    def _get_importance_file_name(self, cv: int):
-        return f"{self.explainers[cv].get_name()}_test_importance_scores_{cv}.pkl"
-
     def set_model_for_explainer(self, set_eval: bool = True):
         """
         Set the base model for the explainer.
@@ -488,8 +487,8 @@ class ExplanationRunner:
 
         for cv in self.dataset.cv_to_use():
             importance_scores = []
-            total_time = 0  # Track total time for this CV
-            num_batches = 0  # Count number of batches
+            total_time = 0
+            num_batches = 0
 
             for i, batch in tqdm(enumerate(dataloader)):
                 batch = [x.to(self.device) for x in batch]
@@ -502,45 +501,6 @@ class ExplanationRunner:
                 num_batches += 1
 
                 importance_scores.append(score)
-
-                # # Calculate temporal predictions if visualization is enabled
-                # if self.args.get("vis", False) and i == 0:
-                #     # import pdb; pdb.set_trace()
-                #     with torch.no_grad():
-                #         values, masks = (
-                #             values[: self.args["num_vis"]],
-                #             masks[: self.args["num_vis"]],
-                #         )
-                #         carry_forward_values = values.clone()
-                #         carry_forward_values[:, -1, :] = carry_forward_values[:, -2, :]
-
-                #         predictions = self.explainers[cv].explainer.original_output[
-                #             : self.args["num_vis"]
-                #         ]
-                #         carry_forward_predictions = self.explainers[
-                #             cv
-                #         ].explainer.baseline_output[: self.args["num_vis"]]
-
-                #     visualize_per_sample_attribution(
-                #         attributions=score[: self.args["num_vis"]],
-                #         predictions=predictions.cpu().numpy(),
-                #         carry_forward_predictions=carry_forward_predictions.cpu().numpy(),
-                #         mask_test=masks.cpu().numpy(),
-                #         inputs=values.cpu().numpy()[: self.args["num_vis"]],
-                #         carry_forward_inputs=carry_forward_values.cpu().numpy()[
-                #             : self.args["num_vis"]
-                #         ],
-                #         feature_names=list(FEATURE_MAP.keys()),
-                #         save_dir=self.args["vis_dir"],
-                #     )
-
-                #     visualize_temporal_evolution(
-                #         feature_values=values.cpu().numpy(),
-                #         masks=masks.cpu().numpy(),
-                #         predictions=predictions.cpu().numpy(),
-                #         feature_names=list(FEATURE_MAP.keys()),
-                #     z)
-
             importance_scores = np.concatenate(importance_scores, 0)
             all_importance_scores[cv] = importance_scores
             elapsed_times[cv] = total_time / num_batches
@@ -550,20 +510,6 @@ class ExplanationRunner:
             )
 
         return all_importance_scores, elapsed_times
-
-    def save_importance(self):
-        pass
-
-    def load_importance(self):
-        importances = {}
-        for cv in self.dataset.cv_to_use():
-            importance_file_name = (
-                self._get_importance_path() / self._get_importance_file_name(cv)
-            )
-            with importance_file_name.open("rb") as f:
-                importance_scores = pkl.load(f)
-            importances[cv] = importance_scores
-        self.importances = importances
 
     def evaluate_simulated_importance(self, aggregate_methods) -> pd.DataFrame:
         if not isinstance(self.dataset, SimulatedData):
@@ -695,33 +641,6 @@ class ExplanationRunner:
             df.index.name = "cv"
             dfs[masker.get_name()] = df
 
-            # Visualization code
-            if self.args.get("vis", False):
-                plotter = BoxPlotter(
-                    self.dataset,
-                    self.out_path,
-                    num_to_plot=min(self.args.get("num_vis", 20), len(x_test)),
-                    explainer_name=self.get_explainer_name(),
-                )
-                formatted_orig_preds = {
-                    cv: orig_preds for cv in self.dataset.cv_to_use()
-                }
-                formatted_new_preds = {cv: new_preds for cv in self.dataset.cv_to_use()}
-
-                plotter.plot_combined_visualization(
-                    self.importances,
-                    masker.aggregate_method,
-                    x_test,
-                    mask_test,
-                    new_xs,
-                    new_masks,
-                    importance_masks,
-                    formatted_orig_preds,
-                    formatted_new_preds,
-                    y_test,
-                    masker.get_name(),
-                )
-
         combined_df = pd.concat(dfs, axis=0)
         combined_df.index.name = "mask method"
         return (
@@ -749,128 +668,163 @@ class ExplanationRunner:
             torch.stack([x[1] for x in testset]).cpu().numpy(),
             torch.stack([x[-1] for x in testset]).cpu().numpy(),
         )
+        y_test_reshaped = y_test.flatten()
 
-        # Get original predictions
+        # Get original predictions once
         orig_preds = self.run_inference(self.dataset.test_loader)
+        orig_pred = orig_preds.flatten()
 
+        # Calculate original metrics once
+        original_auc = metrics.roc_auc_score(
+            y_test_reshaped, orig_pred, average="macro"
+        )
+        original_auprc = metrics.average_precision_score(
+            y_test_reshaped, orig_pred, average="macro"
+        )
+
+        # Find best F1 threshold once
+        best_f1 = 0
+        best_threshold = 0.5
+        thresholds = np.linspace(0.01, 0.99, 99)
+        for threshold in thresholds:
+            temp_pred_binary = (orig_pred > threshold).astype(int)
+            temp_f1 = metrics.f1_score(
+                y_test_reshaped, temp_pred_binary, average="macro"
+            )
+            if temp_f1 > best_f1:
+                best_f1 = temp_f1
+                best_threshold = threshold
+        self.log.info(f"Best F1: {best_f1:.4f} at threshold: {best_threshold:.4f}")
+
+        original_pred_binary = (orig_pred > best_threshold).astype(int)
+        original_f1 = metrics.f1_score(
+            y_test_reshaped, original_pred_binary, average="macro"
+        )
+
+        # Store results for each masker
         dfs = {}
+
+        # Store masked data for visualization
+        self.masked_data = {}
+
         for masker in maskers:
             self.log.info(
                 f"Beginning performance drop for mask={masker.get_name()} in cumulative setting"
             )
             total = masker.top
 
-            # Store predictions for each step
-            all_preds_drop = []
-            all_preds_preserve = []
+            # Create batch size for processing
+            batch_size = self.dataset.test_loader.batch_size
 
-            # Store last masked data for visualization
+            # Precompute all masked datasets for all steps at once (for both drop and preserve)
+            drop_datasets = []
+            preserve_datasets = []
+
+            # Store masked data for visualization
             last_masked_data_drop = None
             last_masked_data_preserve = None
 
-            # Temporarily disable visualization for intermediate steps
-            original_vis_setting = self.args.get("vis", False)
-            self.args["vis"] = False
-
-            # For each step in the cumulative process
+            # Create all masked datasets first
             for i in range(total):
                 # For performance drop (highest attributions)
                 masker.top = i + 1
-                masker.select_top = True  # Select highest attributions
-                masker.instance_wise = False
+                masker.select_top = True
 
-                # Run performance drop for this step
-                _, _, step_preds_drop, _, _, _, step_masked_data = (
-                    self.evaluate_performance_drop([masker])
+                # Generate masked data for drop
+                drop_xs, drop_masks, drop_importance = masker.mask(
+                    x_test, mask_test, self.importances
+                )
+                drop_masked_testset = [
+                    (
+                        torch.from_numpy(drop_xs[0][i]),
+                        torch.from_numpy(drop_masks[0][i]),
+                    )
+                    + item[2:]
+                    for i, item in enumerate(testset)
+                ]
+                drop_datasets.append(drop_masked_testset)
+
+                # Store last step data for visualization
+                if i == total - 1:
+                    last_masked_data_drop = {
+                        "new_xs": drop_xs,
+                        "new_masks": drop_masks,
+                        "importance_masks": drop_importance,
+                    }
+
+                masker.select_top = False
+
+                # Generate masked data for preservation
+                preserve_xs, preserve_masks, preserve_importance = masker.mask(
+                    x_test, mask_test, self.importances
+                )
+                preserve_masked_testset = [
+                    (
+                        torch.from_numpy(preserve_xs[0][i]),
+                        torch.from_numpy(preserve_masks[0][i]),
+                    )
+                    + item[2:]
+                    for i, item in enumerate(testset)
+                ]
+                preserve_datasets.append(preserve_masked_testset)
+
+                # Store last step data for visualization
+                if i == total - 1:
+                    last_masked_data_preserve = {
+                        "new_xs": preserve_xs,
+                        "new_masks": preserve_masks,
+                        "importance_masks": preserve_importance,
+                    }
+
+            # Run inference for all datasets at once
+            drop_preds = []
+            preserve_preds = []
+
+            for i in range(total):
+                # Create data loaders
+                drop_loader = DataLoader(
+                    drop_datasets[i], batch_size=batch_size, shuffle=False
+                )
+                preserve_loader = DataLoader(
+                    preserve_datasets[i], batch_size=batch_size, shuffle=False
                 )
 
-                all_preds_drop.append(step_preds_drop[masker.get_name()])
+                # Run inference
+                drop_pred = self.run_inference(drop_loader)
+                preserve_pred = self.run_inference(preserve_loader)
 
-                if i == total - 1:  # Store last iteration values for visualization
-                    last_masked_data_drop = step_masked_data[masker.get_name()]
+                drop_preds.append(drop_pred)
+                preserve_preds.append(preserve_pred)
 
-                # For prediction preservation (lowest attributions)
-                masker.select_top = False  # Select lowest attributions
-                masker.instance_wise = (
-                    True  # Enable instance-wise masking for preservation
-                )
-                masker.p_percent = (i + 1) / total  # Gradually increase percentage
+            # Store the last predictions for visualization
+            if last_masked_data_drop:
+                last_masked_data_drop["new_preds"] = drop_preds[-1]
+            if last_masked_data_preserve:
+                last_masked_data_preserve["new_preds"] = preserve_preds[-1]
 
-                # Run performance drop for this step (preservation mode)
-                _, _, step_preds_preserve, _, _, _, step_masked_data = (
-                    self.evaluate_performance_drop([masker])
-                )
-
-                all_preds_preserve.append(step_preds_preserve[masker.get_name()])
-
-                if i == total - 1:  # Store last iteration values for visualization
-                    last_masked_data_preserve = step_masked_data[masker.get_name()]
-
-            # Restore original visualization setting
-            self.args["vis"] = original_vis_setting
+            # Store masked data for visualization
+            self.masked_data[masker.get_name()] = {
+                "drop": last_masked_data_drop,
+                "preserve": last_masked_data_preserve,
+            }
 
             # Calculate metrics for each CV
             df = pd.DataFrame()
             for cv in self.dataset.cv_to_use():
-                orig_pred = orig_preds.flatten()
-                y_test_reshaped = np.array(y_test).flatten()
-
-                # Calculate original scores
-                original_auc = metrics.roc_auc_score(
-                    y_test_reshaped, orig_pred, average="macro"
-                )
-                original_auprc = metrics.average_precision_score(
-                    y_test_reshaped, orig_pred, average="macro"
-                )
-
-                # Find best F1 threshold
-                best_f1 = 0
-                best_threshold = 0.5
-                thresholds = np.linspace(0.01, 0.99, 99)
-                for threshold in thresholds:
-                    temp_pred_binary = (orig_pred > threshold).astype(int)
-                    temp_f1 = metrics.f1_score(
-                        y_test_reshaped, temp_pred_binary, average="macro"
-                    )
-                    if temp_f1 > best_f1:
-                        best_f1 = temp_f1
-                        best_threshold = threshold
-                self.log.info(
-                    f"Best F1: {best_f1:.4f} at threshold: {best_threshold:.4f}"
-                )
-
-                original_pred_binary = (orig_pred > best_threshold).astype(int)
-                original_f1 = metrics.f1_score(
-                    y_test_reshaped, original_pred_binary, average="macro"
-                )
-
                 # Initialize tracking variables
-                before_pred = orig_pred.copy()
-                before_auc = original_auc
-                before_auprc = original_auprc
-                before_f1 = original_f1
-
                 pred_change_list = []
                 auc_change_list = []
                 auprc_change_list = []
                 f1_change_list = []
-
-                # For prediction preservation
-                before_preserve_pred = orig_pred.copy()
-                before_preserve_auc = original_auc
-                before_preserve_auprc = original_auprc
-                before_preserve_f1 = original_f1
 
                 pred_preserve_list = []
                 auc_preserve_list = []
                 auprc_preserve_list = []
                 f1_preserve_list = []
 
-                # Process each step's predictions
                 for i in range(total):
-                    current_pred = all_preds_drop[i].flatten()
-
-                    # Calculate current scores
+                    # Performance drop metrics
+                    current_pred = drop_preds[i].flatten()
                     current_auc = metrics.roc_auc_score(
                         y_test_reshaped, current_pred, average="macro"
                     )
@@ -883,10 +837,10 @@ class ExplanationRunner:
                     )
 
                     # Calculate differences
-                    avg_pred_diff = np.abs(before_pred - current_pred).mean().item()
-                    auc_drop = before_auc - current_auc
-                    auprc_drop = before_auprc - current_auprc
-                    f1_drop = before_f1 - current_f1
+                    avg_pred_diff = np.abs(orig_pred - current_pred).mean().item()
+                    auc_drop = original_auc - current_auc
+                    auprc_drop = original_auprc - current_auprc
+                    f1_drop = original_f1 - current_f1
 
                     # Store changes
                     pred_change_list.append(avg_pred_diff)
@@ -894,13 +848,8 @@ class ExplanationRunner:
                     auprc_change_list.append(auprc_drop)
                     f1_change_list.append(f1_drop)
 
-                    # Update for next iteration
-                    before_pred = current_pred
-
                     # Prediction preservation metrics
-                    preserve_pred = all_preds_preserve[i].flatten()
-
-                    # Calculate preservation scores
+                    preserve_pred = preserve_preds[i].flatten()
                     preserve_auc = metrics.roc_auc_score(
                         y_test_reshaped, preserve_pred, average="macro"
                     )
@@ -913,12 +862,10 @@ class ExplanationRunner:
                     )
 
                     # Calculate differences
-                    pred_preserve = (
-                        np.abs(before_preserve_pred - preserve_pred).mean().item()
-                    )
-                    auc_preserve = before_preserve_auc - preserve_auc
-                    auprc_preserve = before_preserve_auprc - preserve_auprc
-                    f1_preserve = before_preserve_f1 - preserve_f1
+                    pred_preserve = np.abs(orig_pred - preserve_pred).mean().item()
+                    auc_preserve = original_auc - preserve_auc
+                    auprc_preserve = original_auprc - preserve_auprc
+                    f1_preserve = original_f1 - preserve_f1
 
                     # Store preservation metrics
                     pred_preserve_list.append(pred_preserve)
@@ -926,55 +873,31 @@ class ExplanationRunner:
                     auprc_preserve_list.append(auprc_preserve)
                     f1_preserve_list.append(f1_preserve)
 
-                    # Update for next iteration
-                    before_preserve_pred = preserve_pred
+                area_pred_diff = np.trapz(pred_change_list) / total
+                area_auc_drop = np.trapz(np.abs(auc_change_list)) / total
+                area_auprc_drop = np.trapz(np.abs(auprc_change_list)) / total
 
-                # Convert lists to arrays and calculate cumulative sums
-                pred_change_list = np.cumsum(np.array(pred_change_list))
-                auc_change_list = np.cumsum(np.array(auc_change_list))
-                auprc_change_list = np.cumsum(np.array(auprc_change_list))
-                f1_change_list = np.cumsum(np.array(f1_change_list))
+                area_pred_preserve = np.trapz(pred_preserve_list) / total
+                area_auc_preserve = np.trapz(np.abs(auc_preserve_list)) / total
+                area_auprc_preserve = np.trapz(np.abs(auprc_preserve_list)) / total
 
-                pred_preserve_list = np.cumsum(np.array(pred_preserve_list))
-                auc_preserve_list = np.cumsum(np.array(auc_preserve_list))
-                auprc_preserve_list = np.cumsum(np.array(auprc_preserve_list))
-                f1_preserve_list = np.cumsum(np.array(f1_preserve_list))
-
-                # Save arrays if needed
-                cum_array_path = self._get_cum_array_path()
-                cum_array_path.mkdir(parents=True, exist_ok=True)
-
-                # Calculate final metrics
+                # Calculate avg_mask_count
                 avg_mask_count = (
                     (masker.all_masked_count[cv].sum() / len(x_test)).item()
                     if hasattr(masker, "all_masked_count")
                     else 0
                 )
 
-                area_pred_diff = np.trapz(pred_change_list) / total
-                area_auc_drop = np.trapz(np.abs(auc_change_list)) / total
-                area_auprc_drop = np.trapz(np.abs(auprc_change_list)) / total
-                area_f1_drop = np.trapz(np.abs(f1_change_list)) / total
-
-                area_pred_preserve = np.trapz(pred_preserve_list) / total
-                area_auc_preserve = np.trapz(np.abs(auc_preserve_list)) / total
-                area_auprc_preserve = np.trapz(np.abs(auprc_preserve_list)) / total
-                area_f1_preserve = np.trapz(np.abs(f1_preserve_list)) / total
-
                 # Store results
                 df[cv] = pd.Series(
                     {
                         "avg_masked_count": avg_mask_count,
-                        # Area under curve metrics for performance drop
                         "AUPD": area_pred_diff,
                         "AUAUCD": area_auc_drop,
                         "AUAPRD": area_auprc_drop,
-                        "AUF1D": area_f1_drop,
-                        # Area under curve metrics for prediction preservation
                         "AUPP": area_pred_preserve,
                         "AUAUCP": area_auc_preserve,
                         "AUAPRP": area_auprc_preserve,
-                        "AUF1P": area_f1_preserve,
                     }
                 )
 
@@ -982,89 +905,12 @@ class ExplanationRunner:
             df.index.name = "cv"
             dfs[masker.get_name()] = df
 
-            # Visualization if enabled - only for the final iteration
-            if original_vis_setting:
-                plotter = BoxPlotter(
-                    self.dataset,
-                    self.out_path,
-                    num_to_plot=min(self.args.get("num_vis", 20), len(x_test)),
-                    explainer_name=self.get_explainer_name(),
-                )
-
-                # Helper function to safely convert to numpy
-                def safe_convert_to_numpy(obj):
-                    if isinstance(obj, dict):
-                        return {k: safe_convert_to_numpy(v) for k, v in obj.items()}
-                    elif isinstance(obj, torch.Tensor):
-                        return obj.cpu().numpy()
-                    else:
-                        return obj  # Already numpy or other type
-
-                # Format predictions for visualization
-                formatted_orig_preds = {
-                    cv: orig_preds[cv] for cv in self.dataset.cv_to_use()
-                }
-                formatted_drop_preds = {
-                    cv: all_preds_drop[-1][cv] for cv in self.dataset.cv_to_use()
-                }
-                formatted_preserve_preds = {
-                    cv: all_preds_preserve[-1][cv] for cv in self.dataset.cv_to_use()
-                }
-
-                # Get data for visualization - performance drop
-                xs_drop_np = safe_convert_to_numpy(last_masked_data_drop["new_xs"])
-                masks_drop_np = safe_convert_to_numpy(
-                    last_masked_data_drop["new_masks"]
-                )
-                importance_masks_drop_np = safe_convert_to_numpy(
-                    last_masked_data_drop["importance_masks"]
-                )
-
-                # Get data for visualization - prediction preservation
-                xs_preserve_np = safe_convert_to_numpy(
-                    last_masked_data_preserve["new_xs"]
-                )
-                masks_preserve_np = safe_convert_to_numpy(
-                    last_masked_data_preserve["new_masks"]
-                )
-                importance_masks_preserve_np = safe_convert_to_numpy(
-                    last_masked_data_preserve["importance_masks"]
-                )
-
-                # Visualize performance drop
-                plotter.plot_combined_visualization(
-                    self.importances,
-                    masker.aggregate_method,
-                    x_test,
-                    mask_test,
-                    xs_drop_np,
-                    masks_drop_np,
-                    importance_masks_drop_np,
-                    formatted_orig_preds,
-                    formatted_drop_preds,
-                    y_test,
-                    f"{masker.get_name()}_drop",
-                )
-
-                # Visualize prediction preservation
-                plotter.plot_combined_visualization(
-                    self.importances,
-                    masker.aggregate_method,
-                    x_test,
-                    mask_test,
-                    xs_preserve_np,
-                    masks_preserve_np,
-                    importance_masks_preserve_np,
-                    formatted_orig_preds,
-                    formatted_preserve_preds,
-                    y_test,
-                    f"{masker.get_name()}_preserve",
-                )
-
         if dfs:
-            dfs = pd.concat(dfs, axis=0)
-            dfs.index.name = "mask method"
-        return dfs
+            combined_df = pd.concat(dfs, axis=0)
+            combined_df.index.name = "mask method"
+            return combined_df
+        else:
+            return pd.DataFrame()
 
     def _plot_boxes(
         self,
@@ -1205,7 +1051,7 @@ class ExplanationRunner:
 
         x_test = torch.stack([x[0] for x in testset[:num_to_vis]]).to(self.device)
         mask_test = torch.stack([x[1] for x in testset[:num_to_vis]]).to(self.device)
-        pid_test = torch.stack([x[2] for x in testset[:num_to_vis]]).to(self.device)
+        # pid_test = torch.stack([x[2] for x in testset[:num_to_vis]]).to(self.device)
         y_test = torch.stack([x[-1] for x in testset[:num_to_vis]]).to(self.device)
 
         plotter = BoxPlotter(
@@ -1215,158 +1061,116 @@ class ExplanationRunner:
             explainer_name=self.get_explainer_name(),
         )
 
-        # orig_preds = {}
-        # for cv in self.dataset.cv_to_use():
-        #     with torch.no_grad():
-        #         sample_importances = self.importances[cv][: len(x_test)]
+        # Calculate original predictions for all CV folds
+        orig_preds = {}
+        for cv in self.dataset.cv_to_use():
+            with torch.no_grad():
+                # Get the model for this CV fold
+                model = self.model_trainers.model_trainers[cv].model
+                model.eval()
+                orig_preds[cv] = model.predict(x_test, mask_test).detach().cpu().numpy()
 
-        #         self.explainers[cv].set_model(
-        #             self.model_trainers.model_trainers[cv].model
-        #         )
-        #         batch = [x_test, mask_test, y_test]
-        #         self.explainers[cv].attribute(batch)
+                # import pdb; pdb.set_trace()
 
-        #         predictions = self.explainers[cv].explainer.original_output
-        #         carry_forward_predictions = self.explainers[cv].explainer.baseline_output
+                sample_importances = self.importances[cv][: len(x_test)]
 
-        #         carry_forward_values = x_test.clone()
-        #         carry_forward_values[:, -1, :] = carry_forward_values[:, -2, :]
+                self.explainers[cv].set_model(model)
 
-        #         visualize_per_sample_attribution(
-        #             attributions=sample_importances,
-        #             predictions=predictions.cpu().numpy(),
-        #             carry_forward_predictions=carry_forward_predictions.cpu().numpy(),
-        #             mask_test=mask_test.cpu().numpy(),
-        #             inputs=x_test.cpu().numpy(),
-        #             carry_forward_inputs=carry_forward_values.cpu().numpy(),
-        #             feature_names=list(FEATURE_MAP.keys()),
-        #             save_dir=self.out_path / "visualizations",
-        #         )
+                # Create baseline using a helper method
+                carry_forward_values = self.create_baseline(x_test)
 
-        # Check for masked data visualizations
-        if hasattr(self, "masked_data") and self.masked_data is not None:
+                # Calculate baseline predictions
+                carry_forward_predictions = model(
+                    carry_forward_values, mask_test
+                ).detach()
+
+                # Run attribution (this might be needed for some explainers)
+                batch = [x_test, mask_test, y_test]
+                self.explainers[cv].attribute(batch)
+
+                # Make sure all data is properly formatted before visualization
+                # Convert tensors to numpy arrays with consistent shapes
+                sample_importances_np = (
+                    sample_importances.cpu().numpy()
+                    if isinstance(sample_importances, torch.Tensor)
+                    else sample_importances
+                )
+                predictions_np = orig_preds[cv]  # Use the stored predictions
+                carry_forward_predictions_np = (
+                    carry_forward_predictions.cpu().numpy()
+                    if isinstance(carry_forward_predictions, torch.Tensor)
+                    else carry_forward_predictions
+                )
+
+                # visualize_per_sample_attribution(
+                #     attributions=sample_importances_np,
+                #     predictions=predictions_np,
+                #     carry_forward_predictions=carry_forward_predictions_np,
+                #     mask_test=mask_test.cpu().numpy(),
+                #     inputs=x_test.cpu().numpy(),
+                #     carry_forward_inputs=carry_forward_values.cpu().numpy(),
+                #     feature_names=list(FEATURE_MAP.keys()),
+                #     save_dir=self.out_path / "visualizations",
+                # )
+
+        
+
+        # Visualize masked data if available
+        if hasattr(self, "masked_data"):
+            # Helper function to safely convert to numpy
+            def safe_convert_to_numpy(obj):
+                if isinstance(obj, dict):
+                    return {k: safe_convert_to_numpy(v) for k, v in obj.items()}
+                elif isinstance(obj, torch.Tensor):
+                    return obj.cpu().numpy()
+                else:
+                    return obj
+
             for masker_name, masker_data in self.masked_data.items():
                 if "drop" in masker_data:
                     drop_data = masker_data["drop"]
                     plotter.plot_combined_visualization(
                         self.importances,
-                        drop_data["aggregate_method"],
                         x_test.cpu().numpy(),
                         mask_test.cpu().numpy(),
-                        drop_data["new_xs"],
-                        drop_data["new_masks"],
-                        drop_data["importance_masks"],
-                        orig_preds,
-                        drop_data["new_preds"],
+                        safe_convert_to_numpy(drop_data["new_xs"]),
+                        safe_convert_to_numpy(drop_data["new_masks"]),
+                        safe_convert_to_numpy(drop_data["importance_masks"]),
+                        orig_preds,  # Use the orig_preds dictionary we populated above
+                        {cv: drop_data["new_preds"] for cv in self.dataset.cv_to_use()},
                         y_test.cpu().numpy(),
                         f"{masker_name}_drop",
                     )
 
-                # Prediction preservation visualization
                 if "preserve" in masker_data:
                     preserve_data = masker_data["preserve"]
                     plotter.plot_combined_visualization(
                         self.importances,
-                        preserve_data["aggregate_method"],
                         x_test.cpu().numpy(),
                         mask_test.cpu().numpy(),
-                        preserve_data["new_xs"],
-                        preserve_data["new_masks"],
-                        preserve_data["importance_masks"],
-                        orig_preds,
-                        preserve_data["new_preds"],
+                        safe_convert_to_numpy(preserve_data["new_xs"]),
+                        safe_convert_to_numpy(preserve_data["new_masks"]),
+                        safe_convert_to_numpy(preserve_data["importance_masks"]),
+                        orig_preds,  # Use the orig_preds dictionary we populated above
+                        {
+                            cv: preserve_data["new_preds"]
+                            for cv in self.dataset.cv_to_use()
+                        },
                         y_test.cpu().numpy(),
                         f"{masker_name}_preserve",
                     )
 
-        # Group by patient ID and visualize temporal evolution
-        if self.importances is not None:
-            # Convert pid_test to numpy for easier grouping
-            pid_np = pid_test.cpu().numpy()
+    def create_baseline(self, x):
+        """
+        Create a baseline for the input data.
+        Default implementation uses carry-forward baseline.
 
-            # Get unique patient IDs
-            unique_pids = np.unique(pid_np)
-            self.log.info(f"Found {len(unique_pids)} unique patient IDs for temporal visualization")
+        Args:
+            x: Input tensor of shape (batch_size, seq_len, feature_dim)
 
-            # Create a directory for temporal visualizations
-            vis_dir = self.out_path
-            # Convert to pathlib.Path if it's a string
-            if isinstance(vis_dir, str):
-                vis_dir = pathlib.Path(vis_dir)
-            temporal_vis_dir = vis_dir / "temporal"
-            temporal_vis_dir.mkdir(parents=True, exist_ok=True)
-
-            # For each unique patient ID
-            for pid in unique_pids:
-                # Find all samples for this patient
-                pid_indices = np.where(pid_np == pid)[0]
-
-                if (
-                    len(pid_indices) > 1
-                ):  # Only visualize if we have multiple timepoints
-                    self.log.info(
-                        f"Visualizing temporal evolution for patient {pid} with {len(pid_indices)} timepoints"
-                    )
-
-                    # Extract data for this patient
-                    patient_x = x_test[pid_indices].cpu().numpy()
-                    patient_mask = mask_test[pid_indices].cpu().numpy()
-                    patient_y = y_test[pid_indices].cpu().numpy()
-
-                    # Get predictions for this patient
-                    patient_predictions = {}
-                    for cv in self.dataset.cv_to_use():
-                        with torch.no_grad():
-                            self.explainers[cv].set_model(
-                                self.model_trainers.model_trainers[cv].model
-                            )
-                            batch = [
-                                x_test[pid_indices],
-                                mask_test[pid_indices],
-                                y_test[pid_indices],
-                            ]
-                            self.explainers[cv].attribute(batch)
-                            patient_predictions[cv] = (
-                                self.explainers[cv]
-                                .explainer.original_output.cpu()
-                                .numpy()
-                            )
-
-                    # Create a 2D array of predictions with shape (timesteps, samples)
-                    # Assuming predictions are for the last timestep only
-                    first_cv = list(patient_predictions.keys())[0]
-                    pred_array = patient_predictions[first_cv]
-
-                    # Create a 2D array where each row (timestep) has the same prediction value
-                    # This simulates having predictions at each timestep
-                    num_timesteps = patient_x.shape[1]  # Get number of timesteps
-                    num_samples = len(pid_indices)
-
-                    # Create array of shape (timesteps, samples) filled with the prediction values
-                    predictions_2d = np.zeros((num_timesteps, num_samples))
-                    for i, pred in enumerate(pred_array):
-                        predictions_2d[:, i] = pred
-
-                    # Add small random variations to make the visualization work
-                    # (since the function skips timesteps where predictions don't change)
-                    for t in range(1, num_timesteps):
-                        predictions_2d[t] = predictions_2d[t - 1] + np.random.normal(
-                            0, 0.01, num_samples
-                        )
-
-                    # Visualize temporal evolution
-                    try:
-                        visualize_temporal_evolution(
-                            feature_values=patient_x,
-                            masks=patient_mask,
-                            predictions=predictions_2d,
-                            feature_names=list(FEATURE_MAP.keys()),
-                            save_dir=str(temporal_vis_dir / f"patient_{pid}"),
-                        )
-                    except Exception as e:
-                        self.log.error(
-                            f"Error visualizing temporal evolution for patient {pid}: {e}"
-                        )
-                        import traceback
-
-                        self.log.error(traceback.format_exc())
+        Returns:
+            Baseline tensor of the same shape as x
+        """
+        baseline = x.clone()
+        baseline[:, -1, :] = baseline[:, -2, :]
+        return baseline

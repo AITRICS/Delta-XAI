@@ -57,7 +57,6 @@ def display_compact_dataframe(df, max_rows=20, max_colwidth=12, col_truncate=12)
             value = df_display[col].values[0] if len(df_display) > 0 else None
             output.append(" " * 4 + f"{col}: {value}")
 
-        # Log everything as a single message
         log.info("\n".join(output))
 
     finally:
@@ -127,9 +126,6 @@ if __name__ == "__main__":
 
                 runner.load_generators()
                 runner.run_attributes()
-                runner.save_importance()
-                if parser.vis:
-                    runner.visualize()
 
                 importances = runner.importances
                 elapsed_times = runner.elapsed_times
@@ -179,4 +175,7 @@ if __name__ == "__main__":
                 if error_code != 0:
                     save_failed = True
             display_compact_dataframe(df)
+
+            if parser.vis:
+                runner.visualize()
     log.info(f"All done! Time elapsed: {time.time() - start_time}")
