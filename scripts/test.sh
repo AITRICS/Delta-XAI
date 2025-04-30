@@ -93,8 +93,8 @@ run_main_table() {
                     wait_n
                     i=$((i + 1))
 
-                    # CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
-                    CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
+                    # CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
+                    CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
                         --eval \
                         --cv ${cv} \
                         --data ${data} \
@@ -111,7 +111,7 @@ run_main_table() {
                         --logfile ${modeltype}_${data}_${explainer}_${seed} \
                         --plotpath plots/${modeltype}_${data}_${explainer}_${seed} \
                         --vis False \
-                        2>&1
+                        2>&1 &
                 done
             done
         done
@@ -362,7 +362,7 @@ ablation_study() {
             --eval \
             --cv ${cv} \
             --data ${data} \
-            --testbs 1000 \
+            --testbs 100 \
             --explainerseed ${seed} \
             --datapath ${datapath} \
             --modeltype ${modeltype} \
@@ -392,7 +392,7 @@ ablation_study() {
                 --eval \
                 --cv ${cv} \
                 --data ${data} \
-                --testbs 1000 \
+                --testbs 100 \
                 --explainerseed ${seed} \
                 --datapath ${datapath} \
                 --modeltype ${modeltype} \
@@ -423,7 +423,7 @@ ablation_study() {
                 --eval \
                 --cv ${cv} \
                 --data ${data} \
-                --testbs 1000 \
+                --testbs 100 \
                 --explainerseed ${seed} \
                 --datapath ${datapath} \
                 --modeltype ${modeltype} \
@@ -454,7 +454,7 @@ ablation_study() {
                 --eval \
                 --cv ${cv} \
                 --data ${data} \
-                --testbs 1000 \
+                --testbs 100 \
                 --explainerseed ${seed} \
                 --datapath ${datapath} \
                 --modeltype ${modeltype} \
@@ -497,7 +497,7 @@ vis() {
                         --eval \
                         --cv ${cv} \
                         --data ${data} \
-                        --testbs 1000 \
+                        --testbs 100 \
                         --explainerseed ${seed} \
                         --datapath ${datapath} \
                         --modeltype ${modeltype} \
@@ -532,10 +532,10 @@ wait_n() {
 GPUS=(0 1 2 3 4 5 6 7)
 NUM_GPUS=${#GPUS[@]}
 i=0
-num_max_jobs=1
+num_max_jobs=6
 
 # test_vc_small
 # test_vc
-run_main_table
-# ablation_study
+# run_main_table
+ablation_study
 # vis
