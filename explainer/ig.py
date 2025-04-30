@@ -1,4 +1,5 @@
 import numpy as np
+import torch
 from captum.attr import IntegratedGradients
 
 from explainer.base import BaseExplainer
@@ -17,14 +18,16 @@ class IG(BaseExplainer):
         self.setup_attribution()
 
         x, mask = input[0], input[1]
-        baseline = self.create_baseline(x)
+        # baseline = self.create_baseline(x)
+        baseline = torch.zeros_like(x)
         score = self.explainer.attribute(
             x,
             baselines=baseline,
             additional_forward_args=(mask,),
         )
-
-        # import pdb; pdb.set_trace()
+        print(f"{self.base_model.predict(x, mask).reshape(-1)=}")
+        print(f"{self.base_model.predict(baseline, mask).reshape(-1)=}")
+        print(f"{score.sum(dim=(1, 2)).reshape(-1)=}")
 
         self.cleanup_attribution()
         return score.detach().cpu().numpy()

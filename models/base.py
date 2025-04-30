@@ -2,6 +2,7 @@ import abc
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 
 class TorchModel(nn.Module, abc.ABC):
@@ -128,6 +129,87 @@ class PredictWrapper(nn.Module):
                 raise AttributeError(
                     f"Neither 'PredictWrapper' nor the wrapped model has attribute '{name}'"
                 )
+
+
+class PredictionDifferenceWrapper(TorchModel):
+    def __init__(self, args, model):
+        super().__init__(42, 1, 64, 'cuda')
+        self.args = args
+        self.model = model
+        self.window_size = args.window_size  # look-back window size for predictions
+        self.td = args.num_last_timesteps  # time difference between predictions
+
+    def encoding(self, input, mask, static=None, delta=None, timesteps=None, return_all=False):
+        return self.model.encoding(input, mask, static, delta, timesteps, return_all)
+
+    def predict(self, *args, **kwargs):
+        return self.forward(*args, **kwargs)
+
+    def forward(self, input, mask, static=None, delta=None, timesteps=None, return_all=False):
+        print(f"{input.shape=}")
+
+        cur_input = input
+        prev_input = input[:, :-self.td]
+        if cur_input.shape[1] > self.window_size:
+            cur_input = cur_input[:, -self.window_size:]
+        else:
+            padding = cur_input[:, 0:1].repeat(1, self.window_size - cur_input.shape[1], 1)
+            cur_input = torch.cat([padding, cur_input], dim=1)
+        if prev_input.shape[1] > self.window_size:
+            prev_input = prev_input[:, :-self.window_size]
+        else:
+            padding = prev_input[:, 0:1].repeat(1, self.window_size - prev_input.shape[1], 1)
+            prev_input = torch.cat([padding, prev_input], dim=1)
+
+        cur_mask = mask
+        prev_mask = mask[:, :-self.td]
+        if cur_mask.shape[1] > self.window_size:
+            cur_mask = cur_mask[:, -self.window_size:]
+        else:
+            padding = cur_mask[:, 0:1].repeat(1, self.window_size - cur_mask.shape[1], 1)
+            cur_mask = torch.cat([padding, cur_mask], dim=1)
+        if prev_mask.shape[1] > self.window_size:
+            prev_mask = prev_mask[:, :-self.window_size]
+        else:
+            padding = prev_mask[:, 0:1].repeat(1, self.window_size - prev_mask.shape[1], 1)
+            prev_mask = torch.cat([padding, prev_mask], dim=1)
+
+        # Process timesteps if provided
+        if timesteps is None:
+            timesteps = torch.linspace(0, 1, input.shape[1]).unsqueeze(0).repeat(input.size(0), 1).to(input.device)
+        timesteps = timesteps.unsqueeze(-1)
+        
+        cur_timesteps = timesteps
+        prev_timesteps = timesteps[:, :-self.td]
+        if cur_timesteps.shape[1] > self.window_size:
+            cur_timesteps = cur_timesteps[:, -self.window_size:]
+        else:
+            padding = cur_timesteps[:, 0:1].repeat(1, self.window_size - cur_timesteps.shape[1], 1)
+            cur_timesteps = torch.cat([padding, cur_timesteps], dim=1)
+        if prev_timesteps.shape[1] > self.window_size:
+            prev_timesteps = prev_timesteps[:, :-self.window_size]
+        else:
+            padding = prev_timesteps[:, 0:1].repeat(1, self.window_size - prev_timesteps.shape[1], 1)
+            prev_timesteps = torch.cat([padding, prev_timesteps], dim=1)
+
+        # import pdb; pdb.set_trace()
+
+        # Stack current and previous data
+        stacked_input = torch.cat([cur_input, prev_input], dim=0)
+        stacked_mask = torch.cat([cur_mask, prev_mask], dim=0)
+        stacked_timesteps = torch.cat([cur_timesteps, prev_timesteps], dim=0)
+
+        # Forward through model in parallel
+        stacked_prob = self.activation(self.model(stacked_input, stacked_mask, stacked_timesteps))
+
+        # Split the output back into current and previous
+        batch_size = cur_input.size(0)
+        cur_prob = stacked_prob[:batch_size]
+        prev_prob = stacked_prob[batch_size:]
+        
+        # Calculate the difference
+        prob_diff = cur_prob - prev_prob
+        return prob_diff
 
 
 class EnsembleModel(TorchModel):

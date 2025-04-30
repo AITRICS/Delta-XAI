@@ -92,10 +92,12 @@ if __name__ == "__main__":
         log.info(f"{k:20}: {v}")
     first = True
     save_failed = False
+    
+    parser.window_size = 48
 
     all_df = []
     dataset.load_data()
-    runner = ExplanationRunner(parser.__dict__, dataset, device, out_path, ckpt_path)
+    runner = ExplanationRunner(parser, dataset, device, out_path, ckpt_path)
     runner.init_model(**model_args)
     use_all_times = not isinstance(dataset, Mimic)
     if train_models:

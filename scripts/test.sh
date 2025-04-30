@@ -10,12 +10,16 @@ run_main_table() {
     # explainer_dataset_pairs="TIMING:mimic3o DeltaSHAP:physionet19 GradSHAP:mimic3o GradSHAP:physionet19"
     # explainer_dataset_pairs="NashIG:mimic3o NashIG:physionet19"
     # explainer_dataset_pairs="TIMING:mimic3o TIMING:physionet19 IG:mimic3o IG:physionet19 DeepLIFT:mimic3o DeepLIFT:physionet19"
-    explainer_dataset_pairs="TIMING:mimic3o TIMING:physionet19 IG:mimic3o IG:physionet19 DeepLIFT:mimic3o DeepLIFT:physionet19"
+    # explainer_dataset_pairs="ProIG:mimic3o ProIG:physionet19 IG:mimic3o IG:physionet19 DeepLIFT:mimic3o DeepLIFT:physionet19"
+    # explainer_dataset_pairs="ProIG:mimic3o IG:mimic3o HisIG:mimic3o ProIG:physionet19 IG:physionet19 HisIG:physionet19"
+    explainer_dataset_pairs="IG:mimic3o"
+    # explainer_dataset_pairs="ProIG:mimic3o IG:mimic3o HisIG:mimic3o"
+    # explainer_dataset_pairs="HisIG:mimic3o"
     # explainer_dataset_pairs="GT:mimic3o GT:physionet19"
     # explainer_dataset_pairs="IG:mimic3o"
     # explainer_dataset_pairs="GT:mimic3o IG:mimic3o DeepLIFT:mimic3o TIMING:mimic3o"
     # explainer_dataset_pairs="TIMING:mimic3o TIMING:physionet19"
-    num_max_jobs=8
+    num_max_jobs=6
     
     # for pair in ${explainer_dataset_pairs}; do
     #     explainer=$(echo $pair | cut -d':' -f1)
@@ -77,14 +81,15 @@ run_main_table() {
                     --eval \
                     --cv ${cv} \
                     --data ${data} \
-                    --testbs 30 \
+                    --testbs 250 \
                     --explainerseed ${seed} \
                     --datapath ${datapath} \
                     --modeltype ${modeltype} \
                     --numensemble ${num_ensemble} \
                     --ckptpath ${ckptpath} \
                     --explainer ${explainer} \
-                    --num_last_timesteps 47 \
+                    --num_last_timesteps 20 \
+                    --top 5 \
                     --outpath output/${modeltype}_${data}_${explainer}_${seed} \
                     --vis False \
                     --num_vis 30 \
@@ -291,7 +296,7 @@ wait_n() {
 
 GPUS=(0 1 2 3 4 5 6 7)
 NUM_GPUS=${#GPUS[@]}
-i=3
+i=0
 num_max_jobs=5
 
 run_main_table

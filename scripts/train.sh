@@ -25,5 +25,5 @@ GPUS=(0 1 2 3 4 5 6 7)
 NUM_GPUS=${#GPUS[@]}
 i=5
 
-# train_gru
-train_set_functions
+train_gru
+# train_set_functions

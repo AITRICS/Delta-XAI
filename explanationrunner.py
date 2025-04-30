@@ -106,6 +106,7 @@ class ExplanationRunner:
                Whether to use multiple GPUs for the model.
         """
         self.model_trainers = ModelTrainerWithCv(
+            self.args,
             self.dataset,
             self.ckpt_path,
             hidden_size,

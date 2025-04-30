@@ -1,4 +1,4 @@
-from models.base import TorchModel
+from models.base import TorchModel, PredictionDifferenceWrapper
 from models.state_classifier import StateClassifier
 from models.lstm import LSTM
 from models.lstm_vc import LSTMVC
@@ -16,4 +16,5 @@ __all__ = [
     "TransformerGRUD",
     "mTAND",
     "SeFT",
+    "PredictionDifferenceWrapper",
 ]

@@ -23,6 +23,7 @@ from models.base import (
     TorchModel,
     PredictWrapper,
     EnsembleModel,
+    PredictionDifferenceWrapper,
 )
 from models.state_classifier import StateClassifier
 from models.lstm import LSTM
@@ -32,7 +33,6 @@ from models.mtand import mTAND
 from models.seft import SeFT
 from models.transformergrud import TransformerGRUD
 from utils.utils import resolve_device
-
 
 @dataclasses.dataclass(frozen=True)
 class EpochResult:
@@ -55,6 +55,7 @@ class ModelTrainer:
 
     def __init__(
         self,
+        args,
         feature_size: int,
         num_timesteps: int,
         num_classes: int,
@@ -99,6 +100,7 @@ class ModelTrainer:
             multi_gpu:
                Whether to use multiple GPUs for the model.
         """
+        self.args = args
         self.feature_size = feature_size
         self.num_timesteps = num_timesteps
         self.num_classes = num_classes
@@ -294,6 +296,8 @@ class ModelTrainer:
         self.model = self.model.to(self.device)
 
         # import pdb; pdb.set_trace()
+        if self.args.num_last_timesteps > 0:
+            self.model = PredictionDifferenceWrapper(self.args, self.model)
 
         if self.multi_gpu and torch.cuda.device_count() > 1:
             self.model = nn.DataParallel(self.model)
@@ -516,6 +520,7 @@ class ModelTrainerWithCv:
 
     def __init__(
         self,
+        args,
         dataset: DeltaXAIDataset,
         ckpt_path: pathlib.Path,
         hidden_size: int,
@@ -551,6 +556,7 @@ class ModelTrainerWithCv:
             ckpt_path:
                The ckeckpoint path.
         """
+        self.args = args
         self.dataset = dataset
         self.model_path = ckpt_path
         self.device = (
@@ -570,6 +576,7 @@ class ModelTrainerWithCv:
 
         for cv in self.dataset.cv_to_use():
             self.model_trainers[cv] = ModelTrainer(
+                self.args,
                 dataset.feature_size,
                 dataset.num_timesteps,
                 dataset.num_classes,

@@ -5,11 +5,6 @@ from explainer.explainers import BaseExplainer, ExplainerConfig
 
 
 class TIMING(BaseExplainer):
-    """
-    The explainer for TIMING (Time Integrated Gradients) method.
-    Generates random contiguous time segments with one dimension each.
-    """
-
     def __init__(self, config: ExplainerConfig):
         super().__init__(config)
         self.explainer = None

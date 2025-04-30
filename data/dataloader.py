@@ -546,6 +546,8 @@ class Mimic3o(DeltaXAIDataset):
             test_pid_list = np.array(test_data_pkl['pid'])
             test_label_list = np.array(test_data_pkl['label'])
             
+            print(F"{test_data_list.shape=}")
+            
             self.test_loader = DataLoader(
                 TensorDataset(torch.Tensor(test_data_list), torch.Tensor(test_mask_list), torch.Tensor(test_pid_list), torch.Tensor(test_label_list)),
                 batch_size=self.testbs if self.testbs is not None else len(test_data_list),
