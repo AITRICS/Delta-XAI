@@ -9,7 +9,7 @@ train_gen() {
         datapath=data/${data}
         ckptpath=ckpt/LSTM/${data}/model.best.pth.tar
         for explainer in ${explainer_list}; do
-            CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m winit.run \
+            CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m run \
             --traingen \
             --data ${data} \
             --datapath ${datapath} \
