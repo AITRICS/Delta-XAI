@@ -14,12 +14,10 @@ class Masker:
         self,
         top: int | float,
         absolutize: bool,
-        num_last_timesteps: int | None = None,
         substitution: str = "carry_forward",
     ):
         self.top = top
         self.absolutize = absolutize
-        self.num_last_timesteps = num_last_timesteps
         self.substitution = substitution  # one of "carry_forward", "zero", "mean"
         self.select_top = True
         self.mask_value = 0
@@ -29,11 +27,7 @@ class Masker:
         self.feature_masked: Dict[int, np.ndarray] = {}
 
     def get_name(self) -> str:
-        if self.num_last_timesteps is not None:
-            last_ts_suffix = f"_last{self.num_last_timesteps}"
-        else:
-            last_ts_suffix = "_allts"
-        return f"top{self.top}{last_ts_suffix}"
+        return f"top{self.top}"
 
     def mask(
         self,

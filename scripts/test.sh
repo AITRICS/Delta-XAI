@@ -39,7 +39,7 @@ run_main_table() {
     #                 --numensemble ${num_ensemble} \
     #                 --ckptpath ${ckptpath} \
     #                 --explainer ${explainer} \
-    #                 --num_last_timesteps 3 \
+    #                 --time_difference 3 \
     #                 --outpath output/${modeltype}_${data}_${explainer}_${seed} \
     #                 --vis False \
     #                 2>&1
@@ -69,10 +69,10 @@ run_main_table() {
                         --numensemble ${num_ensemble} \
                         --ckptpath ${ckptpath} \
                         --explainer ${explainer} \
-                        --num_last_timesteps 1 \
+                        --time_difference 1 \
                         --top 5 \
                         --outpath output/${modeltype}_${data}_${explainer}_${seed} \
-                        --vis True \
+                        --vis False \
                         --num_vis 30 \
                         2>&1
                 done

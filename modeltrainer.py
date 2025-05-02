@@ -296,10 +296,7 @@ class ModelTrainer:
         self.model.load_state_dict(checkpoint["model_state"])
         self.model = self.model.to(self.device)
 
-        # import pdb; pdb.set_trace()
-        if self.args.num_last_timesteps > 0:
-            self.model = PredictionDifferenceWrapper(self.args, self.model)
-
+        self.model = PredictionDifferenceWrapper(self.args, self.model)
         if self.multi_gpu and torch.cuda.device_count() > 1:
             self.model = nn.DataParallel(self.model)
             self.model = PredictWrapper(self.model)

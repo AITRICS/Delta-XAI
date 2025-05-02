@@ -334,7 +334,7 @@ def get_args():
     # evaluation
     parser.add_argument("--substitution", type=str, default="carry_forward", choices=["zero", "mean", "carry_forward"], help="Substitution strategy")
     parser.add_argument("--top", type=int, default=25, help="Percents to mask per time series")
-    parser.add_argument("--num_last_timesteps", type=int, default=-1, help="Number of last timesteps to mask")
+    parser.add_argument("--time_difference", type=int, default=-1)
 
     # visualization
     parser.add_argument("--vis", type=eval, default=False, help="Visualize explanations")

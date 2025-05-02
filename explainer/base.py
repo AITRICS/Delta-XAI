@@ -25,7 +25,7 @@ class ExplainerConfig:
     device: Optional[str] = None
     n_samples: int = 50  # Default matches current usage in runner
     baseline_type: BaselineType = BaselineType.CARRY_FORWARD
-    num_last_timesteps: int = 1
+    time_difference: int = 1
     additional_args: Dict[str, Any] = None
 
 
@@ -44,7 +44,7 @@ class BaseExplainer(abc.ABC):
         if self.config.baseline_type == BaselineType.ZERO:
             baseline = torch.zeros_like(x)
         elif self.config.baseline_type == BaselineType.TIME_DELTA:
-            time_delta = self.config.num_last_timesteps
+            time_delta = self.config.time_difference
             baseline = x.clone()
             baseline[:, :-time_delta, :] = x[:, :-time_delta, :]
             baseline[:, -time_delta:, :] = x[:, -time_delta - 1 : -1, :]

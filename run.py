@@ -271,14 +271,12 @@ class Params:
     def get_maskers(self, explainer: BaseExplainer) -> List[Masker]:
         maskers = []
         absolutize = not isinstance(explainer, (WinIT, FIT))
-        num_last_timesteps = self.argdict["num_last_timesteps"]
         substitution = self.argdict["substitution"]
         top = self.argdict["top"]
         maskers.append(
             Masker(
                 top,
                 absolutize,
-                num_last_timesteps,
                 substitution,
             )
         )
@@ -498,7 +496,7 @@ class ExplanationRunner:
         config = ExplainerConfig(
             device=self.device,
             baseline_type=BaselineType.TIME_DELTA,
-            num_last_timesteps=args["num_last_timesteps"],
+            time_difference=args["time_difference"],
             additional_args=explainer_dict,
         )
         self.explainers = {}

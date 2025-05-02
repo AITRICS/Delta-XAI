@@ -26,7 +26,7 @@ class GT(BaseExplainer):
         num_steps = int(self.top)
         current_x = x.clone()
         
-        last_t_start = t_len - self.config.num_last_timesteps
+        last_t_start = t_len - self.config.time_difference
         num_t_f_pairs = (t_len - last_t_start) * n_features
         
         # Pre-compute mappings from linear indices to t,f coordinates

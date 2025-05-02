@@ -137,7 +137,7 @@ class PredictionDifferenceWrapper(TorchModel):
         self.args = args
         self.single_model = model
         self.window_size = args.window_size  # look-back window size for predictions
-        self.td = args.num_last_timesteps  # time difference between predictions
+        self.td = args.time_difference  # time difference between predictions
 
     def forward(self, input, mask, static=None, delta=None, timesteps=None, return_all=False):
         if timesteps is None:
