@@ -4,11 +4,14 @@ run_main_table() {
     # seed_list="0 1 2 3 4"
     seed_list="0"
 
-    data_list="mimic3o physionet19"
+    # data_list="mimic3o physionet19"
+    data_list="mimic3o"
     modeltype_list="LSTM"
-    explainer_list="IG"
-    # explainer_list="LIME GradSHAP IG DeepLIFT FO AFO FIT WinIT DeltaSHAP"
-    num_max_jobs=6
+    explainer_list="IG HistIG IH ContraLSP"
+    # explainer_list="IG"
+    # explainer_list="IH"
+    # explainer_list="HistIG GradSHAP IG DeepLIFT FO AFO FIT WinIT TIMING"
+    num_max_jobs=2
 
     # for pair in ${explainer_dataset_pairs}; do
     #     explainer=$(echo $pair | cut -d':' -f1)
@@ -62,7 +65,7 @@ run_main_table() {
                         --eval \
                         --cv ${cv} \
                         --data ${data} \
-                        --testbs 1000 \
+                        --testbs 2000 \
                         --explainerseed ${seed} \
                         --datapath ${datapath} \
                         --modeltype ${modeltype} \
@@ -70,7 +73,9 @@ run_main_table() {
                         --ckptpath ${ckptpath} \
                         --explainer ${explainer} \
                         --time_difference 1 \
-                        --top 5 \
+                        --top_points 10 \
+                        --top_ratio 0.01 \
+                        --use_top_points True \
                         --outpath output/${modeltype}_${data}_${explainer}_${seed} \
                         --vis False \
                         --num_vis 30 \

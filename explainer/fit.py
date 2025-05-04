@@ -6,7 +6,7 @@ import pathlib
 import numpy as np
 import torch
 
-from explainer.explainers import BaseExplainer
+from explainer.base import BaseExplainer
 from models.generator import GeneratorTrainingResults
 from models.jointgenerator import JointFeatureGenerator
 

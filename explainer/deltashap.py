@@ -5,7 +5,7 @@ import torch.nn.functional as F
 from captum.attr._utils.attribution import PerturbationAttribution
 from captum._utils.common import _format_additional_forward_args
 
-from explainer.explainers import BaseExplainer
+from explainer.base import BaseExplainer
 
 
 class ScoreDeltaWrapper(nn.Module):
