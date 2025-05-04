@@ -31,12 +31,15 @@ from data.dataloader import (
 from explainer.base import BaseExplainer, ExplainerConfig, BaselineType
 from explainer.fit import FIT
 from explainer.winit import WinIT
+from explainer.timex import TimeX
 from models.generator import GeneratorTrainingResults
 from modeltrainer import ModelTrainerWithCv
 from utils.masker import Masker
 from utils.plot import BoxPlotter, visualize_per_sample_attribution, visualize_temporal_evolution
 from utils.utils import aggregate_scores, append_df_to_csv, set_seed
 from conf.config import get_args, FEATURE_MAP
+
+from txai.models.bc_model import AblationParameters, transformer_default_args
 
 
 class Params:
@@ -158,6 +161,8 @@ class Params:
                     explainer_dict["n_samples"] = nsamples
                 if explainer == "FIT":
                     generator_dict["FIT"] = [explainer_dict]
+                if explainer == "TimeX":
+                    generator_dict["TimeX"] = [explainer_dict]
                 all_explainer_dict[explainer] = [explainer_dict]
         self._all_explainer_dict = all_explainer_dict
         self._generators_to_train = generator_dict
@@ -270,7 +275,7 @@ class Params:
 
     def get_maskers(self, explainer: BaseExplainer) -> List[Masker]:
         maskers = []
-        absolutize = not isinstance(explainer, (WinIT, FIT))
+        absolutize = not isinstance(explainer, (WinIT, FIT, TimeX))
         substitution = self.argdict["substitution"]
         top = self.argdict["top"]
         maskers.append(
@@ -567,6 +572,28 @@ class ExplanationRunner:
             elif explainer_name == "GT":
                 config.top = args["top"]
                 explainer = ExplainerClass(config)
+            elif explainer_name == 'TimeX':
+                default_transformer_args = transformer_default_args
+                default_abl_params = AblationParameters(archtype=args['archtype'])
+                loss_weight_dict = {
+                    "gsat": args.gsat_weight,
+                    "connect": args.connect_weight,
+                }
+                explainer = ExplainerClass(
+                    device=config.device,
+                    pret_ckpt_path=args.pret_ckpt_path,
+                    d_inp=self.dataset.train_mu.shape[-1],
+                    max_len=self.dataset.train_mu.shape[0],
+                    n_classes=1,
+                    n_prototypes=args['n_prototypes'],
+                    gsat_r=args['gsat_r'],
+                    transformer_args=default_transformer_args,
+                    ablation_parameters=default_abl_params,
+                    loss_weight_dict=loss_weight_dict,
+                    archtype=args['archtype'],
+                    mu=self.dataset.train_mu,
+                    std=self.dataset.train_std,
+                )
             else:
                 explainer = ExplainerClass(config)
 

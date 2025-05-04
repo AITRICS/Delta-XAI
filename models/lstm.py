@@ -26,17 +26,23 @@ class LSTM(nn.Module):
         ignore_static=False,
         return_all=False,
         predict_mode=False,
+        get_embedding=False,
+        captum_input=True,
+        show_sizes=False,
     ):
         h, _ = self.lstm(x)
         h = torch.mean(h, 1)
-        output = self.fc1(h)
-        output = self.relu(output)
-        output = self.bn(output)
-        output = self.dropout(output)
-        output = self.fc2(output)
+        emb = self.fc1(h)
+        emb = self.relu(emb)
+        emb = self.bn(emb)
+        emb = self.dropout(emb)
+        output = self.fc2(emb)
         if predict_mode:
             output = self.sigmoid(output)
-        return output
+        if not get_embedding:
+            return output
+        else:
+            return output, emb
 
     def predict(
         self,

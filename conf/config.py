@@ -375,4 +375,12 @@ def get_args():
     parser.add_argument("--deltashap_normalize", type=eval, default=True, help="Normalize DeltaSHAP scores")
     parser.add_argument("--deltashap_baseline", type=str, default="carryforward", choices=["carryforward", "zero"], help="Baseline for DeltaSHAP")
 
+    # TimeX
+    parser.add_argument("--pret_ckpt_path", type=str, default="./ckpt/", help="Checkpoint path for pretrained model encoder_main and encoder_t")
+    parser.add_argument("--n_prototypes", type=int, default=50, help="Number of clustering centroid")
+    parser.add_argument("--gsat_r", type=float, default=0.5, help="Default R term")
+    parser.add_argument("--gsat_weight", type=float, default=1.0, help="Default weight on gsat loss")
+    parser.add_argument("--connect_weight", type=float, default=2.0, help="Default weight on connect loss")
+    parser.add_argument("--archtype", type=str, default="lstm", help="Default Model for encoder_main and encoder_t")
+
     return parser.parse_args()
