@@ -3,11 +3,12 @@ train_gen() {
     # data_list="mimic3o physionet19"
     data_list="mimic3o"
     # explainer_list="fit winit"
-    explainer_list="winit"
+    explainer_list="TimeXPP"
 
     for data in ${data_list}; do
         datapath=data/${data}
         ckptpath=ckpt/LSTM/${data}/model.best.pth.tar
+        saveckptpath=explainer_ckpt/TimeXPP/${data}/
         for explainer in ${explainer_list}; do
             CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m run \
             --traingen \
@@ -15,6 +16,9 @@ train_gen() {
             --datapath ${datapath} \
             --modeltype ${modeltype} \
             --ckptpath ${ckptpath} \
+            --ckpt_save_path ${saveckptpath} \
+            --pret_ckpt_path ${ckptpath} \
+            --epoch 21 \
             --cv 0 \
             --explainer ${explainer} \
             --skipexplain \

@@ -32,6 +32,7 @@ from explainer.base import BaseExplainer, ExplainerConfig, BaselineType
 from explainer.fit import FIT
 from explainer.winit import WinIT
 from explainer.timex import TimeX
+from explainer.timexpp import TimeXPP
 from models.generator import GeneratorTrainingResults
 from modeltrainer import ModelTrainerWithCv
 from utils.masker import Masker
@@ -161,8 +162,8 @@ class Params:
                     explainer_dict["n_samples"] = nsamples
                 if explainer == "FIT":
                     generator_dict["FIT"] = [explainer_dict]
-                if explainer == "TimeX":
-                    generator_dict["TimeX"] = [explainer_dict]
+                if explainer in ["TimeX", "TimeXPP"] :
+                    generator_dict[explainer] = [explainer_dict]
                 all_explainer_dict[explainer] = [explainer_dict]
         self._all_explainer_dict = all_explainer_dict
         self._generators_to_train = generator_dict
@@ -275,7 +276,7 @@ class Params:
 
     def get_maskers(self, explainer: BaseExplainer) -> List[Masker]:
         maskers = []
-        absolutize = not isinstance(explainer, (WinIT, FIT, TimeX))
+        absolutize = not isinstance(explainer, (WinIT, FIT, TimeX, TimeXPP))
         substitution = self.argdict["substitution"]
         top = self.argdict["top"]
         maskers.append(
@@ -572,16 +573,18 @@ class ExplanationRunner:
             elif explainer_name == "GT":
                 config.top = args["top"]
                 explainer = ExplainerClass(config)
-            elif explainer_name == 'TimeX':
+            elif explainer_name in ['TimeX', 'TimeXPP']:
                 default_transformer_args = transformer_default_args
                 default_abl_params = AblationParameters(archtype=args['archtype'])
                 loss_weight_dict = {
-                    "gsat": args.gsat_weight,
-                    "connect": args.connect_weight,
+                    "gsat": args['gsat_weight'],
+                    "connect": args['connect_weight'],
                 }
                 explainer = ExplainerClass(
+                    config=config,
                     device=config.device,
-                    pret_ckpt_path=args.pret_ckpt_path,
+                    pret_ckpt_path=args['pret_ckpt_path'],
+                    ckpt_save_path=args['ckpt_save_path'],
                     d_inp=self.dataset.train_mu.shape[-1],
                     max_len=self.dataset.train_mu.shape[0],
                     n_classes=1,
@@ -623,8 +626,8 @@ class ExplanationRunner:
         for cv in self.dataset.cv_to_use():
             self.log.info(f"Training generator for cv={cv}")
             gen_result = self.explainers[cv].train_generators(
-                self.dataset.train_loaders[cv],
-                self.dataset.valid_loaders[cv],
+                self.dataset.train_loaders,
+                self.dataset.valid_loaders,
                 num_epochs,
             )
             self.explainers[cv].test_generators(self.dataset.test_loader)

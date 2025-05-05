@@ -377,6 +377,7 @@ def get_args():
 
     # TimeX
     parser.add_argument("--pret_ckpt_path", type=str, default="./ckpt/", help="Checkpoint path for pretrained model encoder_main and encoder_t")
+    parser.add_argument("--ckpt_save_path", type=str, default="./ckpt/", help="Checkpoint path for pretrained model encoder_main and encoder_t")
     parser.add_argument("--n_prototypes", type=int, default=50, help="Number of clustering centroid")
     parser.add_argument("--gsat_r", type=float, default=0.5, help="Default R term")
     parser.add_argument("--gsat_weight", type=float, default=1.0, help="Default weight on gsat loss")

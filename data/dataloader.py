@@ -583,16 +583,16 @@ class Mimic3o(DeltaXAIDataset):
                 train_pid = np.array(train_data_pkl['pid'])
                 train_intervals = np.array(train_data_pkl['interval'])
                 train_labels = np.array(train_data_pkl['label'])
-                if 'TimeX' in self.args.get("explainer", []):
+                if 'TimeX' in self.args.get("explainer", []) or 'TimeXPP' in self.args.get("explainer", []):
                     self.train_mu = torch.Tensor(np.mean(train_data, 0))
                     self.train_std = torch.Tensor(np.std(train_data, 0))
 
-                if 'TimeX' in self.args.get("explainer", []):
+                if 'TimeX' in self.args.get("explainer", []) or 'TimeXPP' in self.args.get("explainer", []):
                     class CustomTensorDataset(TensorDataset):
                         def __getitem__(self, index):
                             items = super().__getitem__(index)
-                            items = [items[idx] for idx in range(items)]
-                            return tuple(items.append(torch.tensor(index).long()))
+                            items = [items[idx] for idx in range(len(items))] + [torch.tensor(index).long()]
+                            return items
 
                     self.train_loaders = DataLoader(
                         CustomTensorDataset(
