@@ -9,6 +9,7 @@ import numpy as np
 import logging
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from pytorch_lightning.utilities.rank_zero import rank_zero_only
 from types import MethodType
 
@@ -228,7 +229,7 @@ class TimeXPP(BaseExplainer):
         z_ps = torch.cat(z_ps, 0)[:self.n_prototypes]
         self.model.prototypes = torch.nn.Parameter(z_ps.detach().clone())
 
-    def kl_divergence_gaussian(mean1, logvar1, mean2, logvar2):
+    def kl_divergence_gaussian(self, mean1, logvar1, mean2, logvar2):
         kl_div = 0.5 * torch.mean((logvar2 - logvar1 - 1 + (logvar1.exp() + (mean1 - mean2).pow(2)) / logvar2.exp()))
         return kl_div
 
