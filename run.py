@@ -268,19 +268,22 @@ class Params:
         else:
             return base_path / f"{model_type}"
 
+
+
+
     def get_maskers(self, explainer: BaseExplainer) -> List[Masker]:
         maskers = []
         absolutize = not isinstance(explainer, (WinIT, FIT))
         substitution = self.argdict["substitution"]
-        top = self.argdict["top"]
-        maskers.append(
-            Masker(
-                top,
-                absolutize,
-                substitution,
-            )
-        )
+
+        top_points = self.argdict["top_points"]
+        top_ratio = self.argdict["top_ratio"]
+        use_top_points = self.argdict["use_top_points"]
+        masker = Masker(top_points, top_ratio, use_top_points, absolutize, substitution)
+
+        maskers.append(masker)
         return maskers
+
 
 
 class ExplanationRunner:

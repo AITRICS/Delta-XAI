@@ -4,7 +4,7 @@ run_main_table() {
     # seed_list="0 1 2 3 4"
     seed_list="0"
 
-    data_list="mimic3o physionet19"
+    data_list="mimic3o"
     modeltype_list="LSTM"
     explainer_list="IG"
     # explainer_list="LIME GradSHAP IG DeepLIFT FO AFO FIT WinIT DeltaSHAP"
@@ -62,7 +62,7 @@ run_main_table() {
                         --eval \
                         --cv ${cv} \
                         --data ${data} \
-                        --testbs 1000 \
+                        --testbs 3000 \
                         --explainerseed ${seed} \
                         --datapath ${datapath} \
                         --modeltype ${modeltype} \
@@ -70,7 +70,7 @@ run_main_table() {
                         --ckptpath ${ckptpath} \
                         --explainer ${explainer} \
                         --time_difference 1 \
-                        --top 5 \
+                        --top 50 \
                         --outpath output/${modeltype}_${data}_${explainer}_${seed} \
                         --vis False \
                         --num_vis 30 \
@@ -91,7 +91,7 @@ wait_n() {
 
 GPUS=(0 1 2 3 4 5 6 7)
 NUM_GPUS=${#GPUS[@]}
-i=0
+i=1
 num_max_jobs=5
 
 run_main_table

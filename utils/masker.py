@@ -6,273 +6,220 @@ import torch
 
 
 class Masker:
-    """
-    A class used to compute performance drop using different masking methods.
-    """
-
     def __init__(
         self,
-        top: int | float,
+        top_points: int | float,
+        top_ratio: int | float,
+        use_top_points: bool,
         absolutize: bool,
         substitution: str = "carry_forward",
     ):
-        self.top = top
-        self.absolutize = absolutize
-        self.substitution = substitution  # one of "carry_forward", "zero", "mean"
-        self.select_top = True
-        self.mask_value = 0
+        self.top_points     = top_points
+        self.top_ratio      = top_ratio
+        self.use_top_points = use_top_points
+        self.absolutize     = absolutize
+        self.substitution   = substitution  # "carry_forward", "zero", or "mean"
+        self.select_top     = True
+        self.mask_value     = 0
 
+        # to be filled by precompute_rankings()
+        self.inst_rankings: Dict[int, np.ndarray] = {}
+        # patient‐level rankings if you use macro_mask
+        self.macro_rankings: Dict[int, Dict[int, np.ndarray]] = {}
+
+        # tracking how many were masked
         self.start_masked_count: Dict[int, np.ndarray] = {}
-        self.all_masked_count: Dict[int, np.ndarray] = {}
-        self.feature_masked: Dict[int, np.ndarray] = {}
+        self.all_masked_count:   Dict[int, np.ndarray] = {}
 
     def get_name(self) -> str:
-        return f"top{self.top}"
+        return f"top{self.top_points}_{self.top_ratio}_{self.use_top_points}"
 
-    def mask(
+    def precompute_rankings(
         self,
-        x: np.ndarray | torch.Tensor,
-        mask: np.ndarray | torch.Tensor,
         importances: Dict[int, np.ndarray],
-    ) -> Tuple[Dict[int, np.ndarray], Dict[int, np.ndarray], Dict[int, np.ndarray]]:
-        # → convert to numpy
-        if isinstance(x, torch.Tensor):
-            x = x.cpu().numpy()
-        if isinstance(mask, torch.Tensor):
-            mask = mask.cpu().numpy()
-
-        if not self.select_top:
-            importances = {cv: -importance for cv, importance in importances.items()}
-
-        # remember original dtypes for casting back
-        orig_x_dtype = x.dtype
-        orig_mask_dtype = mask.dtype
-
-
+        x: np.ndarray,
+        mask: np.ndarray,
+        pids: np.ndarray,
+        intervals: np.ndarray,
+    ) -> None:
+        """
+        Precompute:
+          - instance‐level top‐max_k indices per CV
+          - (optional) patient‐level top‐max_k indices per CV per pid
+        """
         B, T, F = x.shape
-        new_xs: Dict[int, np.ndarray] = {}
-        new_masks: Dict[int, np.ndarray] = {}
-        importance_masks: Dict[int, np.ndarray] = {}
+        N = T * F
 
-        # Precompute per-sample×feature means if needed
-        if self.substitution == "mean":
-            observed_mask = mask > 0  # shape (B, T, F)
-            tmp = np.where(observed_mask, x, np.nan)
-            means = np.nanmean(tmp, axis=1)  # shape (B, F)
-            means = np.where(np.isnan(means), self.mask_value, means)
+        # compute the largest k we'll ever need
+        if self.use_top_points:
+            max_k = min(int(self.top_points), N)
+        else:
+            max_k = int(np.ceil(self.top_ratio * N))
+
+        # INSTANCE‐LEVEL partial‐sort
+        for cv, imp in importances.items():
+            scores = np.abs(imp) if self.absolutize else imp.copy()
+            if not self.select_top:
+                scores = -scores
+            flat = scores.reshape(B, -1)                        # (B, N)
+            # pick top‐max_k unsorted
+            idx_unsorted = np.argpartition(-flat, max_k - 1, axis=1)[:, :max_k]  # (B, max_k)
+            # now sort those top‐max_k
+            topk_scores = np.take_along_axis(flat, idx_unsorted, axis=1)
+            order       = np.argsort(-topk_scores, axis=1)
+            self.inst_rankings[cv] = np.take_along_axis(idx_unsorted, order, axis=1)
+
+        # MACRO‐LEVEL partial‐sort per patient (if using macro_mask)
+        intervals_int = np.floor(intervals).astype(int)
+        idx = np.arange(T)[None, :]
+        rel_time = np.clip(intervals_int[:, None] - (T - 1 - idx), 0, None).astype(int)
 
         for cv, imp in importances.items():
-            new_x = x.copy().astype(float)  # for NaN support
-            new_mask = mask.copy()
-            full_imp_mask = np.zeros_like(new_x, dtype=int)
-
-            # select all timesteps
-            ts = list(range(T))
-
-            # get and optionally absolutize scores
-            scores = imp[:, ts, :]
-            if self.absolutize:
-                scores = np.abs(scores)
+            pid_dict: Dict[int, np.ndarray] = {}
+            scores = np.abs(imp) if self.absolutize else imp.copy()
             if not self.select_top:
                 scores = -scores
 
-            # flatten (B, T*F)
-            flat_scores = scores.reshape(B, -1)
+            for pid in np.unique(pids):
+                bidx = np.where(pids == pid)[0]
+                if bidx.size == 0:
+                    continue
 
-            # determine which positions to remove
-            to_remove = np.zeros_like(flat_scores, dtype=bool)
-            total_positions = flat_scores.shape[1]
+                # accumulate (bin,feature) attributions
+                vals_list, bin_list = [], []
+                for b in bidx:
+                    rt = rel_time[b]
+                    vt = np.nonzero(rt >= 0)[0]
+                    if vt.size == 0:
+                        continue
+                    sl = scores[b, vt, :].astype(float)
+                    sl[sl == 0] = np.nan
+                    vals_list.append(sl)
+                    bin_list.append(rt[vt])
 
-            if isinstance(self.top, float):
-                k = int(np.ceil(self.top * total_positions))
-                for b in range(B):
-                    if k > 0:
-                        idxs = np.argpartition(-flat_scores[b], k - 1)[:k]
-                        to_remove[b, idxs] = True
-            else:
-                k = min(int(self.top), total_positions)
-                idxs = np.argpartition(-flat_scores, k - 1, axis=1)[:, :k]
-                rows = np.arange(B)[:, None]
-                to_remove[rows, idxs] = True
+                if not vals_list:
+                    continue
 
-            # reshape back to (B, T, F)
-            to_remove_3d = to_remove.reshape(B, len(ts), F)
-            full_drop = np.zeros((B, T, F), dtype=bool)
-            full_drop[:, ts, :] = to_remove_3d
+                vals = np.vstack(vals_list)         # (M, F)
+                bins = np.concatenate(bin_list)     # (M,)
+                uniq_r = np.unique(bins)
+                bin_imp = np.zeros((uniq_r.size, F), float)
 
-            # update mask and record importance mask
-            new_mask[full_drop] = 0
-            full_imp_mask[full_drop] = 1
+                # per‐bin mean excluding zeros
+                for j, r in enumerate(uniq_r):
+                    sel = bins == r
+                    m   = vals[sel]
+                    m[m == 0] = np.nan
+                    avg = np.nanmean(m, axis=0)
+                    bin_imp[j] = np.nan_to_num(avg)
 
-            # apply substitution
-            if self.substitution == "carry_forward":
-                new_x[full_drop] = np.nan
-                arr = new_x.transpose(0, 2, 1).reshape(B * F, T)
-                df = pd.DataFrame(arr).ffill(axis=1).fillna(self.mask_value, axis=1)
-                new_x = df.values.reshape(B, F, T).transpose(0, 2, 1)
+                flat_bin = bin_imp.reshape(-1)
+                L = flat_bin.size
 
-            elif self.substitution == "zero":
-                new_x[full_drop] = self.mask_value
+                # how many to keep
+                if self.use_top_points:
+                    k = min(int(self.top_points), L)
+                else:
+                    k = int(np.ceil(self.top_ratio * L))
+                if k <= 0:
+                    continue
 
-            elif self.substitution == "mean":
-                mean_exp = means[:, None, :]  # (B,1,F)
-                new_x[full_drop] = mean_exp[full_drop]
+                idx_uns = np.argpartition(-flat_bin, k - 1)[:k]
+                topk_scores = flat_bin[idx_uns]
+                order       = np.argsort(-topk_scores)
+                pid_dict[pid] = idx_uns[order]
 
-            else:
-                raise ValueError(f"Unknown substitution: {self.substitution}")
+            self.macro_rankings[cv] = pid_dict
 
-            # cast back to original dtypes
-            new_x = new_x.astype(orig_x_dtype)
-            new_mask = new_mask.astype(orig_mask_dtype)
-
-            # store
-            new_xs[cv] = new_x
-            new_masks[cv] = new_mask
-            importance_masks[cv] = full_imp_mask
-            self.start_masked_count[cv] = full_imp_mask.copy()
-            self.all_masked_count[cv] = full_imp_mask.copy()
-
-        return new_xs, new_masks, importance_masks
-
-    def macro_mask(
+    def mask(
         self,
-        x: np.ndarray | torch.Tensor,
-        mask: np.ndarray | torch.Tensor,
+        x: np.ndarray,
+        mask: np.ndarray,
         importances: Dict[int, np.ndarray],
-        pids: np.ndarray,
-        intervals: np.ndarray,
     ) -> Tuple[Dict[int, np.ndarray], Dict[int, np.ndarray], Dict[int, np.ndarray]]:
         """
-        Patient‐level masking:
-        • Align time by `intervals` into integer relative‐time bins r≥0
-        • For each patient and each (r, f), average attributions across instances at that r,
-            EXCLUDING any zero attributions when computing that mean
-        • Flatten to length |uniq_r|*F and pick top‐n_points := ceil(top * |uniq_r| * F)
-        • Mask exactly those (r, f) across all timesteps & instances of that patient
+        Instance‐level masking using only the precomputed top‐k indices,
+        and pure‐NumPy carry‐forward fill without pandas.
         """
-
-        # 1) to numpy & remember dtypes
-        if isinstance(x, torch.Tensor):
-            x = x.cpu().numpy()
-        if isinstance(mask, torch.Tensor):
-            mask = mask.cpu().numpy()
-        orig_x_dtype, orig_mask_dtype = x.dtype, mask.dtype
-
         B, T, F = x.shape
-        new_xs: Dict[int, np.ndarray] = {}
-        new_masks: Dict[int, np.ndarray] = {}
-        imp_masks: Dict[int, np.ndarray] = {}
+        N = T * F
+
+        # pre‐allocate scratch buffers
+        new_x    = x.astype(float)             # single copy
+        new_m    = mask.copy()                 # single copy
+        fm       = np.zeros((B, T, F), bool)
+        drop_flat= np.zeros((B, N),  bool)
+        flat_buf = np.empty((B, N),    float)
 
         # precompute per‐sample means if needed
         if self.substitution == "mean":
             obs   = mask > 0
             tmp   = np.where(obs, x, np.nan)
-            means = np.nanmean(tmp, axis=1)           # (B, F)
-            means = np.where(np.isnan(means), self.mask_value, means)
+            means = np.nanmean(tmp, axis=1)      # (B, F)
+            means = np.nan_to_num(means, nan=self.mask_value)
 
-        # compute integer relative‐time bins
-        intervals_int = np.floor(intervals).astype(int)
-        idx           = np.arange(T)[None, :]       # (1, T)
-        rel_time      = intervals_int[:, None] - (T - 1 - idx)
-        rel_time      = np.clip(rel_time, 0, None).astype(int)  # (B, T)
-
-        unique_pids = np.unique(pids)
+        out_xs, out_ms, out_fm = {}, {}, {}
 
         for cv, imp in importances.items():
-            new_x         = x.copy().astype(float)
-            new_mask      = mask.copy()
-            full_imp_mask = np.zeros_like(new_x, dtype=int)
-
-            # optionally absolutize
-            scores = np.abs(imp) if self.absolutize else imp  # (B, T, F)
+            # 1) flatten & prepare
+            scores = np.abs(imp) if self.absolutize else imp.copy()
             if not self.select_top:
                 scores = -scores
+            flat_buf[:] = scores.reshape(B, -1)
 
-            # build per‐patient bins of shape (|uniq_r|, F)
-            pat_bins: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
-            for pid in unique_pids:
-                bidx    = np.where(pids == pid)[0]
-                imp_pid = scores[bidx]      # (n_pid, T, F)
-                rt_pid  = rel_time[bidx]    # (n_pid, T)
+            # 2) slice out top‐k from precomputed rankings
+            ranked = self.inst_rankings[cv]       # (B, max_k)
+            if self.use_top_points:
+                k = min(int(self.top_points), N)
+            else:
+                k = int(np.ceil(self.top_ratio * N))
 
-                imp_flat = imp_pid.reshape(-1, F)   # (n_pid*T, F)
-                rt_flat  = rt_pid.reshape(-1)       # (n_pid*T,)
+            if k > 0:
+                topk = ranked[:, :k]              # (B, k)
+                drop_flat[:] = False
+                rows = np.arange(B)[:, None]
+                drop_flat[rows, topk] = True
+                drop = drop_flat.reshape(B, T, F)
+            else:
+                drop = np.zeros((B, T, F), bool)
 
-                # keep only valid bins
-                valid    = rt_flat >= 0
-                imp_v    = imp_flat[valid]          # (N_valid, F)
-                rt_v     = rt_flat[valid]           # (N_valid,)
-
-                uniq_r   = np.unique(rt_v)          # sorted list of bins
-                bin_imp  = np.zeros((len(uniq_r), F), dtype=float)
-
-                # compute per‐bin means excluding zeros
-                for j, r in enumerate(uniq_r):
-                    sel      = (rt_v == r)
-                    imp_sel  = imp_v[sel]           # (n_bin, F)
-                    # replace zeros with nan so np.nanmean skips them
-                    imp_sel_nz = imp_sel.copy()
-                    imp_sel_nz[imp_sel_nz == 0] = np.nan
-                    mean_vals  = np.nanmean(imp_sel_nz, axis=0)
-                    # any feature all‐zero → nan → set to 0
-                    mean_vals  = np.where(np.isnan(mean_vals), 0.0, mean_vals)
-                    bin_imp[j] = mean_vals
-
-                pat_bins[pid] = (uniq_r, bin_imp)
-
-            # 4) pick top‐n_points in each (|uniq_r|*F)
-            to_mask_by_pid: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
-            for pid, (uniq_r, bin_imp) in pat_bins.items():
-                LF       = len(uniq_r) * F
-                n_points = (
-                    int(self.top)
-                    if isinstance(self.top, int)
-                    else int(np.ceil(self.top * LF))
-                )
-                flat     = bin_imp.reshape(-1)
-                idxs     = np.argpartition(-flat, n_points - 1)[:n_points]
-                mask2d   = np.zeros_like(bin_imp, dtype=bool)
-                rows     = idxs // F
-                cols     = idxs % F
-                mask2d[rows, cols] = True
-                to_mask_by_pid[pid] = (uniq_r, mask2d)
-
-            # 5) build full_drop mask (B, T, F)
-            full_drop = np.zeros((B, T, F), dtype=bool)
-            for b in range(B):
-                pid, (uniq_r, mask2d) = pids[b], to_mask_by_pid[pids[b]]
-                bin_idx = np.searchsorted(uniq_r, rel_time[b])
-                full_drop[b] = mask2d[bin_idx]
-
-            # 6) apply mask & record
-            new_mask[full_drop]       = 0
-            full_imp_mask[full_drop]  = 1
-
-            # 7) substitution
+            # 3) apply mask
+            new_m[:] = mask
+            new_m[drop] = 0
+            fm[:]      = drop
+            new_x[:]   = x
             if self.substitution == "carry_forward":
-                new_x[full_drop] = np.nan
-                arr = new_x.transpose(0,2,1).reshape(B*F, T)
-                df  = pd.DataFrame(arr).ffill(axis=1).fillna(self.mask_value, axis=1)
-                new_x = df.values.reshape(B, F, T).transpose(0,2,1)
+                # mark masked as nan
+                new_x[drop] = np.nan
+                # pure‐NumPy forward‐fill along T
+                arr = new_x.transpose(0,2,1).reshape(B*F, T)  # (B*F, T)
+                valid = ~np.isnan(arr)
+                idx   = np.where(valid, np.arange(T), 0)
+                idx   = np.maximum.accumulate(idx, axis=1)
+                filled = arr[np.arange(B*F)[:,None], idx]
+                filled[np.isnan(filled)] = self.mask_value
+                new_x[:] = filled.reshape(B, F, T).transpose(0,2,1)
 
             elif self.substitution == "zero":
-                new_x[full_drop] = self.mask_value
+                new_x[:] = x
+                new_x[drop] = self.mask_value
 
             elif self.substitution == "mean":
-                new_x[full_drop] = means[:, None, :][full_drop]
+                new_x[:] = x
+                mexp = means[:, None, :]
+                new_x[drop] = mexp[drop]
 
             else:
                 raise ValueError(f"Unknown substitution: {self.substitution}")
 
-            # 8) cast back to original dtypes
-            new_x    = new_x.astype(orig_x_dtype)
-            new_mask = new_mask.astype(orig_mask_dtype)
+            # 4) store results
+            out_xs[cv] = new_x.copy().astype(x.dtype)
+            out_ms[cv] = new_m.copy().astype(mask.dtype)
+            out_fm[cv] = fm.copy().astype(int)
+            self.start_masked_count[cv] = out_fm[cv].copy()
+            self.all_masked_count[cv]   = out_fm[cv].copy()
 
-            # 9) store
-            new_xs[cv]        = new_x
-            new_masks[cv]     = new_mask
-            imp_masks[cv]     = full_imp_mask
-            self.start_masked_count[cv] = full_imp_mask.copy()
-            self.all_masked_count[cv]   = full_imp_mask.copy()
+        return out_xs, out_ms, out_fm
 
-        return new_xs, new_masks, imp_masks
+    # macro_mask can be implemented similarly, using self.macro_rankings[cv][pid]
+    # and the same pure‐NumPy forward‐fill in place of pandas.

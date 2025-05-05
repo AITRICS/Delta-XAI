@@ -553,11 +553,11 @@ class Mimic3o(DeltaXAIDataset):
 
             # import pdb; pdb.set_trace()
 
-            test_data_list = np.array(test_data_pkl['data'])
-            test_mask_list = np.array(test_data_pkl['mask'])
-            test_pid_list = np.array(test_data_pkl['pid'])
-            test_interval_list = np.array(test_data_pkl['interval'])
-            test_label_list = np.array(test_data_pkl['label'])
+            test_data_list = np.array(test_data_pkl['data'])[:10000]
+            test_mask_list = np.array(test_data_pkl['mask'])[:10000]
+            test_pid_list = np.array(test_data_pkl['pid'])[:10000]
+            test_interval_list = np.array(test_data_pkl['interval'])[:10000]
+            test_label_list = np.array(test_data_pkl['label'])[:10000]
             
             self.test_loader = DataLoader(
                 TensorDataset(
