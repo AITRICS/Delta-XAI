@@ -7,7 +7,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
-from explainer.explainers import BaseExplainer
+from explainer.base import BaseExplainer
 from models.generator import (
     FeatureGenerator,
     BaseFeatureGenerator,

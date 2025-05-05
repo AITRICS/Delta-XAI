@@ -18,7 +18,7 @@ from data.dataloader import (
     SimulatedState,
     SimulatedSpike,
 )
-from explainer.explainers import BaseExplainer
+from explainer.base import BaseExplainer
 from explainer.fit import FIT
 from explainer.winit import WinIT
 from utils.masker import Masker
@@ -333,7 +333,9 @@ def get_args():
 
     # evaluation
     parser.add_argument("--substitution", type=str, default="carry_forward", choices=["zero", "mean", "carry_forward"], help="Substitution strategy")
-    parser.add_argument("--top", type=int, default=25, help="Percents to mask per time series")
+    parser.add_argument("--top_points", type=int, default=50, help="Number of points to mask")
+    parser.add_argument("--top_ratio", type=float, default=0.01, help="Ratio to mask per time series")
+    parser.add_argument("--use_top_points", type=eval, default=True, help="Use top points or top ratio")
     parser.add_argument("--time_difference", type=int, default=-1)
 
     # visualization

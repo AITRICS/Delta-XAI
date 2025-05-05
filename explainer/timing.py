@@ -1,7 +1,7 @@
 import numpy as np
 import torch
 
-from explainer.explainers import BaseExplainer, ExplainerConfig
+from explainer.base import BaseExplainer, ExplainerConfig
 
 
 class TIMING(BaseExplainer):

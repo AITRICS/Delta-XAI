@@ -6,9 +6,13 @@ run_main_table() {
 
     data_list="mimic3o"
     modeltype_list="LSTM"
-    explainer_list="IG"
-    # explainer_list="LIME GradSHAP IG DeepLIFT FO AFO FIT WinIT DeltaSHAP"
-    num_max_jobs=6
+    # explainer_list="IG HistIG IH ContraLSP"
+    # explainer_list="IG HistIG"
+    explainer_list="HistIG"
+    # explainer_list="IG"
+    # explainer_list="IH"
+    # explainer_list="HistIG GradSHAP IG DeepLIFT FO AFO FIT WinIT TIMING"
+    num_max_jobs=2
 
     # for pair in ${explainer_dataset_pairs}; do
     #     explainer=$(echo $pair | cut -d':' -f1)
@@ -48,7 +52,7 @@ run_main_table() {
     #     done
     # done
 
-    for modeltype in ${modeltype_list}; do
+    for modeltype in ${modeltype_list}; d[o
         for explainer in ${explainer_list}; do
             for data in ${data_list}; do
                 ckptpath=ckpt/${modeltype}/${data}/model.best.pth.tar
@@ -70,7 +74,9 @@ run_main_table() {
                         --ckptpath ${ckptpath} \
                         --explainer ${explainer} \
                         --time_difference 1 \
-                        --top 50 \
+                        --top_points 50 \
+                        --top_ratio 0.01 \
+                        --use_top_points True \
                         --outpath output/${modeltype}_${data}_${explainer}_${seed} \
                         --vis False \
                         --num_vis 30 \
@@ -91,7 +97,7 @@ wait_n() {
 
 GPUS=(0 1 2 3 4 5 6 7)
 NUM_GPUS=${#GPUS[@]}
-i=1
+i=2
 num_max_jobs=5
 
 run_main_table
