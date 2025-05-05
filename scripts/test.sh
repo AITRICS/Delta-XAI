@@ -6,11 +6,14 @@ run_main_table() {
 
     # data_list="mimic3o physionet19"
     data_list="mimic3o"
+    # data_list="physionet19"
     modeltype_list="LSTM"
-    explainer_list="IG HistIG IH ContraLSP"
-    # explainer_list="IG"
-    # explainer_list="IH"
     # explainer_list="HistIG GradSHAP IG DeepLIFT FO AFO FIT WinIT TIMING"
+    # explainer_list="IG HistIG IH ContraLSP"
+    # explainer_list="ContraLSP"
+    # explainer_list="HistIG IH ContraLSP"
+    # explainer_list="HistIG"
+    explainer_list="IG HistIG ContraLSP IH"
     num_max_jobs=2
 
     # for pair in ${explainer_dataset_pairs}; do
@@ -73,12 +76,12 @@ run_main_table() {
                         --ckptpath ${ckptpath} \
                         --explainer ${explainer} \
                         --time_difference 1 \
-                        --top_points 10 \
+                        --top_points 50 \
                         --top_ratio 0.01 \
                         --use_top_points True \
                         --outpath output/${modeltype}_${data}_${explainer}_${seed} \
                         --vis False \
-                        --num_vis 30 \
+                        --num_vis 10 \
                         2>&1
                 done
             done
@@ -96,7 +99,7 @@ wait_n() {
 
 GPUS=(0 1 2 3 4 5 6 7)
 NUM_GPUS=${#GPUS[@]}
-i=0
+i=1
 num_max_jobs=5
 
 run_main_table

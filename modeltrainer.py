@@ -349,19 +349,17 @@ class ModelTrainer:
             x, mask = batch[0], batch[1]
             x, mask = x.to(self.device), mask.to(self.device)
 
-            # Use forward method which will be parallelized by DataParallel
-            logits = self.model(x, mask)
+            probs = self.model.predict(x, mask).detach().cpu().numpy()
 
-            # For binary classification, output is shape [B, 1]
-            if self.num_classes <= 2:
-                logits = logits.squeeze(-1)  # Remove last dimension if present
-                if with_activation:
-                    probs = torch.sigmoid(logits)
-            else:
-                if with_activation:
-                    probs = torch.softmax(logits, dim=1)
-
-            probs = probs.detach().cpu().numpy()
+            # logits = self.model(x, mask)
+            # if self.num_classes <= 2:
+            #     logits = logits.squeeze(-1)
+            #     if with_activation:
+            #         probs = torch.sigmoid(logits)
+            # else:
+            #     if with_activation:
+            #         probs = torch.softmax(logits, dim=1)
+            # probs = probs.detach().cpu().numpy()
             outputs.append(probs)
         return np.concatenate(outputs, axis=0)
 

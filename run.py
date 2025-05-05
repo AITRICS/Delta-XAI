@@ -5,6 +5,7 @@ import pathlib
 import time
 from datetime import datetime
 import warnings
+
 warnings.filterwarnings(action="ignore")
 from typing import Any, Dict, List
 from tqdm import tqdm
@@ -14,6 +15,7 @@ import pandas as pd
 from scipy.stats import rankdata
 from sklearn import metrics
 import torch
+
 torch.set_printoptions(linewidth=250)
 torch.cuda.reset_peak_memory_stats("cuda")
 from torch.utils.data import TensorDataset, DataLoader
@@ -34,7 +36,11 @@ from explainer.winit import WinIT
 from models.generator import GeneratorTrainingResults
 from modeltrainer import ModelTrainerWithCv
 from utils.masker import Masker
-from utils.plot import BoxPlotter, visualize_per_sample_attribution, visualize_temporal_evolution
+from utils.plot import (
+    BoxPlotter,
+    visualize_per_sample_attribution,
+    visualize_temporal_evolution,
+)
 from utils.utils import aggregate_scores, append_df_to_csv, set_seed
 from conf.config import get_args, FEATURE_MAP
 
@@ -362,10 +368,18 @@ class ExplanationRunner:
         test_aucs = [round(v.auc, 6) for v in test_results.values()]
         test_auprcs = [round(v.auprc, 6) for v in test_results.values()]
         test_f1s = [round(v.f1, 6) for v in test_results.values()]
-        self.log.info(f"Average Accuracy = {np.mean(test_accs):.4f}\u00b1{np.std(test_accs):.4f}")
-        self.log.info(f"Average AUROC = {np.mean(test_aucs):.4f}\u00b1{np.std(test_aucs):.4f}")
-        self.log.info(f"Average AUPRC = {np.mean(test_auprcs):.4f}\u00b1{np.std(test_auprcs):.4f}")
-        self.log.info(f"Average F1 = {np.mean(test_f1s):.4f}\u00b1{np.std(test_f1s):.4f}")
+        self.log.info(
+            f"Average Accuracy = {np.mean(test_accs):.4f}\u00b1{np.std(test_accs):.4f}"
+        )
+        self.log.info(
+            f"Average AUROC = {np.mean(test_aucs):.4f}\u00b1{np.std(test_aucs):.4f}"
+        )
+        self.log.info(
+            f"Average AUPRC = {np.mean(test_auprcs):.4f}\u00b1{np.std(test_auprcs):.4f}"
+        )
+        self.log.info(
+            f"Average F1 = {np.mean(test_f1s):.4f}\u00b1{np.std(test_f1s):.4f}"
+        )
 
     def _get_optimal_cutoff(self, use_all_times: bool, split, metric) -> None:
         optimal_cutoff_dict = self.model_trainers.get_optimal_cutoff(
@@ -525,7 +539,9 @@ class ExplanationRunner:
 
     def load_generators(self):
         if self.explainers is None:
-            raise RuntimeError("explainer is not initialized. Call get_explainer to initialize.")
+            raise RuntimeError(
+                "explainer is not initialized. Call get_explainer to initialize."
+            )
         for cv in self.dataset.cv_to_use():
             self.explainers[cv].load_generators()
             # self.explainers[cv].test_generators(self.dataset.test_loader)
@@ -641,7 +657,9 @@ class ExplanationRunner:
 
         ground_truth_importance = self.dataset.load_ground_truth_importance()
         absolutize = not isinstance(next(iter(self.explainers.values())), (FIT, WinIT))
-        df = self._evaluate_importance_with_gt(ground_truth_importance, absolutize, aggregate_methods)
+        df = self._evaluate_importance_with_gt(
+            ground_truth_importance, absolutize, aggregate_methods
+        )
         self._plot_boxes(num_to_plot=20, aggregate_methods=aggregate_methods)
         return df
 
@@ -651,11 +669,11 @@ class ExplanationRunner:
     ) -> pd.DataFrame:
         # 1) Load test arrays once
         testset = list(self.dataset.test_loader.dataset)
-        x_test        = torch.stack([it[0] for it in testset]).cpu().numpy()
-        mask_test     = torch.stack([it[1] for it in testset]).cpu().numpy()
-        pid_test      = torch.stack([it[2] for it in testset]).cpu().numpy()
+        x_test = torch.stack([it[0] for it in testset]).cpu().numpy()
+        mask_test = torch.stack([it[1] for it in testset]).cpu().numpy()
+        pid_test = torch.stack([it[2] for it in testset]).cpu().numpy()
         interval_test = torch.stack([it[3] for it in testset]).cpu().numpy()
-        y_test        = torch.stack([it[4] for it in testset]).cpu().numpy()
+        y_test = torch.stack([it[4] for it in testset]).cpu().numpy()
 
         # 2) Original predictions
         orig_pred = self.run_inference(self.dataset.test_loader).flatten()
@@ -680,7 +698,13 @@ class ExplanationRunner:
 
         for masker in maskers:
             self.log.info(f"Evaluating mask={masker.get_name()}")
-            total = masker.top_points if masker.use_top_points else int(np.ceil(masker.top_ratio * len(x_test)))
+            total = (
+                masker.top_points
+                if masker.use_top_points
+                else int(
+                    np.ceil(masker.top_ratio * x_test.size / (3 * x_test.shape[0]))
+                )
+            )
 
             # helper to run inference on masked arrays
             def infer(xx, mm):
@@ -697,100 +721,175 @@ class ExplanationRunner:
                 return preds
 
             # Precompute for correlation
-            cv0   = self.dataset.cv_to_use()[0]
-            imp0  = self.importances[cv0]
+            cv0 = self.dataset.cv_to_use()[0]
+            imp0 = self.importances[cv0]
             B, T, F = imp0.shape
             flat0 = np.abs(imp0).reshape(B, -1)
             sorted_desc = np.sort(flat0, axis=1)[:, ::-1]
-            sorted_asc  = np.sort(flat0, axis=1)
+            sorted_asc = np.sort(flat0, axis=1)
 
-            # Precompute mask rankings
-            masker.precompute_rankings(self.importances, x_test, mask_test, pid_test, interval_test)
+            # Precompute mask rankings for both top and bottom
+            masker.precompute_rankings(
+                self.importances,
+                x_test,
+                mask_test,
+                pid_test,
+                interval_test,
+                select_top=True,
+            )
+            masker.precompute_rankings(
+                self.importances,
+                x_test,
+                mask_test,
+                pid_test,
+                interval_test,
+                select_top=False,
+            )
 
-            prev_drop, prev_pres, prev_mdrop, prev_mpres = orig_pred.copy(), orig_pred.copy(), orig_pred.copy(), orig_pred.copy()
-            drop_means, pres_means     = [], []
-            mdrop_means, mpres_means   = [], []
-            per_drop, per_pres         = [], []
-            per_mdrop, per_mpres       = [], []
+            prev_drop, prev_pres, prev_mdrop, prev_mpres = (
+                orig_pred.copy(),
+                orig_pred.copy(),
+                orig_pred.copy(),
+                orig_pred.copy(),
+            )
+            drop_means, pres_means = [], []
+            mdrop_means, mpres_means = [], []
+            per_drop, per_pres = [], []
+            per_mdrop, per_mpres = [], []
             removed_vals, preserved_vals = [], []
 
-            last_info = {"drop": {}, "preserve": {}, "macro_drop": {}, "macro_preserve": {}}
+            last_info = {
+                "drop": {},
+                "preserve": {},
+                "macro_drop": {},
+                "macro_preserve": {},
+            }
+
+            # Use consistent top_points for all iterations by saving the value
+            if masker.use_top_points:
+                masker.top = total
+            else:
+                saved_top_ratio = masker.top_ratio
+                masker.top_ratio = (
+                    1.0  # Set to 1.0 to use full rankings, we'll handle partial k later
+                )
 
             for i in range(total):
+                # Set the current masking point
+                if masker.use_top_points:
+                    masker.top_points = i + 1
+                else:
+                    # Calculate k for current iteration
+                    current_k = i + 1
+
                 # instance-level drop
-                masker.top_points, masker.select_top = i+1, True
+                masker.select_top = True
                 xs_d, ms_d, im_d = masker.mask(x_test, mask_test, self.importances)
                 pd_d = infer(xs_d[0], ms_d[0])
-                dd   = np.abs(prev_drop - pd_d)
-                drop_means.append(dd.mean()); per_drop.append(dd)
+                dd = np.abs(prev_drop - pd_d)
+                drop_means.append(dd.mean())
+                per_drop.append(dd)
                 removed_vals.append(sorted_desc[:, i])
                 prev_drop = pd_d
 
                 # macro-level drop
-                xs_md, ms_md, im_md = masker.macro_mask(x_test, mask_test, self.importances, pid_test, interval_test)
+                xs_md, ms_md, im_md = masker.macro_mask(
+                    x_test, mask_test, self.importances, pid_test, interval_test
+                )
                 pd_md = infer(xs_md[0], ms_md[0])
-                dm   = np.abs(prev_mdrop - pd_md)
-                mdrop_means.append(dm.mean()); per_mdrop.append(dm)
+                dm = np.abs(prev_mdrop - pd_md)
+                mdrop_means.append(dm.mean())
+                per_mdrop.append(dm)
                 prev_mdrop = pd_md
 
-                if i == total-1:
-                    last_info["drop"]       = {"new_xs": xs_d,  "new_masks": ms_d,  "importance_masks": im_d,  "new_preds": pd_d}
-                    last_info["macro_drop"] = {"new_xs": xs_md, "new_masks": ms_md, "importance_masks": im_md, "new_preds": pd_md}
+                if i == total - 1:
+                    last_info["drop"] = {
+                        "new_xs": xs_d,
+                        "new_masks": ms_d,
+                        "importance_masks": im_d,
+                        "new_preds": pd_d,
+                    }
+                    last_info["macro_drop"] = {
+                        "new_xs": xs_md,
+                        "new_masks": ms_md,
+                        "importance_masks": im_md,
+                        "new_preds": pd_md,
+                    }
 
                 # instance-level preserve
                 masker.select_top = False
                 xs_p, ms_p, im_p = masker.mask(x_test, mask_test, self.importances)
                 pd_p = infer(xs_p[0], ms_p[0])
-                dp   = np.abs(prev_pres - pd_p)
-                pres_means.append(dp.mean()); per_pres.append(dp)
+                dp = np.abs(prev_pres - pd_p)
+                pres_means.append(dp.mean())
+                per_pres.append(dp)
                 preserved_vals.append(sorted_asc[:, i])
                 prev_pres = pd_p
 
                 # macro-level preserve
-                xs_mp, ms_mp, im_mp = masker.macro_mask(x_test, mask_test, self.importances, pid_test, interval_test)
+                xs_mp, ms_mp, im_mp = masker.macro_mask(
+                    x_test, mask_test, self.importances, pid_test, interval_test
+                )
                 pd_mp = infer(xs_mp[0], ms_mp[0])
-                dmp   = np.abs(prev_mpres - pd_mp)
-                mpres_means.append(dmp.mean()); per_mpres.append(dmp)
+                dmp = np.abs(prev_mpres - pd_mp)
+                mpres_means.append(dmp.mean())
+                per_mpres.append(dmp)
                 prev_mpres = pd_mp
 
-                if i == total-1:
-                    last_info["preserve"]       = {"new_xs": xs_p,  "new_masks": ms_p,  "importance_masks": im_p,  "new_preds": pd_p}
-                    last_info["macro_preserve"] = {"new_xs": xs_mp, "new_masks": ms_mp, "importance_masks": im_mp, "new_preds": pd_mp}
+                if i == total - 1:
+                    last_info["preserve"] = {
+                        "new_xs": xs_p,
+                        "new_masks": ms_p,
+                        "importance_masks": im_p,
+                        "new_preds": pd_p,
+                    }
+                    last_info["macro_preserve"] = {
+                        "new_xs": xs_mp,
+                        "new_masks": ms_mp,
+                        "importance_masks": im_mp,
+                        "new_preds": pd_mp,
+                    }
+
+            # Restore original ratio if needed
+            if not masker.use_top_points:
+                masker.top_ratio = saved_top_ratio
 
             # flatten for correlation and cumulative
-            drop_vec     = np.concatenate(per_drop)
-            remove_imp   = np.concatenate(removed_vals)
-            pres_vec     = np.concatenate(per_pres)
+            drop_vec = np.concatenate(per_drop)
+            remove_imp = np.concatenate(removed_vals)
+            pres_vec = np.concatenate(per_pres)
             preserve_imp = np.concatenate(preserved_vals)
 
-            cc_drop = np.corrcoef(remove_imp, drop_vec)[0,1]
-            cc_pres = np.corrcoef(preserve_imp, pres_vec)[0,1]
+            cc_drop = np.corrcoef(remove_imp, drop_vec)[0, 1]
+            cc_pres = np.corrcoef(preserve_imp, pres_vec)[0, 1]
 
-            cum_d   = np.cumsum(drop_means)
-            cum_p   = np.cumsum(pres_means)
-            cum_md  = np.cumsum(mdrop_means)
-            cum_mp  = np.cumsum(mpres_means)
-            area_d  = np.trapz(cum_d)  / total
-            area_p  = np.trapz(cum_p)  / total
+            cum_d = np.cumsum(drop_means)
+            cum_p = np.cumsum(pres_means)
+            cum_md = np.cumsum(mdrop_means)
+            cum_mp = np.cumsum(mpres_means)
+            area_d = np.trapz(cum_d) / total
+            area_p = np.trapz(cum_p) / total
             area_md = np.trapz(cum_md) / total
             area_mp = np.trapz(cum_mp) / total
 
             avg_mask = masker.all_masked_count[cv0].sum() / len(x_test)
 
             # Build and populate DataFrame
-            df = pd.DataFrame(index=self.dataset.cv_to_use(), columns=metric_cols, dtype=float)
+            df = pd.DataFrame(
+                index=self.dataset.cv_to_use(), columns=metric_cols, dtype=float
+            )
             for cv in df.index:
-                df.at[cv, "Prediction Difference"]                          = cum_d[-1]
-                df.at[cv, "Area Under Prediction Difference"]               = area_d
-                df.at[cv, "Prediction Preservation"]                        = cum_p[-1]
-                df.at[cv, "Area Under Prediction Preservation"]             = area_p
-                df.at[cv, "Macro Prediction Difference"]                    = cum_md[-1]
-                df.at[cv, "Area Under Macro Prediction Difference"]         = area_md
-                df.at[cv, "Macro Prediction Preservation"]                  = cum_mp[-1]
-                df.at[cv, "Area Under Macro Prediction Preservation"]       = area_mp
-                df.at[cv, "Correlation Coefficient in Top Importances"]     = cc_drop
-                df.at[cv, "Correlation Coefficient in Bottom Importances"]  = cc_pres
-                df.at[cv, "Avg. Mask Count"]                                = avg_mask
+                df.at[cv, "Prediction Difference"] = cum_d[-1]
+                df.at[cv, "Area Under Prediction Difference"] = area_d
+                df.at[cv, "Prediction Preservation"] = cum_p[-1]
+                df.at[cv, "Area Under Prediction Preservation"] = area_p
+                df.at[cv, "Macro Prediction Difference"] = cum_md[-1]
+                df.at[cv, "Area Under Macro Prediction Difference"] = area_md
+                df.at[cv, "Macro Prediction Preservation"] = cum_mp[-1]
+                df.at[cv, "Area Under Macro Prediction Preservation"] = area_mp
+                df.at[cv, "Correlation Coefficient in Top Importances"] = cc_drop
+                df.at[cv, "Correlation Coefficient in Bottom Importances"] = cc_pres
+                df.at[cv, "Avg. Mask Count"] = avg_mask
 
             dfs[masker.get_name()] = df
             self.masked_data[masker.get_name()] = last_info
@@ -952,18 +1051,19 @@ class ExplanationRunner:
         orig_preds = {}
         for cv in self.dataset.cv_to_use():
             with torch.no_grad():
+                pass
                 # Get the model for this CV fold
-                model = self.model_trainers.model_trainers[cv].model
-                model.eval()
-                orig_preds[cv] = model.predict(x_test, mask_test).detach().cpu().numpy()
+                # model = self.model_trainers.model_trainers[cv].model
+                # model.eval()
+                # orig_preds[cv] = model.predict(x_test, mask_test).detach().cpu().numpy()
 
-                sample_importances = self.importances[cv][: len(x_test)]
-                self.explainers[cv].set_model(model)
-                carry_forward_values = self.create_baseline(x_test)
-                carry_forward_predictions = model(carry_forward_values, mask_test).detach()
+                # sample_importances = self.importances[cv][: len(x_test)]
+                # self.explainers[cv].set_model(model)
+                # carry_forward_values = self.create_baseline(x_test)
+                # carry_forward_predictions = model.predict(carry_forward_values, mask_test).detach()
 
-                batch = [x_test, mask_test, y_test]
-                self.explainers[cv].attribute(batch)
+                # batch = [x_test, mask_test, y_test]
+                # self.explainers[cv].attribute(batch)
 
                 # sample_importances_np = sample_importances.cpu().numpy() if isinstance(sample_importances, torch.Tensor) else sample_importances
                 # predictions_np = orig_preds[cv]
@@ -981,6 +1081,7 @@ class ExplanationRunner:
                 # );
 
         if hasattr(self, "masked_data"):
+
             def safe_convert_to_numpy(obj):
                 if isinstance(obj, dict):
                     return {k: safe_convert_to_numpy(v) for k, v in obj.items()}
@@ -1023,10 +1124,10 @@ class ExplanationRunner:
                         f"{masker_name}_preserve",
                     )
 
-    def create_baseline(self, x):
-        baseline = x.clone()
-        baseline[:, -1, :] = baseline[:, -2, :]
-        return baseline
+    # def create_baseline(self, x):
+    #     baseline = x.clone()
+    #     baseline[:, -1, :] = baseline[:, -2, :]
+    #     return baseline
 
 
 def display_compact_dataframe(df, max_rows=20, max_colwidth=50, col_truncate=50):
@@ -1091,7 +1192,7 @@ if __name__ == "__main__":
         log.info(f"{k:20}: {v}")
     first = True
     save_failed = False
-    
+
     parser.window_size = 48
 
     all_df = []
@@ -1108,8 +1209,12 @@ if __name__ == "__main__":
         generators_to_train = params.generators_to_train
         for explainer_name, explainer_dict_list in generators_to_train.items():
             for explainer_dict in explainer_dict_list:
-                runner.get_explainers(parser.__dict__, explainer_name, explainer_dict=explainer_dict)
-                log.info(f"Training Generator...Data={dataset.get_name()}, Explainer={explainer_name}")
+                runner.get_explainers(
+                    parser.__dict__, explainer_name, explainer_dict=explainer_dict
+                )
+                log.info(
+                    f"Training Generator...Data={dataset.get_name()}, Explainer={explainer_name}"
+                )
                 runner.train_generators(num_epochs=30)
         log.info("Training Generator Done.")
 
@@ -1118,12 +1223,18 @@ if __name__ == "__main__":
             explainer_start_time = time.time()
 
             set_seed(explainer_seed)
-            runner.clean_up(clean_importance=True, clean_explainer=True, clean_model=False)
-            runner.get_explainers(parser.__dict__, explainer_name, explainer_dict=explainer_dict)
+            runner.clean_up(
+                clean_importance=True, clean_explainer=True, clean_model=False
+            )
+            runner.get_explainers(
+                parser.__dict__, explainer_name, explainer_dict=explainer_dict
+            )
             runner.set_model_for_explainer(set_eval=explainer_name != "fit")
 
             if not skip_explain:
-                log.info(f"Running Explanations...Data={dataset.get_name()}, Explainer={explainer_name}, Dict={explainer_dict}")
+                log.info(
+                    f"Running Explanations...Data={dataset.get_name()}, Explainer={explainer_name}, Dict={explainer_dict}"
+                )
 
                 runner.load_generators()
                 runner.run_attributes()
@@ -1136,7 +1247,9 @@ if __name__ == "__main__":
             if not eval_explain:
                 continue
 
-            log.info(f"Evaluating importance...Data={dataset.get_name()}, Explainer={explainer_name}")
+            log.info(
+                f"Evaluating importance...Data={dataset.get_name()}, Explainer={explainer_name}"
+            )
 
             if runner.importances is None:
                 runner.load_importance()
@@ -1152,9 +1265,15 @@ if __name__ == "__main__":
             df["Dataset"] = dataset.get_name()
             df["Explainer"] = next(iter(runner.explainers.values())).get_name()
             df["Elapsed Real Time"] = np.mean(list(elapsed_times.values()))
-            df["Peak Memory"] = f"{torch.cuda.max_memory_allocated(device) / 1024**2:.2f}"
+            df["Peak Memory"] = (
+                f"{torch.cuda.max_memory_allocated(device) / 1024**2:.2f}"
+            )
 
-            df = df[["Dataset", "Explainer"] + list(original_columns) + ["Elapsed Real Time", "Peak Memory"]]
+            df = df[
+                ["Dataset", "Explainer"]
+                + list(original_columns)
+                + ["Elapsed Real Time", "Peak Memory"]
+            ]
 
             print(f"{df=}")
 
