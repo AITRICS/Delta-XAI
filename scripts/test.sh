@@ -5,13 +5,14 @@ run_main_table() {
     seed_list="0"
 
     data_list="mimic3o"
+    # data_list="physionet19"
     modeltype_list="LSTM"
-    # explainer_list="IG HistIG IH ContraLSP"
-    # explainer_list="IG HistIG"
-    explainer_list="HistIG"
-    # explainer_list="IG"
-    # explainer_list="IH"
     # explainer_list="HistIG GradSHAP IG DeepLIFT FO AFO FIT WinIT TIMING"
+    # explainer_list="IG HistIG IH ContraLSP"
+    # explainer_list="ContraLSP"
+    # explainer_list="HistIG IH ContraLSP"
+    # explainer_list="HistIG"
+    explainer_list="IG HistIG ContraLSP IH"
     num_max_jobs=2
 
     # for pair in ${explainer_dataset_pairs}; do
@@ -52,7 +53,7 @@ run_main_table() {
     #     done
     # done
 
-    for modeltype in ${modeltype_list}; d[o
+    for modeltype in ${modeltype_list}; do
         for explainer in ${explainer_list}; do
             for data in ${data_list}; do
                 ckptpath=ckpt/${modeltype}/${data}/model.best.pth.tar
@@ -66,7 +67,7 @@ run_main_table() {
                         --eval \
                         --cv ${cv} \
                         --data ${data} \
-                        --testbs 3000 \
+                        --testbs 4000 \
                         --explainerseed ${seed} \
                         --datapath ${datapath} \
                         --modeltype ${modeltype} \
@@ -79,7 +80,7 @@ run_main_table() {
                         --use_top_points True \
                         --outpath output/${modeltype}_${data}_${explainer}_${seed} \
                         --vis False \
-                        --num_vis 30 \
+                        --num_vis 10 \
                         2>&1
                 done
             done

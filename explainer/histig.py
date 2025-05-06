@@ -7,7 +7,6 @@ from explainer.base import BaseExplainer
 
 class HistIG(BaseExplainer):
     def _initialize_explainer(self) -> None:
-        # self.explainer = IntegratedGradients(self.base_model.predict)
         self.explainer = IntegratedGradients(self.base_model.single_model.predict)
         self.multi_path_explainer = MultiPathIG(self.config)
         self.multi_path_explainer.base_model = self.base_model
@@ -18,18 +17,22 @@ class HistIG(BaseExplainer):
         x, mask = input[0], input[1]
         prev_x = x.clone()
         prev_x[:, self.base_model.td:, :] = x[:, :-self.base_model.td, :]
+        prev_x[:, :self.base_model.td, :] = x[:, self.base_model.td, :].unsqueeze(1).repeat(1, self.base_model.td, 1)
 
         baseline = x.clone()
         baseline[:, self.base_model.td + 1:, :] = x[:, :-(self.base_model.td + 1), :]
+        baseline[:, :self.base_model.td + 1, :] = x[:, self.base_model.td + 1, :].unsqueeze(1).repeat(1, self.base_model.td + 1, 1)
 
         intermediate_points = []
         for td in range(self.base_model.td, 0, -1):
             inter_x = x.clone()
-            inter_x[:, td:, :] = prev_x[:, td:, :]
+            inter_x[:, td:, :] = x[:, td:, :]
+            inter_x[:, :td, :] = x[:, td, :].unsqueeze(1).repeat(1, td, 1)
             intermediate_points.append(inter_x)
         intermediate_points = torch.stack(intermediate_points)
 
         score_now = self.multi_path_explainer._attribute_multi_path_integrated_gradients(x, baselines=baseline, additional_forward_args=(mask, None, False), intermediate_points=intermediate_points)
+        # score_now = self.explainer.attribute(x, baselines=baseline, additional_forward_args=(mask,),) # n_steps=50)
         score_prev = self.explainer.attribute(prev_x, baselines=baseline, additional_forward_args=(mask,),) # n_steps=50)
         score = score_now - score_prev
 
@@ -65,14 +68,6 @@ class MultiPathIG(BaseExplainer):
 
         # Get prediction class indices if not provided
         targets = None
-        if (
-            hasattr(self.config, "target_class")
-            and self.config.target_class is not None
-        ):
-            targets = torch.tensor(
-                [self.config.target_class] * x.shape[0], device=self.device
-            )
-
         score = self._attribute_multi_path_integrated_gradients(
             inputs=x,
             baselines=baseline,
@@ -159,36 +154,48 @@ class MultiPathIG(BaseExplainer):
                 interpolated_inputs = interpolated_inputs.detach().requires_grad_(True)
                 
                 # Forward pass
-                predictions = self.base_model.predict(
-                    interpolated_inputs,
-                    mask=mask if mask is not None else None,
-                    timesteps=timesteps if timesteps is not None else None,
-                )
-                
+                predictions = self.base_model.predict(interpolated_inputs, mask=mask, timesteps=timesteps)                
                 if predictions.dim() == 1:
                     predictions = predictions.unsqueeze(-1)
                     
-                # Handle the case when targets is None
-                if targets is None:
-                    # If no targets provided, use the predicted class (maximum logit)
-                    targets = predictions.argmax(dim=1)
+                targets = predictions.argmax(dim=1)
                     
-                # Gather predictions for the target class
-                gathered = predictions.gather(
-                    dim=1, index=targets.unsqueeze(1)
-                ).squeeze(1)
+                gathered = predictions.gather(dim=1, index=targets.unsqueeze(1)).squeeze(1)
                 
                 # Zero out previous gradients
                 if interpolated_inputs.grad is not None:
                     interpolated_inputs.grad.zero_()
+                
+                # Check if gradients can flow
+                try:
+                    gradients = torch.autograd.grad(outputs=torch.sum(gathered), inputs=interpolated_inputs, create_graph=False, retain_graph=False)[0]
+                except RuntimeError:
+                    # If gradient computation fails, try to detach-clone-requires_grad the input
+                    # This creates a fresh tensor with gradients enabled that maintains the computation graph
+                    interpolated_inputs_fresh = interpolated_inputs.detach().clone().requires_grad_(True)
                     
-                # Compute gradients
-                gradients = torch.autograd.grad(
-                    outputs=torch.sum(gathered),
-                    inputs=interpolated_inputs,
-                    create_graph=False,
-                    retain_graph=False,
-                )[0]
+                    # Recompute the forward pass
+                    predictions = self.base_model.predict(
+                        interpolated_inputs_fresh,
+                        mask=mask if mask is not None else None,
+                        timesteps=timesteps if timesteps is not None else None,
+                    )
+                    
+                    if predictions.dim() == 1:
+                        predictions = predictions.unsqueeze(-1)
+                        
+                    # Regather predictions
+                    gathered = predictions.gather(
+                        dim=1, index=targets.unsqueeze(1)
+                    ).squeeze(1)
+                    
+                    # Try gradient computation again
+                    gradients = torch.autograd.grad(
+                        outputs=torch.sum(gathered),
+                        inputs=interpolated_inputs_fresh,
+                        create_graph=False,
+                        retain_graph=False,
+                    )[0]
                 
                 segment_gradients.append(gradients)
                 

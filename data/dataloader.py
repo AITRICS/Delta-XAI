@@ -479,6 +479,7 @@ class Mimic3o(DeltaXAIDataset):
         self.args = args
         self.feature_size = 42
         self.num_timesteps = 48
+        self.num_max_samples = 5
 
     def __len__(self):
         return len(self._data_list)
@@ -551,13 +552,36 @@ class Mimic3o(DeltaXAIDataset):
         else:
             test_data_pkl = pickle.load(open(os.path.join(self.data_path, "test.pkl"), 'rb'))
 
-            # import pdb; pdb.set_trace()
-
             test_data_list = np.array(test_data_pkl['data'])
             test_mask_list = np.array(test_data_pkl['mask'])
             test_pid_list = np.array(test_data_pkl['pid'])
             test_interval_list = np.array(test_data_pkl['interval'])
             test_label_list = np.array(test_data_pkl['label'])
+            
+            # Randomly sample 5 points for each patient
+            unique_pids = np.unique(test_pid_list)
+            sampled_indices = []
+            
+            for pid in unique_pids:
+                # Get all indices for this patient
+                patient_indices = np.where(test_pid_list == pid)[0]
+                if len(patient_indices) > self.num_max_samples:
+                    np.random.seed(self.seed + int(pid) if self.seed else int(pid))
+                    sampled_patient_indices = np.random.choice(patient_indices, self.num_max_samples, replace=False)
+                else:
+                    sampled_patient_indices = patient_indices
+                sampled_indices.extend(sampled_patient_indices)
+            
+            # Convert to numpy array and sort for deterministic ordering
+            sampled_indices = np.array(sampled_indices)
+            sampled_indices.sort()
+            
+            # Apply sampling to all data arrays
+            test_data_list = test_data_list[sampled_indices]
+            test_mask_list = test_mask_list[sampled_indices]
+            test_pid_list = test_pid_list[sampled_indices]
+            test_interval_list = test_interval_list[sampled_indices]
+            test_label_list = test_label_list[sampled_indices]
             
             self.test_loader = DataLoader(
                 TensorDataset(
@@ -621,6 +645,20 @@ class Mimic3o(DeltaXAIDataset):
                 self.train_loaders = None
                 self.valid_loaders = None
 
+        # Get distinct PIDs and count instances
+        unique_pids = np.unique(test_pid_list)
+        print(f"Number of distinct PIDs: {len(unique_pids)}")
+        print(f"Total number of instances: {len(test_pid_list)}")
+
+        # Count instances for each PID
+        # pid_counts = {}
+        # for pid in test_pid_list:
+        #     pid_counts[pid] = pid_counts.get(pid, 0) + 1
+
+        # print("\nInstances per PID:")
+        # for pid, count in sorted(pid_counts.items()):
+        #     print(f"PID {pid}: {count} instances", end=" ")
+
 
 class Physionet19(Mimic3o):
     """
@@ -656,3 +694,18 @@ class Physionet19(Mimic3o):
 
     def get_name(self) -> str:
         return "physionet19"
+    
+class PAMo:
+    pass
+
+class Boilero:
+    pass
+
+class Epilepsyo:
+    pass
+
+class Freezero:
+    pass
+
+class Wafero:
+    pass

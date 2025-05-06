@@ -144,37 +144,50 @@ class PredictionDifferenceWrapper(TorchModel):
             timesteps = torch.linspace(0, 1, input.shape[1]).unsqueeze(0).repeat(input.size(0), 1).to(input.device)
         timesteps = timesteps.unsqueeze(-1)
 
-        cur_input = input.clone()
-        cur_mask = mask.clone()
-        cur_timesteps = timesteps.clone()
-        # if cur_input.shape[1] > self.window_size:
-        #     cur_input = cur_input[:, -self.window_size:]
-        #     cur_mask = cur_mask[:, -self.window_size:]
-        #     cur_timesteps = cur_timesteps[:, -self.window_size:]
+        # import time
+        # start_time = time.time()
 
-        prev_input = input.clone()
-        prev_input[:, self.td:, :] = input[:, :-self.td, :]
-        prev_input[:, 1:, :] = input[:, :-1, :]
-        prev_mask = mask.clone()
-        prev_mask[:, self.td:, :] = mask[:, :-self.td, :]
-        prev_timesteps = timesteps.clone()
-        prev_timesteps[:, self.td:, :] = timesteps[:, :-self.td, :]
-        # if prev_input.shape[1] > self.window_size:
-        #     prev_input = prev_input[:, :-self.window_size]
-        #     prev_mask = prev_mask[:, :-self.window_size]
-        #     prev_timesteps = prev_timesteps[:, :-self.window_size]
+        batch_size = input.size(0)
+        
+        # Preallocate tensors for stacking
+        stacked_input = torch.zeros((batch_size*2,) + input.shape[1:], 
+                                   dtype=input.dtype, device=input.device)
+        stacked_mask = torch.zeros((batch_size*2,) + mask.shape[1:], 
+                                  dtype=mask.dtype, device=mask.device)
+        stacked_timesteps = torch.zeros((batch_size*2,) + timesteps.shape[1:], 
+                                       dtype=timesteps.dtype, device=timesteps.device)
+        
+        # end_time = time.time()
+        # print(f"Time taken to clone input: {end_time - start_time} seconds")
+        # start_time = time.time()
+        
+        # Copy current data
+        stacked_input[:batch_size] = input
+        stacked_mask[:batch_size] = mask
+        stacked_timesteps[:batch_size] = timesteps
+        
+        # Create previous data directly in allocated memory
+        stacked_input[batch_size:, self.td:] = input[:, :-self.td]
+        stacked_input[batch_size:, 1:self.td] = input[:, :self.td-1]
+        stacked_mask[batch_size:, self.td:] = mask[:, :-self.td]
+        stacked_timesteps[batch_size:, self.td:] = timesteps[:, :-self.td]
 
-        stacked_input = torch.cat([cur_input, prev_input], dim=0)
-        stacked_mask = torch.cat([cur_mask, prev_mask], dim=0)
-        stacked_timesteps = torch.cat([cur_timesteps, prev_timesteps], dim=0)
+        # end_time = time.time()
+        # print(f"Time taken to stack input: {end_time - start_time} seconds")
+        # start_time = time.time()
 
+        # Run prediction on stacked data
         stacked_prob = self.single_model.predict(stacked_input, stacked_mask, stacked_timesteps)
-
-        batch_size = cur_input.size(0)
+        
+        # Calculate difference
         cur_prob = stacked_prob[:batch_size]
         prev_prob = stacked_prob[batch_size:]
-
+        
         prob_diff = cur_prob - prev_prob
+
+        # end_time = time.time()
+        # print(f"Time taken to predict input: {end_time - start_time} seconds")
+        
         return prob_diff
 
     def predict(self, *args, **kwargs):
