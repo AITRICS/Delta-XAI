@@ -294,9 +294,6 @@ class Params:
         else:
             return base_path / f"{model_type}"
 
-
-
-
     def get_maskers(self, explainer: BaseExplainer) -> List[Masker]:
         maskers = []
         absolutize = not isinstance(explainer, (WinIT, FIT))
@@ -709,14 +706,16 @@ class ExplanationRunner:
         metric_cols = [
             "Prediction Difference",
             "Area Under Prediction Difference",
-            "Prediction Preservation",
-            "Area Under Prediction Preservation",
             "Macro Prediction Difference",
             "Area Under Macro Prediction Difference",
+            "Correlation Coefficient in Top Importances",
+
+            "Prediction Preservation",
+            "Area Under Prediction Preservation",
             "Macro Prediction Preservation",
             "Area Under Macro Prediction Preservation",
-            "Correlation Coefficient in Top Importances",
             "Correlation Coefficient in Bottom Importances",
+
             "Avg. Mask Count",
         ]
 
@@ -748,9 +747,24 @@ class ExplanationRunner:
             cv0 = self.dataset.cv_to_use()[0]
             imp0 = self.importances[cv0]
             B, T, F = imp0.shape
-            flat0 = np.abs(imp0).reshape(B, -1)
-            sorted_desc = np.sort(flat0, axis=1)[:, ::-1]
-            sorted_asc = np.sort(flat0, axis=1)
+            
+            # For top importances (drop metrics)
+            flat0_abs = np.abs(imp0).reshape(B, -1)
+            sorted_desc = np.sort(flat0_abs, axis=1)[:, ::-1]
+            
+            # For bottom importances (preservation metrics)
+            # Use raw importances without abs() to ensure we have variation
+            flat0_raw = imp0.reshape(B, -1)
+            # Only consider observed points (mask > 0)
+            observed_mask = mask_test.reshape(B, -1) > 0
+            flat0_observed = np.where(observed_mask, flat0_raw, np.nan)
+            
+            # Sort by absolute value but keep original sign
+            abs_indices = np.argsort(np.abs(flat0_observed), axis=1)
+            sorted_asc = np.take_along_axis(flat0_observed, abs_indices, axis=1)
+            
+            # Replace NaNs with zeros for the correlation calculation
+            sorted_asc = np.nan_to_num(sorted_asc)
 
             # Precompute mask rankings for both top and bottom
             masker.precompute_rankings(
@@ -769,13 +783,46 @@ class ExplanationRunner:
                 interval_test,
                 select_top=False,
             )
-
-            prev_drop, prev_pres, prev_mdrop, prev_mpres = (
-                orig_pred.copy(),
-                orig_pred.copy(),
-                orig_pred.copy(),
-                orig_pred.copy(),
+            
+            # Initialize fully masked data for preservation metrics
+            masker.select_top = False
+            original_top_points = masker.top_points
+            
+            # For macro-level preservation, we need to ensure we're starting with all features masked
+            # Save original state
+            original_select_top = masker.select_top
+            
+            # Set to mask all features (for preservation metrics)
+            masker.select_top = False  # Select bottom features (which means mask all when top_points=0)
+            masker.top_points = 0      # Start with all masked
+            
+            # Get fully masked predictions for instance-level
+            xs_fully_masked, ms_fully_masked, _ = masker.mask(x_test, mask_test, self.importances)
+            fully_masked_pred = infer(xs_fully_masked[0], ms_fully_masked[0])
+            
+            # Get fully masked predictions for macro-level
+            xs_macro_fully_masked, ms_macro_fully_masked, _ = masker.macro_mask(
+                x_test, mask_test, self.importances, pid_test, interval_test
             )
+            macro_fully_masked_pred = infer(xs_macro_fully_masked[0], ms_macro_fully_masked[0])
+            
+            # Restore original settings
+            masker.top_points = original_top_points
+            masker.select_top = original_select_top
+
+            # Log the initial state
+            self.log.info(f"Initial fully masked prediction mean: {fully_masked_pred.mean()}")
+            self.log.info(f"Initial macro fully masked prediction mean: {macro_fully_masked_pred.mean()}")
+            self.log.info(f"Original prediction mean: {orig_pred.mean()}")
+
+            # Initialize tracking variables
+            prev_drop, prev_mdrop = orig_pred.copy(), orig_pred.copy()
+            prev_pres, prev_mpres = fully_masked_pred.copy(), macro_fully_masked_pred.copy()
+            
+            # Make sure the macro masking is working correctly for preservation
+            self.log.info(f"Fully masked vs original diff: {np.abs(fully_masked_pred - orig_pred).mean()}")
+            self.log.info(f"Macro fully masked vs original diff: {np.abs(macro_fully_masked_pred - orig_pred).mean()}")
+
             drop_means, pres_means = [], []
             mdrop_means, mpres_means = [], []
             per_drop, per_pres = [], []
@@ -847,6 +894,7 @@ class ExplanationRunner:
                 dp = np.abs(prev_pres - pd_p)
                 pres_means.append(dp.mean())
                 per_pres.append(dp)
+                print(f"{sorted_asc[:, i]=}")
                 preserved_vals.append(sorted_asc[:, i])
                 prev_pres = pd_p
 
@@ -860,20 +908,6 @@ class ExplanationRunner:
                 per_mpres.append(dmp)
                 prev_mpres = pd_mp
 
-                if i == total - 1:
-                    last_info["preserve"] = {
-                        "new_xs": xs_p,
-                        "new_masks": ms_p,
-                        "importance_masks": im_p,
-                        "new_preds": pd_p,
-                    }
-                    last_info["macro_preserve"] = {
-                        "new_xs": xs_mp,
-                        "new_masks": ms_mp,
-                        "importance_masks": im_mp,
-                        "new_preds": pd_mp,
-                    }
-
             # Restore original ratio if needed
             if not masker.use_top_points:
                 masker.top_ratio = saved_top_ratio
@@ -886,6 +920,8 @@ class ExplanationRunner:
 
             cc_drop = np.corrcoef(remove_imp, drop_vec)[0, 1]
             cc_pres = np.corrcoef(preserve_imp, pres_vec)[0, 1]
+            print(f"{remove_imp=} {drop_vec=} {cc_drop=}")
+            print(f"{preserve_imp=} {pres_vec=} {cc_pres=}")
 
             cum_d = np.cumsum(drop_means)
             cum_p = np.cumsum(pres_means)
@@ -905,14 +941,16 @@ class ExplanationRunner:
             for cv in df.index:
                 df.at[cv, "Prediction Difference"] = cum_d[-1]
                 df.at[cv, "Area Under Prediction Difference"] = area_d
-                df.at[cv, "Prediction Preservation"] = cum_p[-1]
-                df.at[cv, "Area Under Prediction Preservation"] = area_p
                 df.at[cv, "Macro Prediction Difference"] = cum_md[-1]
                 df.at[cv, "Area Under Macro Prediction Difference"] = area_md
+                df.at[cv, "Correlation Coefficient in Top Importances"] = cc_drop
+
+                df.at[cv, "Prediction Preservation"] = cum_p[-1]
+                df.at[cv, "Area Under Prediction Preservation"] = area_p
                 df.at[cv, "Macro Prediction Preservation"] = cum_mp[-1]
                 df.at[cv, "Area Under Macro Prediction Preservation"] = area_mp
-                df.at[cv, "Correlation Coefficient in Top Importances"] = cc_drop
                 df.at[cv, "Correlation Coefficient in Bottom Importances"] = cc_pres
+
                 df.at[cv, "Avg. Mask Count"] = avg_mask
 
             dfs[masker.get_name()] = df

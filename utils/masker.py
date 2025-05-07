@@ -4,16 +4,9 @@ from typing import Dict, Tuple, List
 
 import numpy as np
 import pandas as pd
-import torch
-from torch.utils.data import TensorDataset, DataLoader
 
 
 class Masker:
-    """
-    A class used to compute instance‐ and patient‐level masking efficiently
-    by precomputing only the top‐k indices and using efficient pandas forward‐fill.
-    """
-
     def __init__(
         self,
         top_points: int | float,
@@ -33,6 +26,7 @@ class Masker:
         # to be filled by precompute_rankings()
         self.inst_rankings_top: Dict[int, np.ndarray] = {}
         self.inst_rankings_bottom: Dict[int, np.ndarray] = {}
+
         # patient‐level rankings if you use macro_mask
         self.macro_rankings_top: Dict[int, Dict[int, np.ndarray]] = {}
         self.macro_rankings_bottom: Dict[int, Dict[int, np.ndarray]] = {}
@@ -53,15 +47,10 @@ class Masker:
         intervals: np.ndarray,
         select_top: bool,
     ) -> None:
-        """
-        Precompute:
-          - instance‐level top‐max_k or bottom‐max_k indices per CV
-          - (optional) patient‐level top‐max_k or bottom‐max_k indices per CV per pid
-        """
         B, T, F = x.shape
         N = T * F
 
-        # compute the largest k we'll ever need
+        # compute the largest k we'll ever need - this should be invariant to select_top
         if self.use_top_points:
             max_k = min(int(self.top_points), N)
         else:
@@ -70,8 +59,15 @@ class Masker:
         # INSTANCE‐LEVEL partial‐sort
         for cv, imp in importances.items():
             scores = np.abs(imp) if self.absolutize else imp.copy()
+            
+            # Create a mask for observed points
+            observed = mask > 0
+            
             if not select_top:
                 scores = -scores
+                # Set unobserved points to -inf to exclude them from bottom rankings
+                scores[~observed] = float("-inf")
+
             flat = scores.reshape(B, -1)                        # (B, N)
             # pick top‐max_k unsorted
             idx_unsorted = np.argpartition(-flat, max_k - 1, axis=1)[:, :max_k]  # (B, max_k)
@@ -85,7 +81,6 @@ class Masker:
             else:
                 self.inst_rankings_bottom[cv] = np.take_along_axis(idx_unsorted, order, axis=1)
 
-        # MACRO‐LEVEL partial‐sort per patient (if using macro_mask)
         intervals_int = np.floor(intervals).astype(int)
         idx = np.arange(T)[None, :]
         rel_time = np.clip(intervals_int[:, None] - (T - 1 - idx), 0, None).astype(int)
@@ -93,8 +88,14 @@ class Masker:
         for cv, imp in importances.items():
             pid_dict: Dict[int, np.ndarray] = {}
             scores = np.abs(imp) if self.absolutize else imp.copy()
+            
+            # Create a mask for observed points
+            observed = mask > 0
+            
             if not select_top:
                 scores = -scores
+                # Set unobserved points to -inf to exclude them from bottom rankings
+                scores[~observed] = float("-inf")
 
             for pid in np.unique(pids):
                 bidx = np.where(pids == pid)[0]
@@ -109,6 +110,8 @@ class Masker:
                     if vt.size == 0:
                         continue
                     sl = scores[b, vt, :].astype(float)
+                    # Only consider non-inf values (observed points)
+                    sl[sl == float("-inf")] = np.nan
                     sl[sl == 0] = np.nan
                     vals_list.append(sl)
                     bin_list.append(rt[vt])
@@ -121,11 +124,12 @@ class Masker:
                 uniq_r = np.unique(bins)
                 bin_imp = np.zeros((uniq_r.size, F), float)
 
-                # per‐bin mean excluding zeros
+                # per‐bin mean excluding zeros and -inf
                 for j, r in enumerate(uniq_r):
                     sel = bins == r
                     m   = vals[sel]
                     m[m == 0] = np.nan
+                    m[m == float("-inf")] = np.nan
                     avg = np.nanmean(m, axis=0)
                     bin_imp[j] = np.nan_to_num(avg)
 
@@ -137,13 +141,38 @@ class Masker:
                     k = min(int(self.top_points), L)
                 else:
                     k = int(np.ceil(self.top_ratio * L))
+
                 if k <= 0:
                     continue
 
-                idx_uns = np.argpartition(-flat_bin, k - 1)[:k]
-                topk_scores = flat_bin[idx_uns]
-                order       = np.argsort(-topk_scores)
-                pid_dict[pid] = idx_uns[order]
+                # Only consider finite values for bottom rankings
+                valid_indices = np.isfinite(flat_bin)
+                if not select_top:
+                    # If we're looking for bottom rankings, ensure we only consider valid values
+                    valid_flat_bin = flat_bin[valid_indices]
+                    if valid_flat_bin.size == 0:
+                        continue
+                    
+                    # Get indices of valid values
+                    valid_idx = np.where(valid_indices)[0]
+                    
+                    # Get top k from valid values
+                    k = min(k, valid_flat_bin.size)
+                    if k <= 0:
+                        continue
+                    
+                    idx_uns_valid = np.argpartition(-valid_flat_bin, k - 1)[:k]
+                    topk_scores_valid = valid_flat_bin[idx_uns_valid]
+                    order_valid = np.argsort(-topk_scores_valid)
+                    
+                    # Map back to original indices
+                    pid_dict[pid] = valid_idx[idx_uns_valid[order_valid]]
+                else:
+                    # For top rankings, proceed as before
+                    idx_uns = np.argpartition(-flat_bin, k - 1)[:k]
+                    topk_scores = flat_bin[idx_uns]
+                    order = np.argsort(-topk_scores)
+                    pid_dict[pid] = idx_uns[order]
 
             # Store in appropriate dictionary
             if select_top:
@@ -208,13 +237,14 @@ class Masker:
                 f_indices = (topk % F)
                 
                 # If select_top=False, adjust for unobserved points
-                if not self.select_top:
-                    # Only add to mask if point is observed
-                    observed = mask[b_indices, t_indices, f_indices] > 0
-                    drop[b_indices[observed], t_indices[observed], f_indices[observed]] = True
-                else:
-                    # Apply mask directly
-                    drop[b_indices, t_indices, f_indices] = True
+                # if not self.select_top:
+                #     # Only add to mask if point is observed
+                #     observed = mask[b_indices, t_indices, f_indices] > 0
+                #     drop[b_indices[observed], t_indices[observed], f_indices[observed]] = True
+                # else:
+                #     # Apply mask directly
+                #     drop[b_indices, t_indices, f_indices] = True
+                drop[b_indices, t_indices, f_indices] = True
 
             # Apply mask
             new_m[:] = mask
@@ -323,19 +353,19 @@ class Masker:
                     if k <= 0:
                         continue
                     
-                    # For select_top=False, adjust k to account for already masked unobserved points
-                    if not self.select_top:
-                        # Count unobserved points for this patient
-                        unobs_count = np.sum(mask[b] == 0)
-                        # Adjust k to account for unobserved points
-                        k_remaining = max(0, k - unobs_count)
+                    # # For select_top=False, adjust k to account for already masked unobserved points
+                    # if not self.select_top:
+                    #     # Count unobserved points for this patient
+                    #     unobs_count = np.sum(mask[b] == 0)
+                    #     # Adjust k to account for unobserved points
+                    #     k_remaining = max(0, k - unobs_count)
                         
-                        # If we've already masked enough points with unobserved ones
-                        if k_remaining <= 0:
-                            continue
+                    #     # If we've already masked enough points with unobserved ones
+                    #     if k_remaining <= 0:
+                    #         continue
                             
-                        # Use reduced k for the remaining points
-                        k = k_remaining
+                    #     # Use reduced k for the remaining points
+                    #     k = k_remaining
                     
                     # Get top k indices from precomputed rankings
                     topk_flat = rankings[:k]

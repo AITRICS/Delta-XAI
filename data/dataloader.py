@@ -555,7 +555,12 @@ class Mimic3o(DeltaXAIDataset):
             test_data_list = np.array(test_data_pkl['data'])
             test_mask_list = np.array(test_data_pkl['mask'])
             test_pid_list = np.array(test_data_pkl['pid'])
-            test_interval_list = np.array(test_data_pkl['interval'])
+            # test_interval_list = np.array(test_data_pkl['interval'])
+
+            # Randomly assign test interval values instead of using the ones from the data file
+            np.random.seed(self.seed if self.seed else 42)
+            test_interval_list = np.random.randint(0, self.num_timesteps, size=len(test_data_pkl['data'])) # hy_fixed
+            
             test_label_list = np.array(test_data_pkl['label'])
             
             # Randomly sample 5 points for each patient
@@ -695,7 +700,7 @@ class Physionet19(Mimic3o):
     def get_name(self) -> str:
         return "physionet19"
     
-class PAMo:
+class PAMo(Mimic3o):
     pass
 
 class Boilero:

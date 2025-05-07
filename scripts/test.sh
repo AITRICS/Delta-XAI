@@ -12,8 +12,11 @@ run_main_table() {
     # explainer_list="ContraLSP"
     # explainer_list="HistIG IH ContraLSP"
     # explainer_list="HistIG"
-    explainer_list="IG HistIG ContraLSP IH"
+    # explainer_list="IG HistIG ContraLSP IH"
+    explainer_list="HistIG5"
     num_max_jobs=2
+
+    i=2
 
     # for pair in ${explainer_dataset_pairs}; do
     #     explainer=$(echo $pair | cut -d':' -f1)
@@ -67,7 +70,7 @@ run_main_table() {
                         --eval \
                         --cv ${cv} \
                         --data ${data} \
-                        --testbs 4000 \
+                        --testbs 2000 \
                         --explainerseed ${seed} \
                         --datapath ${datapath} \
                         --modeltype ${modeltype} \
@@ -79,8 +82,8 @@ run_main_table() {
                         --top_ratio 0.01 \
                         --use_top_points True \
                         --outpath output/${modeltype}_${data}_${explainer}_${seed} \
-                        --vis False \
-                        --num_vis 10 \
+                        --vis True \
+                        --num_vis 1000 \
                         2>&1
                 done
             done
@@ -98,7 +101,6 @@ wait_n() {
 
 GPUS=(0 1 2 3 4 5 6 7)
 NUM_GPUS=${#GPUS[@]}
-i=2
 num_max_jobs=5
 
 run_main_table
