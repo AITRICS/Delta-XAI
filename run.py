@@ -94,7 +94,9 @@ if __name__ == "__main__":
     save_failed = False
 
     all_df = []
+    print("Start to load data...")
     dataset.load_data()
+    print("Loading successfully")
     runner = ExplanationRunner(parser.__dict__, dataset, device, out_path, ckpt_path)
     runner.init_model(**model_args)
     use_all_times = not isinstance(dataset, Mimic)
