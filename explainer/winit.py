@@ -27,16 +27,17 @@ class WinIT(BaseExplainer):
         num_features: int,
         data_name: str,
         path: pathlib.Path,
-        train_loader: DataLoader | None = None,
         window_size: int = 10,
         num_samples: int = 3,
         conditional: bool = False,
         joint: bool = False,
         metric: str = "pd",
         random_state: int | None = None,
-        counterfactual_strategy: str = "zero",
+        counterfactual_strategy: str = "generator",
         feature_strategies: dict = None,
         aggregate_method: str = "mean",
+        train_loader: DataLoader | None = None,
+        valid_loader: DataLoader | None = None,
         args=None,
         **kwargs,
     ):
@@ -56,6 +57,9 @@ class WinIT(BaseExplainer):
         self.args = args
         self.rng = np.random.default_rng(random_state)
         self.aggregate_method = aggregate_method
+
+        self.train_loader = train_loader
+        self.valid_loader = valid_loader
 
         # Set counterfactual strategy
         if path is None and counterfactual_strategy == "generator":
@@ -121,51 +125,50 @@ class WinIT(BaseExplainer):
     def attribute(self, input) -> np.ndarray:
         x, mask = input[0], input[1]
         batch_size, num_timesteps, num_features = x.shape
-        score = np.zeros((batch_size, num_features, num_timesteps))
-
         timesteps = torch.linspace(0, 1, num_timesteps, device=x.device).unsqueeze(0).repeat(batch_size, 1)
-
-        scores = []
-        for t in range(num_timesteps):
-            window_size = min(t, self.window_size)
-            if t == 0:
-                scores.append(np.zeros((batch_size, num_features, self.window_size)))
+        
+        start_t = max(0, num_timesteps - self.base_model.td - self.window_size + 1)
+        full_predictions = self._model_predict(x, mask, timesteps)
+        scores = np.zeros((batch_size, num_timesteps, num_features))
+        for t in range(start_t, num_timesteps):
+            if t < self.base_model.td:
                 continue
+                
+            time_past = t - self.base_model.td
+            time_forward = self.base_model.td
+            
+            counterfactuals = self._generate_counterfactuals(time_forward, x[:, :time_past, :], x[:, time_past:t + 1, :])
+            for f in range(num_features):
+                # Create inputs for all samples at once
+                x_hat_all = torch.cat([x.clone() for _ in range(self.num_samples)], dim=0)
+                mask_hat_all = torch.cat([mask.clone() for _ in range(self.num_samples)], dim=0)
+                timesteps_all = torch.cat([timesteps.clone() for _ in range(self.num_samples)], dim=0)
+                
+                # Apply counterfactuals to all samples
+                for s in range(self.num_samples):
+                    start_idx = s * batch_size
+                    end_idx = (s + 1) * batch_size
+                    x_hat_all[start_idx:end_idx, time_past:time_past + time_forward, f] = counterfactuals[f, s, :, :]
+                    mask_hat_all[start_idx:end_idx, time_past:time_past + time_forward, f] = 0
+                
+                # Get predictions for all samples at once
+                p_y_hat = self._model_predict(x_hat_all, mask_hat_all, timesteps_all)
+                
+                # Create expected predictions for all samples
+                p_y_exp = torch.cat([full_predictions for _ in range(self.num_samples)], dim=0)
+                
+                # Compute metric
+                iSab_all = self._compute_metric(p_y_exp, p_y_hat)
+                
+                # Reshape to get per-sample results
+                iSab_by_sample = iSab_all.view(self.num_samples, batch_size)
+                iSab = torch.mean(iSab_by_sample, dim=0).detach().cpu().numpy()
+                iSab = np.clip(iSab, -1e6, 1e6)
+                
+                scores[:, t, f] = iSab
+                
+        return scores
 
-            p_y = self._model_predict(x[:, : t + 1, :], mask[:, : t + 1, :], timesteps[:, : t + 1])
-            iS_array = np.zeros((num_features, window_size, batch_size), dtype=float)
-            for n in range(window_size):
-                time_past = t - n
-                time_forward = n + 1
-                counterfactuals = self._generate_counterfactuals(time_forward, x[:, :time_past, :], x[:, time_past : t + 1, :])
-
-                for f in range(num_features):
-                    x_hat_in = x[:, : t + 1, :].unsqueeze(0).repeat(self.num_samples, 1, 1, 1)
-                    x_hat_in[:, :, time_past : t + 1, f] = counterfactuals[f, :, :, :]
-
-                    mask_hat_in = mask[:, : t + 1, :].unsqueeze(0).repeat(self.num_samples, 1, 1, 1)
-                    mask_hat_in[:, :, time_past : t + 1, f] = 0
-
-                    time_hat_in = timesteps[:, : t + 1].unsqueeze(0).repeat(self.num_samples, 1, 1)
-
-                    p_y_hat = self._model_predict(x_hat_in.reshape(self.num_samples * batch_size, t + 1, num_features), mask_hat_in.reshape(self.num_samples * batch_size, t + 1, num_features), time_hat_in.reshape(self.num_samples * batch_size, t + 1))
-                    p_y_exp = p_y.unsqueeze(0).repeat(self.num_samples, 1, 1).reshape(self.num_samples * batch_size, p_y.shape[-1])
-
-                    iSab_sample = self._compute_metric(p_y_exp, p_y_hat).reshape(self.num_samples, batch_size)
-                    iSab = torch.mean(iSab_sample, dim=0).detach().cpu().numpy()
-                    iSab = np.clip(iSab, -1e6, 1e6)
-                    iS_array[f, n, :] = iSab
-
-            b = iS_array[:, 1:, :] - iS_array[:, :-1, :]
-            iS_array[:, 1:, :] = b
-
-            score = iS_array[:, ::-1, :].transpose(2, 0, 1)
-            if score.shape[2] < self.window_size:
-                score = np.pad(score, ((0, 0), (0, 0), (self.window_size - score.shape[2], 0)))
-            scores.append(score)
-
-        scores = np.stack(scores).transpose((1, 0, 2, 3))
-        return self.aggregate_scores(scores, self.aggregate_method)
 
     def _compute_metric(
         self, p_y_exp: torch.Tensor, p_y_hat: torch.Tensor
@@ -204,9 +207,38 @@ class WinIT(BaseExplainer):
         test_loss = self.generators.test_generator(test_loader)
         return test_loss
 
-    def load_generators(self) -> None:
+    def load_generators(self, train_loader=None, valid_loader=None, num_epochs=300) -> None:
+        """
+        Load generators or train if they don't exist.
+        
+        Args:
+            train_loader: Optional dataloader for training if generator doesn't exist
+            valid_loader: Optional dataloader for validation if generator doesn't exist
+            num_epochs: Number of epochs to train for if needed
+        """
         self._init_generators()
-        self.generators.load_generator()
+        
+        try:
+            # Try to load the generator
+            self.generators.load_generator()
+            self.log.info(f"Successfully loaded pre-trained {'joint' if self.joint else 'feature'} generator")
+        except FileNotFoundError as e:
+            # If file doesn't exist and we have loaders, train the generator
+            self.log.warning(f"Generator not found: {str(e)}")
+            
+            if train_loader is not None and valid_loader is not None:
+                self.log.warning(f"Training a new {'joint' if self.joint else 'feature'} generator...")
+                self.generators.train_generator(
+                    train_loader, valid_loader, num_epochs, lr=0.001, weight_decay=0
+                )
+                test_loss = self.generators.test_generator(valid_loader)
+                self.log.info(f"Newly trained generator validation loss: {test_loss}")
+            else:
+                # Force error if training data isn't provided
+                raise RuntimeError(
+                    "Generator not found and no data loaders provided for training! "
+                    "Cannot proceed without generator or training data."
+                )
 
     def _generate_counterfactuals(
         self, time_forward: int, x_in: torch.Tensor, x_current: torch.Tensor = None
@@ -234,13 +266,23 @@ class WinIT(BaseExplainer):
                 mu = mu[:, :time_forward, :]
                 std = std[:, :time_forward, :]
 
-                samples = mu.unsqueeze(0) + torch.randn(self.num_samples, batch_size, time_forward, self.num_features, device=self.device) * std.unsqueeze(0)
+                # Generate the samples correctly without using diagonal indexing
+                # Since mu and std are already the right shape, we just add noise directly
+                samples = mu.unsqueeze(0) + torch.randn(
+                    self.num_samples, batch_size, time_forward, self.num_features, 
+                    device=self.device
+                ) * (std.unsqueeze(0) + 1e-5)  # Add small constant for stability
+                
                 counterfactuals = samples.permute(3, 0, 1, 2)
 
             elif isinstance(self.generators, JointFeatureGenerator):
                 for f in generator_features:
                     mu_z, std_z = self.generators.get_z_mu_std(x_in_gen)
-                    gen_out, _ = self.generators.forward_conditional_multisample_from_z_mu_std(x_in_gen, x_current_gen, list(set(range(self.num_features)) - {f}), mu_z, std_z, self.num_samples)
+                    gen_out, _ = self.generators.forward_conditional_multisample_from_z_mu_std(
+                        x_in_gen, x_current_gen, 
+                        list(set(range(self.num_features)) - {f}), 
+                        mu_z, std_z, self.num_samples
+                    )
                     if gen_out is None:
                         self.feature_strategies[f] = "carry_forward"
                         continue

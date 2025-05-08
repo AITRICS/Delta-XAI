@@ -1,4 +1,5 @@
 import numpy as np
+import torch
 import torch.nn as nn
 from captum.attr import DeepLift
 
@@ -15,20 +16,15 @@ class DeepLIFT(BaseExplainer):
             def forward(self, x, mask, *args, **kwargs):
                 return self.predict(x, mask, *args, **kwargs)
 
-        wrapped_model = ModelWrapper(self.base_model.single_model.predict)
+        wrapped_model = ModelWrapper(self.base_model.predict)
         self.explainer = DeepLift(wrapped_model)
 
     def attribute(self, input) -> np.ndarray:
         self.setup_attribution()
-
         x, mask = input[0], input[1]
-        prev_x = x.clone()
-        prev_x[:, self.base_model.td:, :] = x[:, :-self.base_model.td, :]
-        baseline = self.create_baseline(x)
+        baseline = torch.zeros_like(x)
 
-        score_now = self.explainer.attribute(x, baselines=baseline, additional_forward_args=(mask,))
-        score_prev = self.explainer.attribute(prev_x, baselines=baseline, additional_forward_args=(mask,))
-        score = score_now - score_prev
+        score = self.explainer.attribute(x, baselines=baseline, additional_forward_args=(mask,))
 
         self.cleanup_attribution()
         return score.detach().cpu().numpy()

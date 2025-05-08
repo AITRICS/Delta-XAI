@@ -3,26 +3,6 @@ from __future__ import annotations
 import argparse
 import warnings
 warnings.filterwarnings(action="ignore")
-import itertools
-import logging
-import pathlib
-from datetime import datetime
-from typing import Dict, Any, List
-
-from data.dataloader import (
-    DeltaXAIDataset,
-    Mimic3o,
-    Physionet19,
-    Mimic,
-    SimulatedSwitch,
-    SimulatedState,
-    SimulatedSpike,
-)
-from explainer.base import BaseExplainer
-from explainer.fit import FIT
-from explainer.winit import WinIT
-from utils.masker import Masker
-
 
 # FEATURE_MAP = { # VitalCare
 #     "PULSE": 0,
@@ -325,6 +305,8 @@ def get_args():
     parser.add_argument("--eval", action="store_true", help="run feature importance evalation")
     parser.add_argument("--device", type=str, default="cuda", help="Device to run the model on")
     parser.add_argument("--data", type=str, default="spike", help="Dataset")
+    parser.add_argument("--time_difference", type=int, default=1, help="Time difference to explain")
+    parser.add_argument("--num_samples_per_instance", type=int, default=5, help="Number of timesteps per sample")
     parser.add_argument("--cv", nargs="+", type=int, default=[0, 1, 2, 3, 4], help="CV to run")
     parser.add_argument("--modeltype", type=str, default="gru", help="model architecture type for base model")
     parser.add_argument("--numensemble", type=int, default=1, help="Number of ensemble models")
@@ -332,11 +314,10 @@ def get_args():
     parser.add_argument("--testbs", type=int, default=1024, help="test batch size")
 
     # evaluation
-    parser.add_argument("--substitution", type=str, default="carry_forward", choices=["zero", "mean", "carry_forward"], help="Substitution strategy")
+    parser.add_argument("--use_top_points", type=eval, default=True, help="Use top points or top ratio")
     parser.add_argument("--top_points", type=int, default=50, help="Number of points to mask")
     parser.add_argument("--top_ratio", type=float, default=0.01, help="Ratio to mask per time series")
-    parser.add_argument("--use_top_points", type=eval, default=True, help="Use top points or top ratio")
-    parser.add_argument("--time_difference", type=int, default=-1)
+    parser.add_argument("--substitution", type=str, default="carry_forward", choices=["zero", "mean", "carry_forward"], help="Substitution strategy")
 
     # visualization
     parser.add_argument("--vis", type=eval, default=False, help="Visualize explanations")
@@ -371,10 +352,5 @@ def get_args():
     parser.add_argument("--timereg", type=int, default=None, help="Dynamask time regulator param")
     parser.add_argument("--loss", type=str, choices=["logloss", "ce"], default=None, help="Dynamask loss type")
     parser.add_argument("--epoch", type=int, default=200, help="Dynamask Epochs")
-
-    # DeltaSHAP
-    parser.add_argument("--deltashap_n_samples", type=int, default=25, help="Number of samples for DeltaSHAP")
-    parser.add_argument("--deltashap_normalize", type=eval, default=True, help="Normalize DeltaSHAP scores")
-    parser.add_argument("--deltashap_baseline", type=str, default="carryforward", choices=["carryforward", "zero"], help="Baseline for DeltaSHAP")
 
     return parser.parse_args()

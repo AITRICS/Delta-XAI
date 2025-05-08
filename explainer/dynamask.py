@@ -19,7 +19,7 @@ class Dynamask(BaseExplainer):
         self.explainer = None
         self.trainer = None
 
-        self.max_epochs = 20
+        self.max_epochs = 200
         self.keep_ratio = list(np.arange(0.1, 0.7, 0.1))
         self.size_reg_factor_init = 0.1
         self.size_reg_factor_dilation = 10000
@@ -110,6 +110,10 @@ class Dynamask(BaseExplainer):
             attributions, best_ratio = attribution_result
         else:
             attributions = attribution_result
+
+        import pdb; pdb.set_trace()
+
+        print(f"{attributions[0]=}")
 
         self.cleanup_attribution()
 

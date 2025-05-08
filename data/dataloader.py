@@ -150,8 +150,10 @@ class DeltaXAIDataset(abc.ABC):
         Return the total number of CV
         """
         if self.train_loaders is None:
-            return 0
-        return len(self.train_loaders)
+            return 1  # Always at least 1 CV
+        if isinstance(self.train_loaders, list):
+            return max(1, len(self.train_loaders))  # Ensure at least 1
+        return 1  # Default to 1 for non-list loaders
 
     def cv_to_use(self) -> List[int]:
         """
@@ -462,6 +464,8 @@ class Mimic3o(DeltaXAIDataset):
         self,
         args,
         data_path,
+        time_difference=1,
+        num_samples_per_instance=5,
         batch_size=100,
         testbs=None,
         deterministic=False,
@@ -478,8 +482,8 @@ class Mimic3o(DeltaXAIDataset):
         )
         self.args = args
         self.feature_size = 42
-        self.num_timesteps = 48
-        self.num_max_samples = 5
+        self.num_timesteps = 48 + time_difference
+        self.num_max_samples = num_samples_per_instance
 
     def __len__(self):
         return len(self._data_list)
@@ -511,8 +515,8 @@ class Mimic3o(DeltaXAIDataset):
             with open(os.path.join(self.data_path, "test.pkl"), 'rb') as _f:
                 test_data_pkl = pickle.load(_f)
 
-            data = np.array(test_data_pkl['data'])
-            mask = np.array(test_data_pkl['mask'])
+            data = np.array(test_data_pkl['data'])[:, -self.num_timesteps:]
+            mask = np.array(test_data_pkl['mask'])[:, -self.num_timesteps:]
             pids = np.array(test_data_pkl['pid'])
             intervals = np.array(test_data_pkl['interval'])
             labels = np.array(test_data_pkl['label'])
@@ -532,8 +536,8 @@ class Mimic3o(DeltaXAIDataset):
                 pickle.dump(mini_data, f)
             test_data_pkl = mini_data
 
-            test_data_list = np.array(test_data_pkl['data'], dtype=np.float32)
-            test_mask_list = np.array(test_data_pkl['mask'], dtype=np.float32)
+            test_data_list = np.array(test_data_pkl['data'], dtype=np.float32)[:, -self.num_timesteps:]
+            test_mask_list = np.array(test_data_pkl['mask'], dtype=np.float32)[:, -self.num_timesteps:]
             test_pid_list = np.array(test_data_pkl['pid'])
             test_interval_list = np.array(test_data_pkl['interval'], dtype=np.int32)
             test_label_list = np.array(test_data_pkl['label'], dtype=np.int32)
@@ -548,46 +552,86 @@ class Mimic3o(DeltaXAIDataset):
                 batch_size=self.testbs if self.testbs is not None else len(test_data_list),
                 shuffle=False
             )    
-            self.train_loaders = self.valid_loaders = [self.test_loader]
+            self.train_loaders = self.valid_loaders = [self.test_loader] * self.num_cv()
+
         else:
-            test_data_pkl = pickle.load(open(os.path.join(self.data_path, "test.pkl"), 'rb'))
+            test_pkl_cache_path = os.path.join(self.data_path, f"test_data_cache_{self.num_max_samples}.pkl")
+            test_pkl_path = os.path.join(self.data_path, "test.pkl")
+            if os.path.exists(test_pkl_cache_path):
+                with open(test_pkl_cache_path, 'rb') as f:
+                    test_data_pkl = pickle.load(f)
+            else:
+                with open(test_pkl_path, 'rb') as f:
+                    test_data_pkl = pickle.load(f)
+                    
+                # Process and sample the data
+                test_data_list = np.array(test_data_pkl['data'])[:, -self.num_timesteps:]
+                test_mask_list = np.array(test_data_pkl['mask'])[:, -self.num_timesteps:]
+                test_pid_list = np.array(test_data_pkl['pid'])
+                
+                # Randomly assign test interval values
+                np.random.seed(self.seed if self.seed else 42)
+                test_interval_list = np.random.randint(0, self.num_timesteps, size=len(test_data_pkl['data']))
+                
+                test_label_list = np.array(test_data_pkl['label'])
+                
+                # Randomly sample points for each patient
+                unique_pids = np.unique(test_pid_list)
+                sampled_indices = []
+                
+                for pid in unique_pids:
+                    patient_indices = np.where(test_pid_list == pid)[0]
+                    if len(patient_indices) > self.num_max_samples:
+                        np.random.seed(self.seed + int(pid) if self.seed else int(pid))
+                        sampled_patient_indices = np.random.choice(patient_indices, self.num_max_samples, replace=False)
+                    else:
+                        sampled_patient_indices = patient_indices
+                    sampled_indices.extend(sampled_patient_indices)
+                
+                sampled_indices = np.array(sampled_indices)
+                sampled_indices.sort()
+                
+                # Apply sampling to all data arrays
+                test_data_list = test_data_list[sampled_indices]
+                test_mask_list = test_mask_list[sampled_indices]
+                test_pid_list = test_pid_list[sampled_indices]
+                test_interval_list = test_interval_list[sampled_indices]
+                test_label_list = test_label_list[sampled_indices]
+                
+                # Save the processed data to cache
+                processed_data = {
+                    'data': test_data_list,
+                    'mask': test_mask_list,
+                    'pid': test_pid_list,
+                    'interval': test_interval_list,
+                    'label': test_label_list
+                }
+                with open(test_pkl_cache_path, 'wb') as f:
+                    pickle.dump(processed_data, f)
+                    
+                # Update test_data_pkl to use the processed data
+                test_data_pkl = processed_data
+                
+                print(f"333 {test_data_list.shape=}")
+            
+            # If data was loaded from cache, extract the arrays
+            if 'data' in test_data_pkl:
+                test_data_list = test_data_pkl['data']
+                test_mask_list = test_data_pkl['mask']
+                test_pid_list = test_data_pkl['pid']
+                test_interval_list = test_data_pkl['interval']
+                test_label_list = test_data_pkl['label']
+            else:
+                # Handle older cache format if necessary
+                print(f"111 {np.array(test_data_pkl['data']).shape=}")
+                test_data_list = np.array(test_data_pkl['data'])[:, -self.num_timesteps:]
+                test_mask_list = np.array(test_data_pkl['mask'])[:, -self.num_timesteps:]
+                test_pid_list = np.array(test_data_pkl['pid'])
+                np.random.seed(self.seed if self.seed else 42)
+                test_interval_list = np.random.randint(0, self.num_timesteps, size=len(test_data_pkl['data']))
+                test_label_list = np.array(test_data_pkl['label'])
+                print(f"222 {test_data_list.shape=}")
 
-            test_data_list = np.array(test_data_pkl['data'])
-            test_mask_list = np.array(test_data_pkl['mask'])
-            test_pid_list = np.array(test_data_pkl['pid'])
-            # test_interval_list = np.array(test_data_pkl['interval'])
-
-            # Randomly assign test interval values instead of using the ones from the data file
-            np.random.seed(self.seed if self.seed else 42)
-            test_interval_list = np.random.randint(0, self.num_timesteps, size=len(test_data_pkl['data'])) # hy_fixed
-            
-            test_label_list = np.array(test_data_pkl['label'])
-            
-            # Randomly sample 5 points for each patient
-            unique_pids = np.unique(test_pid_list)
-            sampled_indices = []
-            
-            for pid in unique_pids:
-                # Get all indices for this patient
-                patient_indices = np.where(test_pid_list == pid)[0]
-                if len(patient_indices) > self.num_max_samples:
-                    np.random.seed(self.seed + int(pid) if self.seed else int(pid))
-                    sampled_patient_indices = np.random.choice(patient_indices, self.num_max_samples, replace=False)
-                else:
-                    sampled_patient_indices = patient_indices
-                sampled_indices.extend(sampled_patient_indices)
-            
-            # Convert to numpy array and sort for deterministic ordering
-            sampled_indices = np.array(sampled_indices)
-            sampled_indices.sort()
-            
-            # Apply sampling to all data arrays
-            test_data_list = test_data_list[sampled_indices]
-            test_mask_list = test_mask_list[sampled_indices]
-            test_pid_list = test_pid_list[sampled_indices]
-            test_interval_list = test_interval_list[sampled_indices]
-            test_label_list = test_label_list[sampled_indices]
-            
             self.test_loader = DataLoader(
                 TensorDataset(
                     torch.Tensor(test_data_list),
@@ -600,9 +644,34 @@ class Mimic3o(DeltaXAIDataset):
                 shuffle=False
             )
 
-            # Load train and validation data if needed
-            if self.args.get("train", False) or self.args.get("traingen", False) or "AFO" in self.args.get("explainer", []):
-                # Load training data
+            # Determine what loaders we need based on explainer types and existing generators
+            need_train_loader = self.args.get("train", False) or self.args.get("traingen", False)
+            need_valid_loader = need_train_loader
+            
+            # Check for different explainer types
+            has_afo = "AFO" in self.args.get("explainer", [])
+            has_fit_winit = set(["FIT", "WinIT"]).intersection(self.args.get("explainer", []))
+            
+            # AFO always needs train loader (but not valid loader)
+            if has_afo:
+                need_train_loader = True
+            
+            # For FIT/WinIT, check if generators already exist
+            if has_fit_winit and not need_train_loader:
+                generator_exists = False
+                base_path = pathlib.Path(self.args["ckptpath"]).parent.parent
+                feature_size = self.feature_size
+                fit_gen_path = base_path / "joint_generator" / f"len_{feature_size}.pt"
+                winit_feature_path_list = [base_path / "feature_generator" / f"feature_{i}_len_10_cond_False.pt" for i in range(feature_size)]
+                if ("FIT" in self.args["explainer"] and fit_gen_path.exists()) or ("WinIT" in self.args["explainer"] and all(winit_feature_path.exists() for winit_feature_path in winit_feature_path_list)):
+                    generator_exists = True
+
+                # Only need train/valid loaders if generators don't exist
+                if not generator_exists:
+                    need_train_loader = True
+                    need_valid_loader = True
+
+            if need_train_loader:
                 train_path = os.path.join(self.data_path, "train.pkl")
                 with open(train_path, 'rb') as f:
                     train_data_pkl = pickle.load(f)
@@ -613,7 +682,7 @@ class Mimic3o(DeltaXAIDataset):
                 train_intervals = np.array(train_data_pkl['interval'])
                 train_labels = np.array(train_data_pkl['label'])
 
-                self.train_loaders = DataLoader(
+                self.train_loaders = [DataLoader(
                     TensorDataset(
                         torch.Tensor(train_data),
                         torch.Tensor(train_mask),
@@ -623,8 +692,11 @@ class Mimic3o(DeltaXAIDataset):
                     ),
                     batch_size=self.batch_size,
                     shuffle=True
-                )
+                ) for _ in range(self.num_cv())]
+            else:
+                self.train_loaders = None
 
+            if need_valid_loader:
                 valid_path = os.path.join(self.data_path, "val.pkl")
                 with open(valid_path, 'rb') as f:
                     valid_data_pkl = pickle.load(f)
@@ -635,7 +707,7 @@ class Mimic3o(DeltaXAIDataset):
                 valid_intervals = np.array(valid_data_pkl['interval'])
                 valid_labels = np.array(valid_data_pkl['label'])
                 
-                self.valid_loaders = DataLoader(
+                self.valid_loaders = [DataLoader(
                     TensorDataset(
                         torch.Tensor(valid_data),
                         torch.Tensor(valid_mask),
@@ -645,9 +717,8 @@ class Mimic3o(DeltaXAIDataset):
                     ),
                     batch_size=self.batch_size,
                     shuffle=False
-                )
+                ) for _ in range(self.num_cv())]
             else:
-                self.train_loaders = None
                 self.valid_loaders = None
 
         # Get distinct PIDs and count instances
@@ -664,6 +735,14 @@ class Mimic3o(DeltaXAIDataset):
         # for pid, count in sorted(pid_counts.items()):
         #     print(f"PID {pid}: {count} instances", end=" ")
 
+        # Make sure we have a valid CV structure
+        if self.train_loaders is not None:
+            if isinstance(self.train_loaders, list) and len(self.train_loaders) == 0:
+                # Create at least one CV fold if none exist
+                self.train_loaders = [self.train_loaders[0]]
+                if self.valid_loaders is not None:
+                    self.valid_loaders = [self.valid_loaders[0]]
+
 
 class Physionet19(Mimic3o):
     """
@@ -674,6 +753,8 @@ class Physionet19(Mimic3o):
         self,
         args,
         data_path,
+        time_difference=1,
+        num_samples_per_instance=5,
         batch_size=100,
         testbs=None,
         deterministic=False,
@@ -683,15 +764,16 @@ class Physionet19(Mimic3o):
         super().__init__(
             args,
             data_path=data_path,
+            time_difference=time_difference,
+            num_samples_per_instance=num_samples_per_instance,
             batch_size=batch_size,
             testbs=testbs,
             deterministic=deterministic,
             cv_to_use=cv_to_use,
             seed=seed,
         )
-        # Override feature size and timesteps if different from Mimic3o
         self.feature_size = 40  # Update if different
-        self.num_timesteps = 48  # Update if different
+
 
     @property
     def data_type(self) -> str:
@@ -699,18 +781,92 @@ class Physionet19(Mimic3o):
 
     def get_name(self) -> str:
         return "physionet19"
+
+
+class SimulatedStateo(Mimic3o):
+    """
+    SimulatedStateo dataset class that inherits from Mimic3o since they share the same structure.
+    Only overrides necessary attributes and methods.
+    """
+    def __init__(
+        self,
+        args,
+        data_path,
+        time_difference=1,
+        num_samples_per_instance=5,
+        batch_size=100,
+        testbs=None,
+        deterministic=False,
+        cv_to_use=None,
+        seed=None
+    ):
+        super().__init__(
+            args,
+            data_path=data_path,
+            time_difference=time_difference,
+            num_samples_per_instance=num_samples_per_instance,
+            batch_size=batch_size,
+            testbs=testbs,
+            deterministic=deterministic,
+            cv_to_use=cv_to_use,
+            seed=seed,
+        )
+        self.feature_size = 3  # Update if different
+        self.num_timesteps = 100  # Update if different
+
+    @property
+    def data_type(self) -> str:
+        return "stateo"
+
+    def get_name(self) -> str:
+        return "stateo"
     
-class PAMo(Mimic3o):
-    pass
+class SimulatedSwitchFeatureo(Mimic3o):
+    """
+    SimulatedSwitchFeatureo dataset class that inherits from Mimic3o since they share the same structure.
+    Only overrides necessary attributes and methods.
+    """
+    def __init__(
+        self,
+        args,
+        data_path,
+        time_difference=1,
+        num_samples_per_instance=5,
+        batch_size=100,
+        testbs=None,
+        deterministic=False,
+        cv_to_use=None,
+        seed=None
+    ):
+        super().__init__(
+            args,
+            data_path=data_path,
+            time_difference=time_difference,
+            num_samples_per_instance=num_samples_per_instance,
+            batch_size=batch_size,
+            testbs=testbs,
+            deterministic=deterministic,
+            cv_to_use=cv_to_use,
+            seed=seed,
+        )
+        self.feature_size = 3  # Update if different
+        self.num_timesteps = 50  # Update if different
 
-class Boilero:
-    pass
+    @property
+    def data_type(self) -> str:
+        return "switchfeatureo"
 
-class Epilepsyo:
-    pass
+    def get_name(self) -> str:
+        return "switchfeatureo"
 
-class Freezero:
-    pass
+# class Boilero:
+#     pass
 
-class Wafero:
-    pass
+# class Epilepsyo:
+#     pass
+
+# class Freezero:
+#     pass
+
+# class Wafero:
+#     pass

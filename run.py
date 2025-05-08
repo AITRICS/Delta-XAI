@@ -24,11 +24,8 @@ from data.dataloader import (
     DeltaXAIDataset,
     Mimic3o,
     Physionet19,
-    PAMo,
-    Boilero,
-    Epilepsyo,
-    Freezero,
-    Wafero,
+    SimulatedStateo,
+    SimulatedSwitchFeatureo,
     Mimic,
     SimulatedData,
     SimulatedSpike,
@@ -101,10 +98,12 @@ class Params:
         data_path = self.argdict["datapath"]
         data_seed = self.argdict["dataseed"]
         cv_to_use = self.argdict["cv"]
+        print(f"{self.argdict=}")
         kwargs = {
             "batch_size": testbs,
             "seed": data_seed,
             "cv_to_use": cv_to_use,
+            "time_difference": self.argdict["time_difference"],
         }
         if data_path is not None:
             kwargs["data_path"] = data_path
@@ -128,21 +127,12 @@ class Params:
         elif data == "physionet19":
             kwargs["testbs"] = 300 if testbs == -1 else testbs
             return Physionet19(self.argdict, **kwargs)
-        elif data == "pamo":
+        elif data == "stateo":
             kwargs["testbs"] = 300 if testbs == -1 else testbs
-            return PAMo(self.argdict, **kwargs)
-        elif data == "boilero":
+            return SimulatedStateo(self.argdict, **kwargs)
+        elif data == "swtichfeatureo":
             kwargs["testbs"] = 300 if testbs == -1 else testbs
-            return Boilero(self.argdict, **kwargs)
-        elif data == "epilepsyo":
-            kwargs["testbs"] = 300 if testbs == -1 else testbs
-            return Epilepsyo(self.argdict, **kwargs)
-        elif data == "freezero":
-            kwargs["testbs"] = 300 if testbs == -1 else testbs
-            return Freezero(self.argdict, **kwargs)
-        elif data == "wafero":
-            kwargs["testbs"] = 300 if testbs == -1 else testbs
-            return Wafero(self.argdict, **kwargs)
+            return SimulatedSwitchFeatureo(self.argdict, **kwargs)
 
         raise ValueError(f"Unknown data {data}")
 
@@ -452,57 +442,50 @@ class ExplanationRunner:
             if explainer_name == "AFO":
                 explainer = ExplainerClass(config, self.dataset.train_loaders[cv])
             elif explainer_name == "FIT":
-                explainer_dict.update(
-                    {
-                        "feature_size": self.dataset.feature_size,
-                        "data_name": self.dataset.get_name(),
-                        "path": self._get_generator_path(cv),
-                    }
-                )
+                # Check if generator exists first
+                generator_path = self._get_generator_path(cv) / "joint_generator" / f"len_{self.dataset.feature_size}.pt"
+                generator_exists = generator_path.exists()
 
-                explainer = ExplainerClass(
+                explainer = FIT(
                     config,
-                    device=config.device,
-                    feature_size=config.additional_args["feature_size"],
-                    data_name=config.additional_args["data_name"],
+                    device=self.device,
+                    feature_size=self.dataset.feature_size,
+                    data_name=self.dataset.get_name(),
                     path=self._get_generator_path(cv),
-                    counterfactual_strategy="generator",
+                    num_samples=explainer_dict.get("n_samples", 10),
+                    train_loader=None if generator_exists else self.dataset.train_loaders[cv],
+                    valid_loader=None if generator_exists else self.dataset.valid_loaders[cv]
                 )
+                
+                try:
+                    explainer.load_generators()
+                except FileNotFoundError:
+                    self.log.info(f"Generator not found for FIT (CV={cv}). Training a new one...")
+                    explainer.train_generators(self.dataset.train_loaders[cv], self.dataset.valid_loaders[cv], num_epochs=300)
+                except Exception as e:
+                    self.log.error(f"Error with FIT generator for CV={cv}: {str(e)}")
+                    raise
             elif explainer_name == "WinIT":
+                # Check if generator exists first - could be joint or feature generator
+                feature_generator_path_list = [self._get_generator_path(cv) / "feature_generator" / f"feature_{i}_len_10_cond_False.pt" for i in range(self.dataset.feature_size)]
+                generator_exists = all(feature_generator_path.exists() for feature_generator_path in feature_generator_path_list)
+
                 explainer = ExplainerClass(
                     config,
                     num_features=self.dataset.feature_size,
                     data_name=self.dataset.get_name(),
                     path=self._get_generator_path(cv),
-                    train_loader=None,
-                    window_size=(
-                        args.window_size if hasattr(args, "window_size") else 10
-                    ),
-                    num_samples=args.num_samples if hasattr(args, "num_samples") else 3,
-                    conditional=(
-                        args.conditional if hasattr(args, "conditional") else False
-                    ),
-                    joint=args.joint if hasattr(args, "joint") else False,
-                    metric=args.metric if hasattr(args, "metric") else "pd",
-                    random_state=(
-                        args.random_state if hasattr(args, "random_state") else None
-                    ),
-                    counterfactual_strategy="generator",
+                    train_loader=None if generator_exists else self.dataset.train_loaders[cv],
+                    valid_loader=None if generator_exists else self.dataset.valid_loaders[cv],
                     args=args,
                 )
-            elif explainer_name == "DeltaSHAP":
-                if args["deltashap_baseline"] == "carryforward":
-                    config.baseline_type = BaselineType.CARRY_FORWARD
-                elif args["deltashap_baseline"] == "time_delta":
-                    config.baseline_type = BaselineType.TIME_DELTA
-                elif args["deltashap_baseline"] == "zero":
-                    config.baseline_type = BaselineType.ZERO
-                config.n_samples = args["deltashap_n_samples"]
-                config.additional_args["normalize"] = args["deltashap_normalize"]
-
-                explainer = ExplainerClass(
-                    config, self.model_trainers.model_trainers[cv].model
-                )
+                
+                # If we initially thought generator existed but it doesn't, we'll need to provide loaders
+                try:
+                    explainer.load_generators()
+                except (FileNotFoundError, RuntimeError):
+                    self.log.info(f"Generator not found for WinIT (CV={cv}). Training a new one...")
+                    explainer.load_generators(train_loader=self.dataset.train_loaders[cv], valid_loader=self.dataset.valid_loaders[cv])
             elif explainer_name == "GT":
                 config.top = args["top"]
                 explainer = ExplainerClass(config)
@@ -559,16 +542,23 @@ class ExplanationRunner:
         return None
 
     def load_generators(self):
+        """
+        Load generators for explainers that use them, or train if they don't exist.
+        """
         if self.explainers is None:
             raise RuntimeError(
                 "explainer is not initialized. Call get_explainer to initialize."
             )
+        if not any(explainer in self.args.explainer for explainer in ["AFO", "FIT", "WinIT"]):
+            return
+
         for cv in self.dataset.cv_to_use():
+            # Pass train and validation loaders so generator can be trained if needed
             self.explainers[cv].load_generators()
-            # self.explainers[cv].test_generators(self.dataset.test_loader)
 
     def _get_generator_path(self, cv: int) -> pathlib.Path:
-        return pathlib.Path(self.ckpt_path).parent / self.dataset.get_name() / str(cv)
+        # return pathlib.Path(self.ckpt_path).parent / self.dataset.get_name() / str(cv)
+        return pathlib.Path(self.ckpt_path).parent.parent
 
     def set_model_for_explainer(self, set_eval: bool = True):
         if self.explainers is None:
@@ -719,15 +709,11 @@ class ExplanationRunner:
             "Avg. Mask Count",
         ]
 
+        B, T, F = x_test.shape
+
         for masker in maskers:
             self.log.info(f"Evaluating mask={masker.get_name()}")
-            total = (
-                masker.top_points
-                if masker.use_top_points
-                else int(
-                    np.ceil(masker.top_ratio * x_test.size / (3 * x_test.shape[0]))
-                )
-            )
+            total = masker.top_points if masker.use_top_points else int(np.ceil(masker.top_ratio * T * F))
 
             # helper to run inference on masked arrays
             def infer(xx, mm):
@@ -801,9 +787,7 @@ class ExplanationRunner:
             fully_masked_pred = infer(xs_fully_masked[0], ms_fully_masked[0])
             
             # Get fully masked predictions for macro-level
-            xs_macro_fully_masked, ms_macro_fully_masked, _ = masker.macro_mask(
-                x_test, mask_test, self.importances, pid_test, interval_test
-            )
+            xs_macro_fully_masked, ms_macro_fully_masked, _ = masker.macro_mask(x_test, mask_test, self.importances, pid_test, interval_test)
             macro_fully_masked_pred = infer(xs_macro_fully_masked[0], ms_macro_fully_masked[0])
             
             # Restore original settings
@@ -837,21 +821,12 @@ class ExplanationRunner:
             }
 
             # Use consistent top_points for all iterations by saving the value
-            if masker.use_top_points:
-                masker.top = total
-            else:
-                saved_top_ratio = masker.top_ratio
-                masker.top_ratio = (
-                    1.0  # Set to 1.0 to use full rankings, we'll handle partial k later
-                )
+            masker.top_points = total
+            if not masker.use_top_points:
+                masker.use_top_points = True
 
             for i in range(total):
-                # Set the current masking point
-                if masker.use_top_points:
-                    masker.top_points = i + 1
-                else:
-                    # Calculate k for current iteration
-                    current_k = i + 1
+                masker.top_points = i + 1
 
                 # instance-level drop
                 masker.select_top = True
@@ -894,7 +869,7 @@ class ExplanationRunner:
                 dp = np.abs(prev_pres - pd_p)
                 pres_means.append(dp.mean())
                 per_pres.append(dp)
-                print(f"{sorted_asc[:, i]=}")
+                # print(f"{sorted_asc[:, i]=}")
                 preserved_vals.append(sorted_asc[:, i])
                 prev_pres = pd_p
 
@@ -908,10 +883,6 @@ class ExplanationRunner:
                 per_mpres.append(dmp)
                 prev_mpres = pd_mp
 
-            # Restore original ratio if needed
-            if not masker.use_top_points:
-                masker.top_ratio = saved_top_ratio
-
             # flatten for correlation and cumulative
             drop_vec = np.concatenate(per_drop)
             remove_imp = np.concatenate(removed_vals)
@@ -920,8 +891,8 @@ class ExplanationRunner:
 
             cc_drop = np.corrcoef(remove_imp, drop_vec)[0, 1]
             cc_pres = np.corrcoef(preserve_imp, pres_vec)[0, 1]
-            print(f"{remove_imp=} {drop_vec=} {cc_drop=}")
-            print(f"{preserve_imp=} {pres_vec=} {cc_pres=}")
+            # print(f"{remove_imp=} {drop_vec=} {cc_drop=}")
+            # print(f"{preserve_imp=} {pres_vec=} {cc_pres=}")
 
             cum_d = np.cumsum(drop_means)
             cum_p = np.cumsum(pres_means)
@@ -1337,7 +1308,7 @@ if __name__ == "__main__":
                 + ["Elapsed Real Time", "Peak Memory"]
             ]
 
-            print(f"{df=}")
+            # print(f"{df=}")
 
             all_df.append(df)
             result_path = out_path / dataset.get_name()

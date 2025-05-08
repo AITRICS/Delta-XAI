@@ -22,7 +22,7 @@ class Extrmask(BaseExplainer):
         self.explainer = None
         self.trainer = None
 
-        self.max_epochs = 20
+        self.max_epochs = 200
         self.lambda_1 = 1.0
         self.lambda_2 = 1.0
         self.loss = "cross_entropy"
@@ -116,7 +116,6 @@ class Extrmask(BaseExplainer):
                 batch_size=x.shape[0],
                 additional_forward_args=(mask,) if mask is not None else None,
             )
-
         self.cleanup_attribution()
 
         return attributions.detach().cpu().numpy()

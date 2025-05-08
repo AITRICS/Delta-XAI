@@ -7,20 +7,14 @@ from explainer.base import BaseExplainer
 
 class IG(BaseExplainer):
     def _initialize_explainer(self) -> None:
-        # self.explainer = IntegratedGradients(self.base_model.predict)
-        self.explainer = IntegratedGradients(self.base_model.single_model.predict)
+        self.explainer = IntegratedGradients(self.base_model.predict)
 
     def attribute(self, input) -> np.ndarray:
         self.setup_attribution()
-
         x, mask = input[0], input[1]
-        prev_x = x.clone()
-        prev_x[:, self.base_model.td:, :] = x[:, :-self.base_model.td, :]
-        baseline = self.create_baseline(x)
+        baseline = torch.zeros_like(x)
 
-        score_now = self.explainer.attribute(x, baselines=baseline, additional_forward_args=(mask,)) # n_steps=50)
-        score_prev = self.explainer.attribute(prev_x, baselines=baseline, additional_forward_args=(mask,),) # n_steps=50)
-        score = score_now - score_prev
+        score = self.explainer.attribute(x, baselines=baseline, additional_forward_args=(mask,))
 
         self.cleanup_attribution()
         return score.detach().cpu().numpy()
@@ -30,10 +24,6 @@ class IG(BaseExplainer):
 
 
 class NaiveIG(BaseExplainer):
-    def _initialize_explainer(self) -> None:
-        """No separate explainer initialization needed for Naive Integrated Gradients"""
-        pass
-
     def attribute(self, input) -> np.ndarray:
         self.setup_attribution()
 

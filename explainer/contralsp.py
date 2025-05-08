@@ -130,7 +130,7 @@ class GateMask(PerturbationAttribution):
         target: TargetType = None,
         additional_forward_args: Any = None,
         trainer: Trainer = None,
-        mask_net: GateMaskNet = None,
+        mask_net = None,
         batch_size: int = 32,
         temporal_additional_forward_args: Tuple[bool] = None,
         return_temporal_attributions: bool = False,
@@ -192,6 +192,7 @@ class ContraLSP(BaseExplainer):
         self.trainer = None
 
         self.max_epochs = 20
+        # self.max_epochs = 200
         self.win_size = 5
         self.sigma = 0.5
         self.hidden_size = None

@@ -65,7 +65,7 @@ class Masker:
             
             if not select_top:
                 scores = -scores
-                # Set unobserved points to -inf to exclude them from bottom rankings
+                # Set unobserved points to -inf to exclude them from top rankings
                 scores[~observed] = float("-inf")
 
             flat = scores.reshape(B, -1)                        # (B, N)
@@ -145,18 +145,14 @@ class Masker:
                 if k <= 0:
                     continue
 
-                # Only consider finite values for bottom rankings
                 valid_indices = np.isfinite(flat_bin)
                 if not select_top:
-                    # If we're looking for bottom rankings, ensure we only consider valid values
                     valid_flat_bin = flat_bin[valid_indices]
                     if valid_flat_bin.size == 0:
                         continue
                     
-                    # Get indices of valid values
                     valid_idx = np.where(valid_indices)[0]
                     
-                    # Get top k from valid values
                     k = min(k, valid_flat_bin.size)
                     if k <= 0:
                         continue
@@ -164,11 +160,8 @@ class Masker:
                     idx_uns_valid = np.argpartition(-valid_flat_bin, k - 1)[:k]
                     topk_scores_valid = valid_flat_bin[idx_uns_valid]
                     order_valid = np.argsort(-topk_scores_valid)
-                    
-                    # Map back to original indices
                     pid_dict[pid] = valid_idx[idx_uns_valid[order_valid]]
                 else:
-                    # For top rankings, proceed as before
                     idx_uns = np.argpartition(-flat_bin, k - 1)[:k]
                     topk_scores = flat_bin[idx_uns]
                     order = np.argsort(-topk_scores)
@@ -197,7 +190,6 @@ class Masker:
         new_x    = x.astype(float)             # single copy
         new_m    = mask.copy()                 # single copy
         fm       = np.zeros((B, T, F), bool)
-        drop_flat= np.zeros((B, N),  bool)
 
         # precompute per‐sample means if needed
         if self.substitution == "mean":
@@ -235,15 +227,6 @@ class Masker:
                 b_indices = np.repeat(np.arange(B)[:, None], topk.shape[1], axis=1)
                 t_indices = (topk // F) 
                 f_indices = (topk % F)
-                
-                # If select_top=False, adjust for unobserved points
-                # if not self.select_top:
-                #     # Only add to mask if point is observed
-                #     observed = mask[b_indices, t_indices, f_indices] > 0
-                #     drop[b_indices[observed], t_indices[observed], f_indices[observed]] = True
-                # else:
-                #     # Apply mask directly
-                #     drop[b_indices, t_indices, f_indices] = True
                 drop[b_indices, t_indices, f_indices] = True
 
             # Apply mask

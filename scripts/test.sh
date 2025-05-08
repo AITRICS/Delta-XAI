@@ -13,53 +13,16 @@ run_main_table() {
     # explainer_list="HistIG IH ContraLSP"
     # explainer_list="HistIG"
     # explainer_list="IG HistIG ContraLSP IH"
-    explainer_list="HistIG5"
+    # explainer_list="Extrmask"
+    explainer_list="Dynamask2"
     num_max_jobs=2
 
-    i=2
-
-    # for pair in ${explainer_dataset_pairs}; do
-    #     explainer=$(echo $pair | cut -d':' -f1)
-    #     target_dataset=$(echo $pair | cut -d':' -f2)
-
-    #     for modeltype in ${modeltype_list}; do
-    #         for data in ${data_list}; do
-    #             # Skip if this dataset doesn't match the target dataset for this explainer
-    #             if [ "$data" != "$target_dataset" ]; then
-    #                 continue
-    #             fi
-
-    #             ckptpath=ckpt/${modeltype}/${data}/model.best.pth.tar
-    #             datapath=data/${data}
-    #             for seed in ${seed_list}; do
-    #                 wait_n
-    #                 i=$((i + 1))
-
-    #                 # CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m run \
-    #                 CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m run \
-    #                 --eval \
-    #                 --cv ${cv} \
-    #                 --data ${data} \
-    #                 --testbs 1000 \
-    #                 --explainerseed ${seed} \
-    #                 --datapath ${datapath} \
-    #                 --modeltype ${modeltype} \
-    #                 --numensemble ${num_ensemble} \
-    #                 --ckptpath ${ckptpath} \
-    #                 --explainer ${explainer} \
-    #                 --time_difference 3 \
-    #                 --outpath output/${modeltype}_${data}_${explainer}_${seed} \
-    #                 --vis False \
-    #                 2>&1
-    #             done
-    #         done
-    #     done
-    # done
+    i=0
 
     for modeltype in ${modeltype_list}; do
         for explainer in ${explainer_list}; do
             for data in ${data_list}; do
-                ckptpath=ckpt/${modeltype}/${data}/model.best.pth.tar
+                ckptpath=ckpt/${data}/${modeltype}/model.best.pth.tar
                 datapath=data/${data}
                 for seed in ${seed_list}; do
                     wait_n
@@ -77,13 +40,14 @@ run_main_table() {
                         --numensemble ${num_ensemble} \
                         --ckptpath ${ckptpath} \
                         --explainer ${explainer} \
-                        --time_difference 1 \
+                        --num_samples_per_instance 5 \
+                        --time_difference 10 \
                         --top_points 50 \
                         --top_ratio 0.01 \
                         --use_top_points True \
                         --outpath output/${modeltype}_${data}_${explainer}_${seed} \
-                        --vis True \
-                        --num_vis 1000 \
+                        --vis False \
+                        --num_vis 10 \
                         2>&1
                 done
             done
