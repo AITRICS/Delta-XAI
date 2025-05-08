@@ -14,10 +14,16 @@ run_main_table() {
     # explainer_list="HistIG"
     # explainer_list="IG HistIG ContraLSP IH"
     # explainer_list="Extrmask"
-    explainer_list="Dynamask2"
+    explainer_list="SWING"
     num_max_jobs=2
 
     i=0
+
+    num_samples_per_instance=5
+    time_difference=10
+    top_points=50
+    top_ratio=0.01
+    use_top_points=True
 
     for modeltype in ${modeltype_list}; do
         for explainer in ${explainer_list}; do
@@ -33,19 +39,19 @@ run_main_table() {
                         --eval \
                         --cv ${cv} \
                         --data ${data} \
-                        --testbs 2000 \
+                        --testbs 40 \
                         --explainerseed ${seed} \
                         --datapath ${datapath} \
                         --modeltype ${modeltype} \
                         --numensemble ${num_ensemble} \
                         --ckptpath ${ckptpath} \
                         --explainer ${explainer} \
-                        --num_samples_per_instance 5 \
-                        --time_difference 10 \
-                        --top_points 50 \
-                        --top_ratio 0.01 \
-                        --use_top_points True \
-                        --outpath output/${modeltype}_${data}_${explainer}_${seed} \
+                        --num_samples_per_instance ${num_samples_per_instance} \
+                        --time_difference ${time_difference} \
+                        --top_points ${top_points} \
+                        --top_ratio ${top_ratio} \
+                        --use_top_points ${use_top_points} \
+                        --outpath output/${modeltype}_${data}_${explainer}_${seed}_samples_${num_samples_per_instance}_td_${time_difference}_top_points_${top_points}_top_ratio_${top_ratio}_use_top_points_${use_top_points} \
                         --vis False \
                         --num_vis 10 \
                         2>&1
