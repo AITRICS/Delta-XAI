@@ -12,11 +12,14 @@ import torch.nn as nn
 import torch.nn.functional as F
 from pytorch_lightning.utilities.rank_zero import rank_zero_only
 from types import MethodType
+import pdb
+import time as T
 
 from explainer.base import BaseExplainer, ExplainerConfig
 from models.lstm import LSTM
 from models.seft import SeFT
 from models.generator import GeneratorTrainingResults
+from tint.models import MLP
 
 try:
     from txai.models.bc_model import (
@@ -26,8 +29,9 @@ try:
     )
     from txai.utils.predictors.loss import Poly1CrossEntropyLoss
     from txai.utils.predictors.loss_cl import LabelConsistencyLoss, EmbedConsistencyLoss
-    from txai.utils.predictors.select_models import simloss_on_val_wboth
+    from txai.utils.predictors.select_models import simloss_on_val_wboth, cosine_sim_for_simclr
     from txai.utils.functional import transform_to_attn_mask, js_divergence
+    from txai.models.run_model_utils import concat_all_dicts
 except ImportError:
     raise ImportError(
         "TimeX++ dependencies not found. Please install the txai package: "
@@ -104,11 +108,12 @@ class TimeXPP(BaseExplainer):
             ste_mask_rs = ste_mask.transpose(0,1)
             if len(ste_mask_rs.shape) == 2:
                 ste_mask_rs = ste_mask_rs.unsqueeze(-1)
-            src_masked = src * ste_mask_rs + (1 - ste_mask_rs) * baseline.to(src.device)
+            src_masked_ref = src * ste_mask_rs + (1 - ste_mask_rs) * baseline.to(src.device)
 
-            attention_ste_mask = transform_to_attn_mask(ste_mask)
+            mask_connection_src = MLP([2, 32, 1], activations='elu', dropout=0.0).to(src.device)
+            src_masked = mask_connection_src(torch.stack([src, ste_mask_rs], dim=-1)).squeeze(-1)
 
-            return src_masked, attention_ste_mask
+            return src_masked, src_masked_ref
 
         self.model.multivariate_mask = MethodType(multivariate_mask, self.model)
 
@@ -185,13 +190,11 @@ class TimeXPP(BaseExplainer):
                         )
         sim_criterion_label = LabelConsistencyLoss()
         sim_criterion_cons = EmbedConsistencyLoss()
-        sim_criterion = [sim_criterion_cons, sim_criterion_label]
+        sim_criterion = [cosine_sim_for_simclr, sim_criterion_label]
         selection_criterion = simloss_on_val_wboth(sim_criterion, lam=1.0)
 
         self.model.encoder_main.load_state_dict(torch.load(self.pret_ckpt_path)['model_state'])
         self.model.to(self.device)
-
-        self.init_prototypes(train_loader)
 
         self.model.encoder_t.load_state_dict(torch.load(self.pret_ckpt_path)['model_state'])
         for param in self.model.encoder_main.parameters():
@@ -214,20 +217,6 @@ class TimeXPP(BaseExplainer):
                  )
 
         return GeneratorTrainingResults(self.get_name(), result[0], result[1], result[2])
-
-    def init_prototypes(self, train_loader):
-        total_proto_num = 0
-        z_ps = []
-
-        for (data, mask, pid, intv, label, ids) in train_loader:
-            data = data.to(self.device)
-            _, z_p = self.model.encoder_main(data, None, get_embedding=True)
-            z_ps.append(z_p)
-            total_proto_num += len(z_ps)
-            if total_proto_num > self.n_prototypes:
-                break
-        z_ps = torch.cat(z_ps, 0)[:self.n_prototypes]
-        self.model.prototypes = torch.nn.Parameter(z_ps.detach().clone())
 
     def kl_divergence_gaussian(self, mean1, logvar1, mean2, logvar2):
         kl_div = 0.5 * torch.mean((logvar2 - logvar1 - 1 + (logvar1.exp() + (mean1 - mean2).pow(2)) / logvar2.exp()))
@@ -273,9 +262,8 @@ class TimeXPP(BaseExplainer):
         for epoch in range(num_epochs):
             self.model.train()
             cum_sparse, cum_exp_loss, cum_clf_loss, cum_sim_loss = [], [], [], []
-            label_sim_list, emb_sim_list = [], []
 
-            for iii, (data, mask, pid, intv, label, ids) in enumerate(train_loader):
+            for (data, mask, pid, intv, label, ids) in train_loader:
                 optimizer.zero_grad()
 
                 data, label, ids = data.to(self.device), label.to(self.device).long(), ids.to(self.device)
@@ -318,8 +306,6 @@ class TimeXPP(BaseExplainer):
                 cum_clf_loss.append(clf_loss.detach().item())
                 cum_exp_loss.append([exp_loss.detach().clone().item()])
                 cum_sim_loss.append(sim_loss.detach().item())
-                if iii > 5:
-                    break
 
             train_loss_trend[0, epoch] = loss
 
@@ -329,37 +315,44 @@ class TimeXPP(BaseExplainer):
             exp = np.array(cum_exp_loss).mean(axis=0).flatten()
             sim = np.mean(cum_sim_loss)
 
-            sim_s = ['{:.4f}'.format(np.mean(emb_sim_list)), '{:.4f}'.format(np.mean(label_sim_list))]
+            sim_s = f'{sim:.4f}'
 
             self.log.info(f"Epoch: {epoch}: Sparsity = {sparse:.4f} \t Exp Loss = {exp} \t Clf Loss = {clf:.4f} \t CL Loss = {sim_s}")
 
             self.model.eval()
-            data_list = []
-            time_list = []
-            for (data, mask, pid, intv, label) in val_loader:
-                data = data.to(self.device)
-                time = np.zeros((data.shape[0], self.max_len, 1))
-                for idx in range(len(data)):
-                    tim = torch.linspace(0, self.max_len, self.max_len).reshape(-1, 1)
-                    time[idx] = tim
-                time = torch.Tensor(time).to(self.device) / self.max_len
-                time = time.squeeze()
+            with torch.no_grad():
+                val_loss_list = []
+                for (data, mask, pid, intv, label) in val_loader:
+                    data = data.to(self.device)
+                    time = np.zeros((data.shape[0], self.max_len, 1))
+                    for idx in range(len(data)):
+                        tim = torch.linspace(0, self.max_len, self.max_len).reshape(-1, 1)
+                        time[idx] = tim
+                    time = torch.Tensor(time).to(self.device) / self.max_len
+                    time = time.squeeze()
 
-                data_list.append(data)
-                time_list.append(time)
-            val_data = torch.cat(data_list, 0)
-            val_time = torch.cat(time_list, 0)
+                    out_dict = self.model(data, time, captum_input=False)
+                    clf_loss = js_divergence(out_dict['pred_mask'].softmax(dim=-1), out_dict['pred'].softmax(dim=-1))
+                    org_div, emb_div = out_dict['all_z']
+                    reference_src, exp_src = out_dict['reference_z']
+                    sim_loss = self.kl_divergence_gaussian(emb_div[0], emb_div[1],
+                                                           org_div[0].mean(0, keepdim=True),
+                                                           org_div[1].mean(0, keepdim=True))
+                    sim_loss += F.mse_loss(reference_src, exp_src)
 
-            out_dict = self.model(val_data, val_time, captum_input=False)
+                    met = -1 * (clf_loss + sim_loss)
+                    met = met.detach().item()
+                    val_loss_list.append(met)
 
+            val_loss = np.mean(np.array(val_loss_list))
             sparse = out_dict['ste_mask'].mean().item()
             cond = not early_stopping
             if early_stopping:
-                if self.selection_criterion is None:
+                if selection_criterion is None:
                     raise RuntimeError(
                         "criterion for best model selection is not provided."
                     )
-                met = -1.0 * loss
+                met = val_loss
                 cond = (met > best_val_metric)
 
             val_loss_trend[0, epoch] = -1 * met
@@ -373,7 +366,7 @@ class TimeXPP(BaseExplainer):
 
             if epoch > wait_for_scheduler:
                 scheduler.step(met)
-        self.log(f"Best Epoch: {best_epoch + 1} \t Val = {best_val_metric:.4f}")
+        self.log.info(f"Best Epoch: {best_epoch + 1} \t Val = {best_val_metric:.4f}")
 
         return train_loss_trend, val_loss_trend, np.array(best_epoch + 1, dtype=int)
 
@@ -381,33 +374,33 @@ class TimeXPP(BaseExplainer):
         self.load_generators()
         self.model.eval()
 
-        sim_criterion_label = LabelConsistencyLoss()
-        sim_criterion_cons = EmbedConsistencyLoss()
-        sim_criterion = [sim_criterion_cons, sim_criterion_label]
-        selection_criterion = simloss_on_val_wboth(sim_criterion, lam=1.0)
+        with torch.no_grad():
+            loss_list = []
+            for (data, mask, pid, intv, label) in test_loader:
+                data = data.to(self.device)
+                time = np.zeros((data.shape[0], self.max_len, 1))
+                for idx in range(len(data)):
+                    tim = torch.linspace(0, self.max_len, self.max_len).reshape(-1, 1)
+                    time[idx] = tim
+                time = torch.Tensor(time).to(self.device) / self.max_len
+                time = time.squeeze()
 
-        data_list = []
-        time_list = []
-        for (data, mask, pid, intv, label) in test_loader:
-            data = data.to(self.device)
-            time = np.zeros((data.shape[0], self.max_len, 1))
-            for idx in range(len(data)):
-                tim = torch.linspace(0, self.max_len, self.max_len).reshape(-1, 1)
-                time[idx] = tim
-            time = torch.Tensor(time).to(self.device) / self.max_len
-            time = time.squeeze()
+                out_dict = self.model(data, time, captum_input=False)
+                clf_loss = js_divergence(out_dict['pred_mask'].softmax(dim=-1), out_dict['pred'].softmax(dim=-1))
+                org_div, emb_div = out_dict['all_z']
+                reference_src, exp_src = out_dict['reference_z']
+                sim_loss = self.kl_divergence_gaussian(emb_div[0], emb_div[1],
+                                                       org_div[0].mean(0, keepdim=True),
+                                                       org_div[1].mean(0, keepdim=True))
+                sim_loss += F.mse_loss(reference_src, exp_src)
 
-            data_list.append(data)
-            time_list.append(time)
+                met = (clf_loss + sim_loss).detach().item()
+                loss_list.append(met)
+        loss = np.mean(np.array(loss_list))
 
-        test_data = torch.cat(data_list, 0)
-        test_time = torch.cat(time_list, 0)
-
-        out_dict = self.model(test_data, test_time, captum_input=False)
-        loss = -1 * selection_criterion(out_dict)
-
-        return loss.detach().item()
+        return loss
 
     def load_generators(self) -> None:
-        self.model.load_state_dict(torch.load(os.path.join(self.ckpt_save_path, 'model.best.pth.tar'))[0])
-        self.to(self.device)
+        ckpt = torch.load(os.path.join(self.ckpt_save_path, 'model.best.pth.tar'))[0]
+        self.model.load_state_dict(ckpt)
+        self.model.to(self.device)

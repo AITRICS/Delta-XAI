@@ -18,10 +18,9 @@ train_gen() {
             --ckptpath ${ckptpath} \
             --ckpt_save_path ${saveckptpath} \
             --pret_ckpt_path ${ckptpath} \
-            --epoch 21 \
+            --epoch 2 \
             --cv 0 \
             --explainer ${explainer} \
-            --skipexplain \
             2>&1
         wait_n
         i=$((i + 1))

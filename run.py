@@ -1311,7 +1311,7 @@ if __name__ == "__main__":
             for explainer_dict in explainer_dict_list:
                 runner.get_explainers(parser.__dict__, explainer_name, explainer_dict=explainer_dict)
                 log.info(f"Training Generator...Data={dataset.get_name()}, Explainer={explainer_name}")
-                runner.train_generators(num_epochs=30)
+                runner.train_generators(num_epochs=parser.epoch)
         log.info("Training Generator Done.")
 
     for explainer_name, explainer_dict_list in all_explainer_dict.items():
