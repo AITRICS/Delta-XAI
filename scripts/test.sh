@@ -11,8 +11,8 @@ run_main_table() {
     # explainer
     # explainer_list="LIME GradSHAP IG DeepLIFT FO AFO FIT WinIT TIMING"
     # explainer_list="Dynamask Extrmask ContraLSP TimeX TimeXPP"
-    explainer_list="SWING"
-
+    # explainer_list="SWING"
+    explainer_list="FO"
     # evaluation
     num_samples_per_instance=5
     time_difference=1
