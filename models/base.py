@@ -3,6 +3,7 @@ import abc
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import pdb
 
 
 class TorchModel(nn.Module, abc.ABC):
@@ -219,10 +220,12 @@ class TimeXPredictionDifferenceWrapper(TorchModel):
         #stacked_prob = self.single_model.predict(stacked_input, stacked_mask, stacked_timesteps)
         batch_size = cur_input.size(0)
         if get_embedding:
-            pred, emb = self.single_model(stacked_input, None, get_embedding)
+            pred, emb = self.single_model(stacked_input, None, get_embedding=get_embedding)
             cur_emb = emb[:batch_size]
             prev_emb = emb[batch_size:]
             emb_diff = cur_emb - prev_emb
+        else:
+            pred = self.single_model(stacked_input, None, get_embedding=get_embedding)
 
         cur_pred = pred[:batch_size]
         prev_pred = pred[batch_size:]

@@ -153,6 +153,13 @@ class TimeX(BaseExplainer):
                     max_len=max_len//2
                 )
             )
+            self.model.encoder_t = TimeXPredictionDifferenceWrapper(config,
+                Transformer(
+                    d_inp=d_inp,
+                    num_classes=n_classes,
+                    max_len=max_len//2
+                )
+            )
         """
 
         # Update parameters from config if available
