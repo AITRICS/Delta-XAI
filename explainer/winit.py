@@ -122,14 +122,14 @@ class WinIT(BaseExplainer):
         #     return prob_distribution
         return p
 
-    def attribute(self, input) -> np.ndarray:
+    def attribute(self, input) -> torch.Tensor:
         x, mask = input[0], input[1]
         batch_size, num_timesteps, num_features = x.shape
         timesteps = torch.linspace(0, 1, num_timesteps, device=x.device).unsqueeze(0).repeat(batch_size, 1)
         
         start_t = max(0, num_timesteps - self.base_model.td - self.window_size + 1)
         full_predictions = self._model_predict(x, mask, timesteps)
-        scores = np.zeros((batch_size, num_timesteps, num_features))
+        scores = torch.zeros((batch_size, num_timesteps, num_features))
         for t in range(start_t, num_timesteps):
             if t < self.base_model.td:
                 continue
@@ -162,13 +162,11 @@ class WinIT(BaseExplainer):
                 
                 # Reshape to get per-sample results
                 iSab_by_sample = iSab_all.view(self.num_samples, batch_size)
-                iSab = torch.mean(iSab_by_sample, dim=0).detach().cpu().numpy()
-                iSab = np.clip(iSab, -1e6, 1e6)
+                iSab = torch.mean(iSab_by_sample, dim=0)
+                iSab = torch.clip(iSab, -1e6, 1e6)
                 
-                scores[:, t, f] = iSab
-                
+                scores[:, t, f] = iSab                
         return scores
-
 
     def _compute_metric(
         self, p_y_exp: torch.Tensor, p_y_hat: torch.Tensor

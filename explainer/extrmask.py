@@ -5,7 +5,7 @@ import sys
 import contextlib
 import io
 
-import numpy as np
+import torch
 import torch.nn as nn
 from pytorch_lightning import Trainer
 from pytorch_lightning.utilities.rank_zero import rank_zero_only
@@ -92,19 +92,7 @@ class Extrmask(BaseExplainer):
             # Restore original rank_zero_only
             rank_zero_only.__code__ = original_rank_zero_only.__code__
 
-    def attribute(self, input) -> np.ndarray:
-        """
-        Generate ExtremalMask attributions for time series data.
-
-        Args:
-            input: A tuple containing (x, mask, timesteps) where:
-                - x: Input tensor of shape (batch_size, time_steps, features)
-                - mask: Mask tensor of same shape as x
-                - timesteps: Timestep information
-
-        Returns:
-            Attribution scores as numpy array of same shape as input x
-        """
+    def attribute(self, input) -> torch.Tensor:
         self.setup_attribution()
 
         x, mask = input[0], input[1]
@@ -116,9 +104,9 @@ class Extrmask(BaseExplainer):
                 batch_size=x.shape[0],
                 additional_forward_args=(mask,) if mask is not None else None,
             )
-        self.cleanup_attribution()
 
-        return attributions.detach().cpu().numpy()
+        self.cleanup_attribution()
+        return attributions
 
     def _get_base_name(self) -> str:
         return "Extrmask"

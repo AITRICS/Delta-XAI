@@ -278,8 +278,6 @@ class BoxPlotter:
                     save_dir = (
                         base_path
                         / self.explainer_name
-                        / mask_name
-                        / f"cv_{cv}"
                     )
                     save_dir.mkdir(parents=True, exist_ok=True)
                     save_path = save_dir / f"sample_{i}.png"

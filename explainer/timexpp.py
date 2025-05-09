@@ -250,7 +250,7 @@ class TimeXPP(BaseExplainer):
 
         self.cleanup_attribution()
 
-    def attribute(self, input) -> np.ndarray:
+    def attribute(self, input) -> torch.Tensor:
         """
         Generate TimeX++ attributions for time series data.
 
@@ -286,7 +286,7 @@ class TimeXPP(BaseExplainer):
 
         self.cleanup_attribution()
 
-        return attributions.cpu().numpy()
+        return attributions
 
     def _get_base_name(self) -> str:
         return "TimeXPP"

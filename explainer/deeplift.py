@@ -19,7 +19,7 @@ class DeepLIFT(BaseExplainer):
         wrapped_model = ModelWrapper(self.base_model.predict)
         self.explainer = DeepLift(wrapped_model)
 
-    def attribute(self, input) -> np.ndarray:
+    def attribute(self, input) -> torch.Tensor:
         self.setup_attribution()
         x, mask = input[0], input[1]
         baseline = torch.zeros_like(x)
@@ -27,7 +27,7 @@ class DeepLIFT(BaseExplainer):
         score = self.explainer.attribute(x, baselines=baseline, additional_forward_args=(mask,))
 
         self.cleanup_attribution()
-        return score.detach().cpu().numpy()
+        return score
 
     def _get_base_name(self) -> str:
         return "DeepLIFT"

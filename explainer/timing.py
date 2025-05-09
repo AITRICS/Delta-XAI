@@ -13,7 +13,7 @@ class TIMING(BaseExplainer):
         """No separate explainer initialization needed for TIMING"""
         pass
 
-    def attribute(self, input) -> np.ndarray:
+    def attribute(self, input) -> torch.Tensor:
         self.setup_attribution()
 
         x, mask = input[0], input[1]
@@ -54,7 +54,7 @@ class TIMING(BaseExplainer):
         )
 
         self.cleanup_attribution()
-        return score.detach().cpu().numpy()
+        return score
 
     def _attribute_timing(
         self,

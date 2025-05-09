@@ -430,7 +430,7 @@ class FIT(BaseExplainer):
         x, mask = x.to(self.device), mask.to(self.device)
         batch_size, t_len, n_features = x.shape
         timesteps = torch.linspace(0, 1, t_len, device=x.device).unsqueeze(0).repeat(batch_size, 1)
-        score = torch.zeros((batch_size, t_len, n_features), device=self.device)
+        score = torch.zeros_like(x)
         
         # Ensure generator is available
         if self.generator is None:
@@ -472,8 +472,7 @@ class FIT(BaseExplainer):
                     score[:, t, i] = 2.0 / (1 + torch.exp(-5 * e_div)) - 1
                 elif self.distance_metric == "mean_divergence":
                     score[:, t, i] = 1 - e_div
-                
-        return score.cpu().numpy()
+        return score
 
     def get_name(self) -> str:
         return "FIT"

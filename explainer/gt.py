@@ -12,7 +12,7 @@ class GT(BaseExplainer):
     def _initialize_explainer(self) -> None:
         pass
 
-    def attribute(self, input) -> np.ndarray:
+    def attribute(self, input) -> torch.Tensor:
         self.base_model.eval()
         self.base_model.zero_grad()
 
@@ -109,7 +109,7 @@ class GT(BaseExplainer):
             else:
                 break
             
-        return score.cpu().numpy()
+        return score
 
     def _get_base_name(self) -> str:
         return "GT"

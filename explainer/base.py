@@ -78,7 +78,7 @@ class BaseExplainer(abc.ABC):
         """Initialize the specific explainer implementation"""
 
     @abc.abstractmethod
-    def attribute(self, x) -> np.ndarray:
+    def attribute(self, x) -> torch.Tensor:
         """Compute attributions"""
 
     @abc.abstractmethod
@@ -147,8 +147,8 @@ class MockExplainer(BaseExplainer):
     def _initialize_explainer(self) -> None:
         pass
 
-    def attribute(self, x) -> np.ndarray:
-        return np.zeros(x.shape)
+    def attribute(self, x) -> torch.Tensor:
+        return torch.zeros_like(x)
 
     def _get_base_name(self) -> str:
         return "Mock"
@@ -165,8 +165,8 @@ class RandomExplainer(BaseExplainer):
     def _initialize_explainer(self) -> None:
         pass
 
-    def attribute(self, x) -> np.ndarray:
-        return np.random.randn(*x.shape)
+    def attribute(self, x) -> torch.Tensor:
+        return torch.randn_like(x)
 
     def _get_base_name(self) -> str:
         return "Random"

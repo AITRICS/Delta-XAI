@@ -9,7 +9,7 @@ class IG(BaseExplainer):
     def _initialize_explainer(self) -> None:
         self.explainer = IntegratedGradients(self.base_model.predict)
 
-    def attribute(self, input) -> np.ndarray:
+    def attribute(self, input) -> torch.Tensor:
         self.setup_attribution()
         x, mask = input[0], input[1]
         baseline = torch.zeros_like(x)
@@ -17,14 +17,14 @@ class IG(BaseExplainer):
         score = self.explainer.attribute(x, baselines=baseline, additional_forward_args=(mask,))
 
         self.cleanup_attribution()
-        return score.detach().cpu().numpy()
+        return score
 
     def _get_base_name(self) -> str:
         return "IG"
 
 
 class NaiveIG(BaseExplainer):
-    def attribute(self, input) -> np.ndarray:
+    def attribute(self, input) -> torch.Tensor:
         self.setup_attribution()
 
         x, mask = input[0], input[1]
@@ -49,7 +49,7 @@ class NaiveIG(BaseExplainer):
         )
 
         self.cleanup_attribution()
-        return score.detach().cpu().numpy()
+        return score
 
     def _attribute_naive_integrated_gradients(
         self,

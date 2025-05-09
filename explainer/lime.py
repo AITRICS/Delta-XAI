@@ -1,4 +1,3 @@
-import numpy as np
 import torch
 from captum.attr import Lime
 from captum._utils.models.linear_model import SkLearnLinearModel
@@ -13,7 +12,7 @@ class LIME(BaseExplainer):
             interpretable_model=SkLearnLinearModel("linear_model.Ridge", alpha=1.0),
         )
 
-    def attribute(self, input) -> np.ndarray:
+    def attribute(self, input) -> torch.Tensor:
         self.setup_attribution()
 
         x, mask = input[0], input[1]
@@ -21,7 +20,7 @@ class LIME(BaseExplainer):
         score = self.explainer.attribute(inputs=x, baselines=baseline, additional_forward_args=(mask,), show_progress=False)
 
         self.cleanup_attribution()
-        return score.detach().cpu().numpy()
+        return score
 
     def _get_base_name(self) -> str:
         return "LIME"

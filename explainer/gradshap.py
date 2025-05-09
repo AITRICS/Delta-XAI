@@ -10,7 +10,7 @@ class GradSHAP(BaseExplainer):
     def _initialize_explainer(self) -> None:
         self.explainer = GradientShap(self.base_model.single_model.predict)
 
-    def attribute(self, input) -> np.ndarray:
+    def attribute(self, input) -> torch.Tensor:
         self.setup_attribution()
         x, mask = input[0], input[1]
 
@@ -23,7 +23,7 @@ class GradSHAP(BaseExplainer):
         score[:, -self.base_model.window_size - self.base_model.td:-self.base_model.td, :] += -self.explainer.attribute(prev_x, baselines=prev_baseline, additional_forward_args=(prev_mask,))
 
         self.cleanup_attribution()
-        return score.detach().cpu().numpy()
+        return score
 
     def _get_base_name(self) -> str:
         return "GradSHAP"

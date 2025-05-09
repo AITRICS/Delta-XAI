@@ -638,7 +638,7 @@ class ExplanationRunner:
                 batch = [x.to(self.device) for x in batch]
                 start_time = time.time()
 
-                score = self.explainers[cv].attribute(batch)
+                score = self.explainers[cv].attribute(batch).detach().cpu().numpy()
 
                 end_time = time.time()
                 total_time += end_time - start_time
@@ -883,6 +883,20 @@ class ExplanationRunner:
                 per_mpres.append(dmp)
                 prev_mpres = pd_mp
 
+                if i == total - 1:
+                    last_info["preserve"] = {
+                        "new_xs": xs_p,
+                        "new_masks": ms_p,
+                        "importance_masks": im_p,
+                        "new_preds": pd_p,
+                    }
+                    last_info["macro_preserve"] = {
+                        "new_xs": xs_mp,
+                        "new_masks": ms_mp,
+                        "importance_masks": im_mp,
+                        "new_preds": pd_mp,
+                    }
+
             # flatten for correlation and cumulative
             drop_vec = np.concatenate(per_drop)
             remove_imp = np.concatenate(removed_vals)
@@ -906,9 +920,7 @@ class ExplanationRunner:
             avg_mask = masker.all_masked_count[cv0].sum() / len(x_test)
 
             # Build and populate DataFrame
-            df = pd.DataFrame(
-                index=self.dataset.cv_to_use(), columns=metric_cols, dtype=float
-            )
+            df = pd.DataFrame(index=self.dataset.cv_to_use(), columns=metric_cols, dtype=float)
             for cv in df.index:
                 df.at[cv, "Prediction Difference"] = cum_d[-1]
                 df.at[cv, "Area Under Prediction Difference"] = area_d
@@ -927,12 +939,9 @@ class ExplanationRunner:
             dfs[masker.get_name()] = df
             self.masked_data[masker.get_name()] = last_info
 
-        # Combine results
-        if dfs:
-            result = pd.concat(dfs, axis=0)
-            result.index.name = "mask method"
-            return result
-        return pd.DataFrame()
+        result = pd.concat(dfs, axis=0)
+        result.index.name = "mask method"
+        return result
 
     def _plot_boxes(
         self,
@@ -1065,102 +1074,112 @@ class ExplanationRunner:
         return next(iter(self.explainers.values())).get_name()
 
     def visualize(self):
+        self.log.info("Visualizing masked data and feature attributions...")
+        
+        # Create plot directory if it doesn't exist
+        plot_path = pathlib.Path(self.out_path)
+        plot_path.mkdir(parents=True, exist_ok=True)
+        
+        # Get test data
         testset = list(self.dataset.test_loader.dataset)
-        num_to_vis = min(getattr(self.args, "num_vis", 20), len(testset))
-
-        x_test = torch.stack([x[0] for x in testset[:num_to_vis]]).to(self.device)
-        mask_test = torch.stack([x[1] for x in testset[:num_to_vis]]).to(self.device)
-        # pid_test = torch.stack([x[2] for x in testset[:num_to_vis]]).to(self.device)
-        y_test = torch.stack([x[-1] for x in testset[:num_to_vis]]).to(self.device)
-
+        x_test = torch.stack([it[0] for it in testset]).cpu().numpy()
+        mask_test = torch.stack([it[1] for it in testset]).cpu().numpy()
+        y_test = torch.stack([it[4] for it in testset]).cpu().numpy()
+        
+        # Create BoxPlotter instance
         plotter = BoxPlotter(
-            self.dataset,
-            self.out_path,
-            num_to_plot=len(x_test),
-            explainer_name=self.get_explainer_name(),
+            dataset=self.dataset,
+            plot_path=plot_path,
+            num_to_plot=min(20, len(x_test)),  # Limit to 20 samples or dataset size
+            explainer_name=self.get_explainer_name()
         )
-
-        # Calculate original predictions for all CV folds
-        orig_preds = {}
-        for cv in self.dataset.cv_to_use():
-            with torch.no_grad():
-                pass
-                # Get the model for this CV fold
-                # model = self.model_trainers.model_trainers[cv].model
-                # model.eval()
-                # orig_preds[cv] = model.predict(x_test, mask_test).detach().cpu().numpy()
-
-                # sample_importances = self.importances[cv][: len(x_test)]
-                # self.explainers[cv].set_model(model)
-                # carry_forward_values = self.create_baseline(x_test)
-                # carry_forward_predictions = model.predict(carry_forward_values, mask_test).detach()
-
-                # batch = [x_test, mask_test, y_test]
-                # self.explainers[cv].attribute(batch)
-
-                # sample_importances_np = sample_importances.cpu().numpy() if isinstance(sample_importances, torch.Tensor) else sample_importances
-                # predictions_np = orig_preds[cv]
-                # carry_forward_predictions_np = carry_forward_predictions.cpu().numpy() if isinstance(carry_forward_predictions, torch.Tensor) else carry_forward_predictions
-
-                # visualize_per_sample_attribution(
-                #     attributions=sample_importances_np,
-                #     predictions=predictions_np,
-                #     carry_forward_predictions=carry_forward_predictions_np,
-                #     mask_test=mask_test.cpu().numpy(),
-                #     inputs=x_test.cpu().numpy(),
-                #     carry_forward_inputs=carry_forward_values.cpu().numpy(),
-                #     feature_names=list(FEATURE_MAP.keys()),
-                #     save_dir=self.out_path / "visualizations",
-                # );
-
-        if hasattr(self, "masked_data"):
-
-            def safe_convert_to_numpy(obj):
-                if isinstance(obj, dict):
-                    return {k: safe_convert_to_numpy(v) for k, v in obj.items()}
-                elif isinstance(obj, torch.Tensor):
-                    return obj.cpu().numpy()
-                else:
-                    return obj
-
-            for masker_name, masker_data in self.masked_data.items():
-                if "drop" in masker_data:
-                    drop_data = masker_data["drop"]
-                    plotter.plot_combined_visualization(
-                        self.importances,
-                        x_test.cpu().numpy(),
-                        mask_test.cpu().numpy(),
-                        safe_convert_to_numpy(drop_data["new_xs"]),
-                        safe_convert_to_numpy(drop_data["new_masks"]),
-                        safe_convert_to_numpy(drop_data["importance_masks"]),
-                        orig_preds,  # Use the orig_preds dictionary we populated above
-                        {cv: drop_data["new_preds"] for cv in self.dataset.cv_to_use()},
-                        y_test.cpu().numpy(),
-                        f"{masker_name}_drop",
-                    )
-
-                if "preserve" in masker_data:
-                    preserve_data = masker_data["preserve"]
-                    plotter.plot_combined_visualization(
-                        self.importances,
-                        x_test.cpu().numpy(),
-                        mask_test.cpu().numpy(),
-                        safe_convert_to_numpy(preserve_data["new_xs"]),
-                        safe_convert_to_numpy(preserve_data["new_masks"]),
-                        safe_convert_to_numpy(preserve_data["importance_masks"]),
-                        orig_preds,  # Use the orig_preds dictionary we populated above
-                        {
-                            cv: preserve_data["new_preds"]
-                            for cv in self.dataset.cv_to_use()
-                        },
-                        y_test.cpu().numpy(),
-                        f"{masker_name}_preserve",
-                    )
-
-    # def create_baseline(self, x):
-    #     baseline = x.clone()
-    #     baseline[:, -1, :] = baseline[:, -2, :]
-    #     return baseline
+        
+        orig_preds = {0: self.run_inference(self.dataset.test_loader).flatten()}
+        
+        # For each masker, visualize the results
+        for mask_name, mask_data in self.masked_data.items():
+            self.log.info(f"Visualizing for mask method: {mask_name}")
+            
+            # Process drop and preserve data separately
+            for mode in ["drop", "preserve"]:
+                if mode not in mask_data:
+                    self.log.warning(f"Mode {mode} not found in mask_data for {mask_name}")
+                    continue
+                
+                mode_data = mask_data[mode]
+                
+                # Check if we have the necessary data
+                if not all(k in mode_data for k in ["new_xs", "new_masks", "importance_masks", "new_preds"]):
+                    self.log.warning(f"Missing required data for {mode} visualization in {mask_name}")
+                    continue
+                
+                import pdb; pdb.set_trace()
+                
+                # Prepare data for visualization
+                cv_data = {
+                    0: {  # Use 0 as the CV key since we're only visualizing one set
+                        "new_xs": mode_data["new_xs"][0],
+                        "new_masks": mode_data["new_masks"][0],
+                        "importance_masks": mode_data["importance_masks"][0],
+                        "new_preds": mode_data["new_preds"]
+                    }
+                }
+                
+                # Plot combined visualization
+                plotter.plot_combined_visualization(
+                    importances={0: self.importances[0]},  # Use first CV's importances
+                    x_test=x_test,
+                    mask_test=mask_test,
+                    new_xs={0: cv_data[0]["new_xs"]},
+                    new_masks={0: cv_data[0]["new_masks"]},
+                    importance_masks={0: cv_data[0]["importance_masks"]},
+                    orig_preds=orig_preds,
+                    new_preds={0: cv_data[0]["new_preds"]},
+                    y_test=y_test,
+                    mask_name=f"{mask_name}_{mode}"
+                )
+                
+                self.log.info(f"Completed visualization for {mask_name} - {mode}")
+        
+        # Also visualize the macro-level results if available
+        for mask_name, mask_data in self.masked_data.items():
+            for mode in ["macro_drop", "macro_preserve"]:
+                if mode not in mask_data:
+                    continue
+                
+                mode_data = mask_data[mode]
+                
+                # Check if we have the necessary data
+                if not all(k in mode_data for k in ["new_xs", "new_masks", "importance_masks", "new_preds"]):
+                    continue
+                
+                # Prepare data for visualization
+                cv_data = {
+                    0: {  # Use 0 as the CV key
+                        "new_xs": mode_data["new_xs"][0],
+                        "new_masks": mode_data["new_masks"][0],
+                        "importance_masks": mode_data["importance_masks"][0],
+                        "new_preds": mode_data["new_preds"]
+                    }
+                }
+                
+                # Plot combined visualization
+                plotter.plot_combined_visualization(
+                    importances={0: self.importances[0]},
+                    x_test=x_test,
+                    mask_test=mask_test,
+                    new_xs={0: cv_data[0]["new_xs"]},
+                    new_masks={0: cv_data[0]["new_masks"]},
+                    importance_masks={0: cv_data[0]["importance_masks"]},
+                    orig_preds=orig_preds,
+                    new_preds={0: cv_data[0]["new_preds"]},
+                    y_test=y_test,
+                    mask_name=f"{mask_name}_{mode}"
+                )
+                
+                self.log.info(f"Completed visualization for {mask_name} - {mode}")
+        
+        self.log.info("Visualization completed.")
 
 
 def display_compact_dataframe(df, max_rows=20, max_colwidth=50, col_truncate=50):

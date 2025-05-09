@@ -6,6 +6,7 @@ import contextlib
 import io
 
 import numpy as np
+import torch
 from pytorch_lightning import Trainer
 from pytorch_lightning.utilities.rank_zero import rank_zero_only
 from tint.attr import DynaMask
@@ -79,7 +80,7 @@ class Dynamask(BaseExplainer):
             # Restore original rank_zero_only
             rank_zero_only.__code__ = original_rank_zero_only.__code__
 
-    def attribute(self, input) -> np.ndarray:
+    def attribute(self, input) -> torch.Tensor:
         """
         Generate Dynamask attributions for time series data.
 
@@ -111,13 +112,8 @@ class Dynamask(BaseExplainer):
         else:
             attributions = attribution_result
 
-        import pdb; pdb.set_trace()
-
-        print(f"{attributions[0]=}")
-
         self.cleanup_attribution()
-
-        return attributions.detach().cpu().numpy()
+        return attributions
 
     def _get_base_name(self) -> str:
         return "Dynamask"

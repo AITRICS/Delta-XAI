@@ -237,7 +237,7 @@ class ContraLSP(BaseExplainer):
             sys.stdout, sys.stderr = old_stdout, old_stderr
             rank_zero_only.__code__ = original_rank_zero_only.__code__
 
-    def attribute(self, input) -> np.ndarray:
+    def attribute(self, input) -> torch.Tensor:
         """
         Generate ContraLSP attributions for time series data.
 
@@ -270,7 +270,7 @@ class ContraLSP(BaseExplainer):
             )
 
         self.cleanup_attribution()
-        return attributions.detach().cpu().numpy()
+        return attributions
 
     def _get_base_name(self) -> str:
         return "ContraLSP"
