@@ -482,7 +482,8 @@ class Mimic3o(DeltaXAIDataset):
         )
         self.args = args
         self.feature_size = 42
-        self.num_timesteps = 48 + time_difference
+        self.num_timesteps = 48
+        self.num_test_timesteps = 48 + time_difference
         self.num_max_samples = num_samples_per_instance
 
     def __len__(self):
@@ -515,8 +516,8 @@ class Mimic3o(DeltaXAIDataset):
             with open(os.path.join(self.data_path, "test.pkl"), 'rb') as _f:
                 test_data_pkl = pickle.load(_f)
 
-            data = np.array(test_data_pkl['data'])[:, -self.num_timesteps:]
-            mask = np.array(test_data_pkl['mask'])[:, -self.num_timesteps:]
+            data = np.array(test_data_pkl['data'])[:, -self.num_test_timesteps:]
+            mask = np.array(test_data_pkl['mask'])[:, -self.num_test_timesteps:]
             pids = np.array(test_data_pkl['pid'])
             intervals = np.array(test_data_pkl['interval'])
             labels = np.array(test_data_pkl['label'])
@@ -536,8 +537,8 @@ class Mimic3o(DeltaXAIDataset):
                 pickle.dump(mini_data, f)
             test_data_pkl = mini_data
 
-            test_data_list = np.array(test_data_pkl['data'], dtype=np.float32)[:, -self.num_timesteps:]
-            test_mask_list = np.array(test_data_pkl['mask'], dtype=np.float32)[:, -self.num_timesteps:]
+            test_data_list = np.array(test_data_pkl['data'], dtype=np.float32)[:, -self.num_test_timesteps:]
+            test_mask_list = np.array(test_data_pkl['mask'], dtype=np.float32)[:, -self.num_test_timesteps:]
             test_pid_list = np.array(test_data_pkl['pid'])
             test_interval_list = np.array(test_data_pkl['interval'], dtype=np.int32)
             test_label_list = np.array(test_data_pkl['label'], dtype=np.int32)
@@ -565,13 +566,13 @@ class Mimic3o(DeltaXAIDataset):
                     test_data_pkl = pickle.load(f)
                     
                 # Process and sample the data
-                test_data_list = np.array(test_data_pkl['data'])[:, -self.num_timesteps:]
-                test_mask_list = np.array(test_data_pkl['mask'])[:, -self.num_timesteps:]
+                test_data_list = np.array(test_data_pkl['data'])[:, -self.num_test_timesteps:]
+                test_mask_list = np.array(test_data_pkl['mask'])[:, -self.num_test_timesteps:]
                 test_pid_list = np.array(test_data_pkl['pid'])
                 
                 # Randomly assign test interval values
                 np.random.seed(self.seed if self.seed else 42)
-                test_interval_list = np.random.randint(0, self.num_timesteps, size=len(test_data_pkl['data']))
+                test_interval_list = np.random.randint(0, self.num_test_timesteps, size=len(test_data_pkl['data']))
                 
                 test_label_list = np.array(test_data_pkl['label'])
                 
@@ -624,11 +625,11 @@ class Mimic3o(DeltaXAIDataset):
             else:
                 # Handle older cache format if necessary
                 print(f"111 {np.array(test_data_pkl['data']).shape=}")
-                test_data_list = np.array(test_data_pkl['data'])[:, -self.num_timesteps:]
-                test_mask_list = np.array(test_data_pkl['mask'])[:, -self.num_timesteps:]
+                test_data_list = np.array(test_data_pkl['data'])[:, -self.num_test_timesteps:]
+                test_mask_list = np.array(test_data_pkl['mask'])[:, -self.num_test_timesteps:]
                 test_pid_list = np.array(test_data_pkl['pid'])
                 np.random.seed(self.seed if self.seed else 42)
-                test_interval_list = np.random.randint(0, self.num_timesteps, size=len(test_data_pkl['data']))
+                test_interval_list = np.random.randint(0, self.num_test_timesteps, size=len(test_data_pkl['data']))
                 test_label_list = np.array(test_data_pkl['label'])
                 print(f"222 {test_data_list.shape=}")
 

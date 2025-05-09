@@ -134,12 +134,12 @@ class PredictWrapper(nn.Module):
 
 
 class PredictionDifferenceWrapper(TorchModel):
-    def __init__(self, args, model):
-        super().__init__(42, 1, 64, 'cuda')
+    def __init__(self, args, model, window_size, time_difference, feature_size, num_states):
+        super().__init__(feature_size, num_states, 64, 'cuda')
         self.args = args
         self.single_model = model
-        self.window_size = args.window_size  # look-back window size for predictions
-        self.td = args.time_difference  # time difference between predictions
+        self.window_size = window_size  # look-back window size for predictions
+        self.td = time_difference  # time difference between predictions
 
     def forward(self, input, mask, static=None, delta=None, timesteps=None, return_all=False):
         B, _, F = input.shape

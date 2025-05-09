@@ -549,7 +549,7 @@ class ExplanationRunner:
             raise RuntimeError(
                 "explainer is not initialized. Call get_explainer to initialize."
             )
-        if not any(explainer in self.args.explainer for explainer in ["AFO", "FIT", "WinIT"]):
+        if not any(explainer in self.args["explainer"] for explainer in ["AFO", "FIT", "WinIT", "TimeX", "TimeX++"]):
             return
 
         for cv in self.dataset.cv_to_use():
@@ -1249,11 +1249,14 @@ if __name__ == "__main__":
     first = True
     save_failed = False
 
-    parser.window_size = 48
+    # parser.window_size = dataset.num_timesteps
+    # parser.feature_size = dataset.feature_size
 
     all_df = []
+    print("Start to load data...")
     dataset.load_data()
-    runner = ExplanationRunner(parser, dataset, device, out_path, ckpt_path)
+    print("Loading successfully")
+    runner = ExplanationRunner(parser.__dict__, dataset, device, out_path, ckpt_path)
     runner.init_model(**model_args)
     use_all_times = not isinstance(dataset, Mimic)
     if train_models:
@@ -1330,8 +1333,6 @@ if __name__ == "__main__":
                 + list(original_columns)
                 + ["Elapsed Real Time", "Peak Memory"]
             ]
-
-            # print(f"{df=}")
 
             all_df.append(df)
             result_path = out_path / dataset.get_name()

@@ -26,7 +26,7 @@ def set_seed(seed):
 
 def create_cur_and_prev_input(x, window_size, td):
     B, T, F = x.shape
-    
+
     cur_x = torch.zeros(B, window_size, F, device=x.device)
     prev_x = torch.zeros(B, window_size, F, device=x.device)
     
@@ -38,7 +38,7 @@ def create_cur_and_prev_input(x, window_size, td):
     available_history = max(0, T - td)
     if available_history > 0:
         if window_size <= available_history:
-            prev_x[:, -window_size:] = x[:, :window_size]
+            prev_x[:, -window_size:] = x[:, -window_size-td:-td]
         else:
             prev_x[:, -available_history:] = x[:, :available_history]
     return cur_x, prev_x
