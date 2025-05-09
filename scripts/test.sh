@@ -1,7 +1,7 @@
 run_main_table() {
     # data
-    data_list="mimic3o"
-    # data_list="physionet19"
+    # data_list="mimic3o"
+    data_list="physionet19"
     cv=0
 
     # model
@@ -10,7 +10,7 @@ run_main_table() {
     # explainer
     # explainer_list="LIME GradSHAP IG DeepLIFT FO AFO FIT WinIT TIMING"
     # explainer_list="Dynamask Extrmask ContraLSP TimeX TimeXPP"
-    explainer_list="IG"
+    explainer_list="SWING"
 
     # evaluation
     num_samples_per_instance=5
@@ -21,9 +21,9 @@ run_main_table() {
     # seed_list="0 1 2 3 4"
     seed_list="0"
 
-    # process
+    # run
     num_max_jobs=1
-    i=5
+    i=2
 
     for modeltype in ${modeltype_list}; do
         for explainer in ${explainer_list}; do
@@ -49,7 +49,7 @@ run_main_table() {
                         --top_ratio ${top_ratio} \
                         --use_top_points ${use_top_points} \
                         --outpath output/${modeltype}_${data}_${explainer}_${seed}_samples_${num_samples_per_instance}_td_${time_difference}_top_points_${top_points}_top_ratio_${top_ratio}_use_top_points_${use_top_points} \
-                        --vis True \
+                        --vis False \
                         --num_vis 10 \
                         2>&1
 

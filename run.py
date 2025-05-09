@@ -698,12 +698,14 @@ class ExplanationRunner:
             "Area Under Prediction Difference",
             "Macro Prediction Difference",
             "Area Under Macro Prediction Difference",
-            "Correlation Coefficient in Top Importances",
 
             "Prediction Preservation",
             "Area Under Prediction Preservation",
             "Macro Prediction Preservation",
             "Area Under Macro Prediction Preservation",
+
+            "Correlation Coefficient in All Importances",
+            "Correlation Coefficient in Top Importances",
             "Correlation Coefficient in Bottom Importances",
 
             "Avg. Mask Count",
@@ -899,14 +901,16 @@ class ExplanationRunner:
 
             # flatten for correlation and cumulative
             drop_vec = np.concatenate(per_drop)
-            remove_imp = np.concatenate(removed_vals)
             pres_vec = np.concatenate(per_pres)
-            preserve_imp = np.concatenate(preserved_vals)
+            all_vec = np.concatenate([drop_vec, pres_vec])
 
+            remove_imp = np.concatenate(removed_vals)
+            preserve_imp = np.concatenate(preserved_vals)
+            all_imp = np.concatenate([remove_imp, preserve_imp])
+
+            cc = np.corrcoef(all_imp, all_vec)[0, 1]
             cc_drop = np.corrcoef(remove_imp, drop_vec)[0, 1]
             cc_pres = np.corrcoef(preserve_imp, pres_vec)[0, 1]
-            # print(f"{remove_imp=} {drop_vec=} {cc_drop=}")
-            # print(f"{preserve_imp=} {pres_vec=} {cc_pres=}")
 
             cum_d = np.cumsum(drop_means)
             cum_p = np.cumsum(pres_means)
@@ -926,12 +930,14 @@ class ExplanationRunner:
                 df.at[cv, "Area Under Prediction Difference"] = area_d
                 df.at[cv, "Macro Prediction Difference"] = cum_md[-1]
                 df.at[cv, "Area Under Macro Prediction Difference"] = area_md
-                df.at[cv, "Correlation Coefficient in Top Importances"] = cc_drop
 
                 df.at[cv, "Prediction Preservation"] = cum_p[-1]
                 df.at[cv, "Area Under Prediction Preservation"] = area_p
                 df.at[cv, "Macro Prediction Preservation"] = cum_mp[-1]
                 df.at[cv, "Area Under Macro Prediction Preservation"] = area_mp
+
+                df.at[cv, "Correlation Coefficient in All Importances"] = cc
+                df.at[cv, "Correlation Coefficient in Top Importances"] = cc_drop
                 df.at[cv, "Correlation Coefficient in Bottom Importances"] = cc_pres
 
                 df.at[cv, "Avg. Mask Count"] = avg_mask
@@ -1112,8 +1118,6 @@ class ExplanationRunner:
                 if not all(k in mode_data for k in ["new_xs", "new_masks", "importance_masks", "new_preds"]):
                     self.log.warning(f"Missing required data for {mode} visualization in {mask_name}")
                     continue
-                
-                import pdb; pdb.set_trace()
                 
                 # Prepare data for visualization
                 cv_data = {
