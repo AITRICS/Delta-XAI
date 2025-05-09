@@ -1,26 +1,26 @@
 from __future__ import annotations
 
 import os
-import sys
-import contextlib
-import io
-import copy
 import numpy as np
+import logging
 import torch
-import torch.nn as nn
-from pytorch_lightning.utilities.rank_zero import rank_zero_only
+import torch.nn.functional as F
+from types import MethodType
 
-from explainer.base import BaseExplainer, ExplainerConfig
+from explainer.base import BaseExplainer
+from models.lstm import LSTM
+from models.generator import GeneratorTrainingResults
+from models.base import TimeXPredictionDifferenceWrapper
+from tint.models import MLP
+#from models.cnn import CNN
+#from models.transformer import Transformer
 
 try:
-    from txai.models.bc_model import (
-        TimeXModel,
-        AblationParameters,
-        transformer_default_args,
-    )
+    from txai.models.bc_model import TimeXModel, transformer_default_args
     from txai.utils.predictors.loss import Poly1CrossEntropyLoss
     from txai.utils.predictors.loss_cl import LabelConsistencyLoss, EmbedConsistencyLoss
-    from txai.utils.predictors.select_models import simloss_on_val_wboth
+    from txai.utils.predictors.select_models import simloss_on_val_wboth, cosine_sim_for_simclr
+    from txai.utils.functional import js_divergence
 except ImportError:
     raise ImportError(
         "TimeX++ dependencies not found. Please install the txai package: "
@@ -30,36 +30,125 @@ except ImportError:
 
 class TimeXPP(BaseExplainer):
     """
-    The explainer for TimeX++ method.
-
-    TimeX++ is a self-explaining model for time series that generates explanations
-    through a prototype-based approach with consistency regularization.
+    The explainer for TimeX method.
 
     Reference:
     Mujjiga, Vinod, et al. "TimeX++: Self-Explaining Deep Networks for Time Series Classification."
     https://arxiv.org/abs/2310.05337
     """
 
-    def __init__(self, config: ExplainerConfig):
+    def __init__(
+        self,
+        config,
+        device,
+        pret_ckpt_path,
+        ckpt_save_path,
+        d_inp,
+        max_len,
+        n_classes,
+        n_prototypes,
+        gsat_r,
+        transformer_args,
+        ablation_parameters,
+        loss_weight_dict,
+        archtype,
+        mu,
+        std,
+        tau = 1.0,
+        **kwargs,
+    ):
         super().__init__(config)
-        self.model = None
 
-        # Default parameters
-        self.max_len = 100  # Maximum sequence length
-        self.n_classes = 2  # Number of classes
-        self.n_prototypes = 50  # Number of prototypes
-        self.gsat_r = 0.5  # GSAT r parameter
-        self.batch_size = 64  # Batch size for training
-        self.lr = 1e-3  # Learning rate
-        self.weight_decay = 1e-3  # Weight decay
-        self.num_epochs = 50  # Number of training epochs
-        self.archtype = (
-            "transformer"  # Architecture type: 'transformer', 'lstm', or 'cnn'
-        )
-        self.d_model = 64  # Model dimension
-        self.nhead = 4  # Number of attention heads
-        self.nlayers = 1  # Number of transformer layers
-        self.dropout = 0.1  # Dropout rate
+        self.log = logging.getLogger(TimeXPP.__name__)
+
+        self.device = device
+        self.pret_ckpt_path = pret_ckpt_path
+        self.ckpt_save_path = ckpt_save_path
+        if not os.path.exists(ckpt_save_path):
+            os.makedirs(ckpt_save_path)
+        self.d_inp = d_inp
+        self.max_len = max_len
+        self.n_classes = n_classes
+        self.n_prototypes = n_prototypes
+        self.gsat_r = gsat_r
+
+        self.transformer_args = transformer_args
+        self.ablation_parameters = ablation_parameters
+        self.loss_weight_dict = loss_weight_dict
+
+        self.archtype = archtype
+        self.mu, self.std = mu, std
+
+        self.model = TimeXModel(
+            d_inp = d_inp,
+            max_len = max_len,
+            n_classes = n_classes,
+            n_prototypes = n_prototypes,
+            gsat_r = gsat_r,
+            transformer_args = transformer_args,
+            ablation_parameters = ablation_parameters,
+            loss_weight_dict = loss_weight_dict,
+            masktoken_stats = (mu, std)
+        ).to(self.device)
+
+        def multivariate_mask(self, src, ste_mask):
+            mu, std = self.masktoken_stats
+            baseline = torch.stack([torch.normal(mean = mu, std = std) for _ in range(src.shape[0])], dim = 0)
+            ste_mask_rs = ste_mask.transpose(0,1)
+            if len(ste_mask_rs.shape) == 2:
+                ste_mask_rs = ste_mask_rs.unsqueeze(-1)
+            src_masked_ref = src * ste_mask_rs + (1 - ste_mask_rs) * baseline.to(src.device)
+
+            mask_connection_src = MLP([2, 32, 1], activations='elu', dropout=0.0).to(src.device)
+            src_masked = mask_connection_src(torch.stack([src, ste_mask_rs], dim=-1)).squeeze(-1)
+
+            return src_masked, src_masked_ref
+
+        self.model.multivariate_mask = MethodType(multivariate_mask, self.model)
+
+        if archtype == 'lstm':
+            self.model.encoder_main = TimeXPredictionDifferenceWrapper(config,
+                LSTM(
+                    num_inputs=d_inp,
+                    num_classes=n_classes,
+                )
+            )
+            self.model.encoder_t = TimeXPredictionDifferenceWrapper(config,
+                LSTM(
+                    num_inputs=d_inp,
+                    num_classes=n_classes,
+                )
+            )
+        """
+        elif archtype == 'cnn':
+            self.model.encoder_main = TimeXPredictionDifferenceWrapper(config,
+                CNN(
+                    num_inputs=d_inp,
+                    num_classes=n_classes,
+                )
+            )
+            self.model.encoder_t = TimeXPredictionDifferenceWrapper(config,
+                CNN(
+                    num_inputs=d_inp,
+                    num_classes=n_classes,
+                )
+            )
+        elif archtype == 'transformer':
+            self.model.encoder_main = TimeXPredictionDifferenceWrapper(config,
+                Transformer(
+                    d_inp=d_inp,
+                    num_classes=n_classes,
+                    max_len=max_len//2
+                )
+            )
+            self.model.encoder_main = TimeXPredictionDifferenceWrapper(config,
+                Transformer(
+                    d_inp=d_inp,
+                    num_classes=n_classes,
+                    max_len=max_len//2
+                )
+            )
+        """
 
         # Update parameters from config if available
         if hasattr(self.config, "additional_args") and self.config.additional_args:
@@ -68,225 +157,294 @@ class TimeXPP(BaseExplainer):
                     setattr(self, key, value)
 
     def _initialize_explainer(self) -> None:
-        """Initialize the TimeX++ model"""
-        # Set up transformer arguments
-        targs = transformer_default_args.copy()
-        targs["trans_dim_feedforward"] = 16
-        targs["trans_dropout"] = self.dropout
-        targs["nlayers"] = self.nlayers
-        targs["norm_embedding"] = False
-
-        # Set up ablation parameters
-        abl_params = AblationParameters(
-            equal_g_gt=False,
-            g_pret_equals_g=False,
-            label_based_on_mask=True,
-            ptype_assimilation=True,
-            side_assimilation=True,
-            use_ste=True,
-            archtype=self.archtype,
-        )
-
-        # Set up loss weights
-        loss_weight_dict = {"gsat": 1.0, "connect": 1.0}
-
-        # Calculate dataset statistics for mask token
-        # Using zeros as default if not available
-        X_train = getattr(self, "X_train", None)
-        if X_train is not None:
-            mu = X_train.mean(dim=1)
-            std = X_train.std(unbiased=True, dim=1)
-        else:
-            mu = torch.zeros(self.d_model)
-            std = torch.ones(self.d_model)
-
-        # Initialize TimeX++ model
-        self.model = TimeXModel(
-            d_inp=self.d_model,
-            max_len=self.max_len,
-            n_classes=self.n_classes,
-            n_prototypes=self.n_prototypes,
-            gsat_r=self.gsat_r,
-            transformer_args=targs,
-            ablation_parameters=abl_params,
-            loss_weight_dict=loss_weight_dict,
-            masktoken_stats=(mu, std),
-        )
-
-        # Move model to device
-        self.model.to(self.device)
-
-    @contextlib.contextmanager
-    def suppress_output(self):
-        """Context manager to suppress all stdout and stderr output"""
-        # Save original stdout/stderr
-        old_stdout, old_stderr = sys.stdout, sys.stderr
-        # Redirect to null device
-        sys.stdout = io.StringIO()
-        sys.stderr = io.StringIO()
-
-        # Set environment variables to disable output
-        os.environ["PYTORCH_ENABLE_PROGRESS_BAR"] = "0"
-
-        # Save original rank_zero_only function
-        original_rank_zero_only = rank_zero_only
-
-        # Replace rank_zero_only with a version that does nothing
-        def silent_rank_zero_only(fn):
-            def wrapped_fn(*args, **kwargs):
-                return None
-
-            return wrapped_fn
-
-        # Patch the rank_zero_only function
-        rank_zero_only.__code__ = silent_rank_zero_only.__code__
-
-        try:
-            yield
-        finally:
-            # Restore stdout/stderr
-            sys.stdout, sys.stderr = old_stdout, old_stderr
-            # Restore original rank_zero_only
-            rank_zero_only.__code__ = original_rank_zero_only.__code__
-
-    def train(self, X_train, y_train, X_val=None, y_val=None):
-        """
-        Train the TimeX++ model on the provided data.
-
-        Args:
-            X_train: Training data of shape (batch_size, time_steps, features)
-            y_train: Training labels
-            X_val: Validation data (optional)
-            y_val: Validation labels (optional)
-        """
-        self.setup_attribution()
-
-        # Store training data for statistics calculation
-        self.X_train = X_train.to(self.device)
-
-        # Re-initialize the model with the correct input dimension
-        self.d_model = X_train.shape[-1]
-        self.max_len = X_train.shape[1]
-        self._initialize_explainer()
-
-        # Create times tensor (assuming uniform time steps)
-        times_train = (
-            torch.arange(X_train.shape[1])
-            .unsqueeze(0)
-            .repeat(X_train.shape[0], 1)
-            .to(self.device)
-        )
-
-        # Initialize prototypes
-        with self.suppress_output():
-            self.model.init_prototypes(
-                train=(X_train.to(self.device), times_train, y_train.to(self.device))
-            )
-
-        # Set up optimizer
-        optimizer = torch.optim.AdamW(
-            self.model.parameters(), lr=self.lr, weight_decay=self.weight_decay
-        )
-
-        # Set up loss functions
-        clf_criterion = Poly1CrossEntropyLoss(
-            num_classes=self.n_classes, epsilon=1.0, weight=None, reduction="mean"
-        )
-
-        sim_criterion_label = LabelConsistencyLoss()
-        sim_criterion_cons = EmbedConsistencyLoss()
-        sim_criterion = [sim_criterion_cons, sim_criterion_label]
-
-        # Create data loader
-        train_dataset = torch.utils.data.TensorDataset(
-            X_train.to(self.device), times_train, y_train.to(self.device)
-        )
-        train_loader = torch.utils.data.DataLoader(
-            train_dataset, batch_size=self.batch_size, shuffle=True
-        )
-
-        # Set up validation data if provided
-        val_tuple = None
-        if X_val is not None and y_val is not None:
-            times_val = (
-                torch.arange(X_val.shape[1])
-                .unsqueeze(0)
-                .repeat(X_val.shape[0], 1)
-                .to(self.device)
-            )
-            val_tuple = (X_val.to(self.device), times_val, y_val.to(self.device))
-
-        # Import training function
-        from txai.trainers.train_mv6_consistency import train_mv6_consistency
-
-        # Train the model
-        with self.suppress_output():
-            selection_criterion = simloss_on_val_wboth(sim_criterion, lam=1.0)
-
-            train_mv6_consistency(
-                self.model,
-                optimizer=optimizer,
-                train_loader=train_loader,
-                clf_criterion=clf_criterion,
-                sim_criterion=sim_criterion,
-                beta_exp=2.0,
-                beta_sim=1.0,
-                val_tuple=val_tuple,
-                num_epochs=self.num_epochs,
-                save_path=None,
-                train_tuple=(
-                    X_train.to(self.device),
-                    times_train,
-                    y_train.to(self.device),
-                ),
-                early_stopping=True,
-                selection_criterion=selection_criterion,
-                label_matching=True,
-                embedding_matching=True,
-                use_scheduler=True,
-                simclr_training=False,
-                num_negatives_simclr=32,
-            )
-
-        self.cleanup_attribution()
+        pass
 
     def attribute(self, input) -> torch.Tensor:
-        """
-        Generate TimeX++ attributions for time series data.
+        self.model.zero_grad()
+        self.model.eval()
+        self.orig_cudnn = torch.backends.cudnn.enabled
+        torch.backends.cudnn.enabled = False
 
-        Args:
-            input: A tuple containing (x, mask, timesteps) where:
-                - x: Input tensor of shape (batch_size, time_steps, features)
-                - mask: Mask tensor of same shape as x
-                - timesteps: Timestep information
+        x = input[0].to(self.device)
+        B, T, _ = x.shape
+        time = np.zeros((B, T, 1))
+        for idx in range(B):
+            tim = torch.linspace(0, T, T).reshape(-1, 1)
+            time[idx] = tim
+        time = torch.Tensor(time).to(self.device) / T
+        time = time.squeeze()
 
-        Returns:
-            Attribution scores as numpy array of same shape as input x
-        """
-        self.setup_attribution()
-
-        # Check if model is initialized
-        if self.model is None:
-            raise ValueError("Model not initialized. Call train() first.")
-
-        # Unpack input
-        x = input[0]
-        x = x.to(self.device)
-
-        # Create times tensor (assuming uniform time steps)
-        times = (
-            torch.arange(x.shape[1]).unsqueeze(0).repeat(x.shape[0], 1).to(self.device)
-        )
-
-        # Get attributions
-        with torch.no_grad():
-            self.model.eval()
-            # TimeX++ returns attributions through the get_mask method
-            attributions = self.model.get_mask(x, times)
+        out_dict = self.model.get_saliency_explanation(x, time, captum_input=False)
+        score = 1 - out_dict['mask_in']
 
         self.cleanup_attribution()
-
-        return attributions
+        return score
 
     def _get_base_name(self) -> str:
         return "TimeXPP"
+
+    def get_name(self) -> str:
+        return "TimeXPP"
+
+    def train_generators(self, train_loader, valid_loader, num_epochs=300) -> GeneratorTrainingResults:
+        clf_criterion = Poly1CrossEntropyLoss(
+                            num_classes=self.n_classes+1,
+                            epsilon=1.0,
+                            weight=None,
+                            reduction='mean',
+                        )
+        sim_criterion_label = LabelConsistencyLoss()
+        sim_criterion_cons = EmbedConsistencyLoss()
+        sim_criterion = [cosine_sim_for_simclr, sim_criterion_label]
+        selection_criterion = simloss_on_val_wboth(sim_criterion, lam=1.0)
+
+        pret_ckpt = torch.load(self.pret_ckpt_path)['model_state']
+        new_ckpt = {f'single_model.{k}': v for k, v in pret_ckpt.items()}
+        self.model.encoder_main.load_state_dict(new_ckpt)
+        self.model.to(self.device)
+
+        self.model.encoder_t.load_state_dict(new_ckpt)
+        for param in self.model.encoder_main.parameters():
+            param.requires_grad = False
+
+        optimizer = torch.optim.AdamW(self.model.parameters(), lr=1e-4, weight_decay=0.001)
+
+        result = self.train_concsistency(
+                    optimizer=optimizer,
+                    train_loader=train_loader,
+                    val_loader=valid_loader,
+                    num_epochs=num_epochs,
+                    clf_criterion=clf_criterion,
+                    sim_criterion=sim_criterion,
+                    beta_exp=2.0,
+                    beta_sim=1.0,
+                    save_path=self.ckpt_save_path,
+                    early_stopping=True,
+                    selection_criterion=selection_criterion,
+                 )
+
+        return GeneratorTrainingResults(self.get_name(), result[0], result[1], result[2])
+
+    def kl_divergence_gaussian(self, mean1, logvar1, mean2, logvar2):
+        kl_div = 0.5 * torch.mean((logvar2 - logvar1 - 1 + (logvar1.exp() + (mean1 - mean2).pow(2)) / logvar2.exp()))
+        return kl_div
+
+    def train_concsistency(
+        self,
+        optimizer,
+        train_loader,
+        val_loader,
+        num_epochs,
+        clf_criterion,
+        sim_criterion,
+        beta_exp,
+        beta_sim,
+        lam_label=1.0,
+        clip_norm=True,
+        wait_for_scheduler=20,
+        selection_criterion=None,
+        save_path=None,
+        early_stopping=True,
+        num_negatives_simclr=64,
+        bias_weight=0.1,
+        ):
+
+        best_epoch = 0
+        best_val_metric = -1e9
+        train_loss_trend = np.zeros((1, num_epochs + 1))
+        val_loss_trend = np.zeros((1, num_epochs + 1))
+
+        default_scheduler_args = {
+            'mode': 'max',
+            'factor': 0.1,
+            'patience': 5,
+            'threshold': 0.00001,
+            'threshold_mode': 'rel',
+            'cooldown': 0,
+            'min_lr': 1e-8,
+            'eps': 1e-08,
+        }
+        scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, **default_scheduler_args)
+
+        for epoch in range(num_epochs):
+            self.model.train()
+            cum_sparse, cum_exp_loss, cum_clf_loss, cum_sim_loss = [], [], [], []
+
+            for (data, mask, pid, intv, label, ids) in train_loader:
+                optimizer.zero_grad()
+
+                data, label, ids = data.to(self.device), label.to(self.device).long(), ids.to(self.device)
+                time = np.zeros((data.shape[0], self.max_len, 1))
+                for idx in range(len(data)):
+                    tim = torch.linspace(0, self.max_len, self.max_len).reshape(-1, 1)
+                    time[idx] = tim
+                time = torch.Tensor(time).to(self.device) / self.max_len
+                time = time.squeeze()
+
+                out_dict = self.model(data, time, captum_input=False)
+                out = out_dict['pred']
+                ste_mask = out_dict['ste_mask']
+
+                if out.isnan().sum() > 0:
+                    print('out', out.isnan().sum())
+                    exit()
+
+                out_with_two_class = torch.cat([-out, out], dim=1)
+                clf_loss = js_divergence(out_dict['pred_mask'].softmax(dim=-1), out_dict['pred'].softmax(dim=-1))
+
+                org_div, emb_div = out_dict['all_z']
+                reference_src, exp_src = out_dict['reference_z']
+                sim_loss = self.kl_divergence_gaussian(emb_div[0], emb_div[1],
+                                                       org_div[0].mean(0, keepdim=True),
+                                                       org_div[1].mean(0, keepdim=True)) * bias_weight
+                sim_loss += F.mse_loss(reference_src, exp_src)
+
+                sim_loss = beta_sim * sim_loss
+                exp_loss = beta_exp * self.model.compute_loss(out_dict)
+                loss = clf_loss + exp_loss + sim_loss
+
+                if clip_norm:
+                    torch.nn.utils.clip_grad_norm(self.model.parameters(), 1.0)
+
+                loss.backward()
+                optimizer.step()
+
+                cum_sparse.append(((ste_mask).sum() / ste_mask.flatten().shape[0]).item())
+                cum_clf_loss.append(clf_loss.detach().item())
+                cum_exp_loss.append([exp_loss.detach().clone().item()])
+                cum_sim_loss.append(sim_loss.detach().item())
+
+            train_loss_trend[0, epoch] = loss
+
+            sparse = np.array(cum_sparse)
+            sparse = sparse.mean()
+            clf = sum(cum_clf_loss) / len(cum_clf_loss)
+            exp = np.array(cum_exp_loss).mean(axis=0).flatten()
+            sim = np.mean(cum_sim_loss)
+
+            sim_s = f'{sim:.4f}'
+
+            self.log.info(f"Epoch: {epoch}: Sparsity = {sparse:.4f} \t Exp Loss = {exp} \t Clf Loss = {clf:.4f} \t CL Loss = {sim_s}")
+
+            self.model.eval()
+            with torch.no_grad():
+                val_loss_list = []
+                for (data, mask, pid, intv, label) in val_loader:
+                    data = data.to(self.device)
+                    time = np.zeros((data.shape[0], self.max_len, 1))
+                    for idx in range(len(data)):
+                        tim = torch.linspace(0, self.max_len, self.max_len).reshape(-1, 1)
+                        time[idx] = tim
+                    time = torch.Tensor(time).to(self.device) / self.max_len
+                    time = time.squeeze()
+
+                    out_dict = self.model(data, time, captum_input=False)
+                    clf_loss = js_divergence(out_dict['pred_mask'].softmax(dim=-1), out_dict['pred'].softmax(dim=-1))
+                    org_div, emb_div = out_dict['all_z']
+                    reference_src, exp_src = out_dict['reference_z']
+                    sim_loss = self.kl_divergence_gaussian(emb_div[0], emb_div[1],
+                                                           org_div[0].mean(0, keepdim=True),
+                                                           org_div[1].mean(0, keepdim=True))
+                    sim_loss += F.mse_loss(reference_src, exp_src)
+
+                    met = -1 * (clf_loss + sim_loss)
+                    met = met.detach().item()
+                    val_loss_list.append(met)
+
+            val_loss = np.mean(np.array(val_loss_list))
+            sparse = out_dict['ste_mask'].mean().item()
+            cond = not early_stopping
+            if early_stopping:
+                if selection_criterion is None:
+                    raise RuntimeError(
+                        "criterion for best model selection is not provided."
+                    )
+                met = val_loss
+                cond = (met > best_val_metric)
+
+            val_loss_trend[0, epoch] = -1 * met
+
+            if cond:
+                best_val_metric = met
+                if save_path is not None:
+                    self.model.save_state(os.path.join(save_path, 'model.best.pth.tar'))
+                best_epoch = epoch
+                self.log.info(f"Save at epoch {epoch}: Metric={met:.4f}")
+
+            if epoch > wait_for_scheduler:
+                scheduler.step(met)
+        self.log.info(f"Best Epoch: {best_epoch + 1} \t Val = {best_val_metric:.4f}")
+
+        return train_loss_trend, val_loss_trend, np.array(best_epoch + 1, dtype=int)
+
+    def test_generators(self, test_loader) -> float:
+        self.load_generators()
+        self.model.eval()
+
+        with torch.no_grad():
+            loss_list = []
+            for (data, mask, pid, intv, label) in test_loader:
+                data = data.to(self.device)
+                time = np.zeros((data.shape[0], self.max_len, 1))
+                for idx in range(len(data)):
+                    tim = torch.linspace(0, self.max_len, self.max_len).reshape(-1, 1)
+                    time[idx] = tim
+                time = torch.Tensor(time).to(self.device) / self.max_len
+                time = time.squeeze()
+
+                out_dict = self.model(data, time, captum_input=False)
+                clf_loss = js_divergence(out_dict['pred_mask'].softmax(dim=-1), out_dict['pred'].softmax(dim=-1))
+                org_div, emb_div = out_dict['all_z']
+                reference_src, exp_src = out_dict['reference_z']
+                sim_loss = self.kl_divergence_gaussian(emb_div[0], emb_div[1],
+                                                       org_div[0].mean(0, keepdim=True),
+                                                       org_div[1].mean(0, keepdim=True))
+                sim_loss += F.mse_loss(reference_src, exp_src)
+
+                met = (clf_loss + sim_loss).detach().item()
+                loss_list.append(met)
+        loss = np.mean(np.array(loss_list))
+
+        return loss
+
+    def load_generators(self) -> None:
+        # Add the necessary safe globals for unpickling
+        try:
+            from torch.serialization import add_safe_globals
+            add_safe_globals([
+                'txai.models.bc_model.AblationParameters',
+                'txai.models.bc_model4.AblationParameters'
+            ])
+        except ImportError:
+            # For older PyTorch versions that don't have add_safe_globals
+            pass
+            
+        # Try loading with weights_only=False if available in this PyTorch version
+        try:
+            ckpt_data = torch.load(os.path.join(self.ckpt_save_path, 'model.best.pth.tar'), weights_only=False)
+            ckpt = ckpt_data[0] if isinstance(ckpt_data, tuple) else ckpt_data
+        except TypeError:  # For older PyTorch versions that don't have weights_only parameter
+            ckpt_data = torch.load(os.path.join(self.ckpt_save_path, 'model.best.pth.tar'))
+            ckpt = ckpt_data[0] if isinstance(ckpt_data, tuple) else ckpt_data
+        
+        # Delete prototypes before loading state dict
+        if hasattr(self.model, 'prototypes') and 'prototypes' in ckpt:
+            del self.model.prototypes
+            del ckpt['prototypes']
+        
+        # Remap keys to match the current model structure
+        new_ckpt = {}
+        for k, v in ckpt.items():
+            if k.startswith('encoder_main.'):
+                new_key = k.replace('encoder_main.', 'encoder_main.single_model.')
+                new_ckpt[new_key] = v
+            elif k.startswith('encoder_t.'):
+                new_key = k.replace('encoder_t.', 'encoder_t.single_model.')
+                new_ckpt[new_key] = v
+            else:
+                new_ckpt[k] = v
+        
+        # Load the state dict with strict=False to ignore non-matching keys
+        self.model.load_state_dict(new_ckpt, strict=False)
+        self.log.info("Model loaded with remapped keys")
+        self.model.to(self.device)

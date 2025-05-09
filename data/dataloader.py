@@ -617,8 +617,8 @@ class Mimic3o(DeltaXAIDataset):
             
             # If data was loaded from cache, extract the arrays
             if 'data' in test_data_pkl:
-                test_data_list = test_data_pkl['data']
-                test_mask_list = test_data_pkl['mask']
+                test_data_list = test_data_pkl['data'][:, -self.num_test_timesteps:]
+                test_mask_list = test_data_pkl['mask'][:, -self.num_test_timesteps:]
                 test_pid_list = test_data_pkl['pid']
                 test_interval_list = test_data_pkl['interval']
                 test_label_list = test_data_pkl['label']
@@ -682,6 +682,27 @@ class Mimic3o(DeltaXAIDataset):
                 train_pid = np.array(train_data_pkl['pid'])
                 train_intervals = np.array(train_data_pkl['interval'])
                 train_labels = np.array(train_data_pkl['label'])
+                if 'TimeX' in self.args.get("explainer", []) or 'TimeXPP' in self.args.get("explainer", []):
+                    self.train_mu = torch.Tensor(np.mean(train_data, 0))
+                    self.train_std = torch.Tensor(np.std(train_data, 0))
+
+                    class CustomTensorDataset(TensorDataset):
+                        def __getitem__(self, index):
+                            items = super().__getitem__(index)
+                            items = [items[idx] for idx in range(len(items))] + [torch.tensor(index).long()]
+                            return items
+
+                    self.train_loaders = DataLoader(
+                        CustomTensorDataset(
+                            torch.Tensor(train_data),
+                            torch.Tensor(train_mask),
+                            torch.IntTensor(train_pid),
+                            torch.Tensor(train_intervals),
+                            torch.Tensor(train_labels)
+                        ),
+                        batch_size=self.batch_size,
+                        shuffle=True
+                    )
 
                 self.train_loaders = [DataLoader(
                     TensorDataset(
@@ -721,6 +742,8 @@ class Mimic3o(DeltaXAIDataset):
                 ) for _ in range(self.num_cv())]
             else:
                 self.valid_loaders = None
+                self.train_mu = torch.zeros(self.num_timesteps, self.feature_size)
+                self.train_std = torch.ones(self.num_timesteps, self.feature_size)
 
         # Get distinct PIDs and count instances
         unique_pids = np.unique(test_pid_list)

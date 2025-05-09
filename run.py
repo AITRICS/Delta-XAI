@@ -35,6 +35,8 @@ from data.dataloader import (
 from explainer.base import BaseExplainer, ExplainerConfig, BaselineType
 from explainer.fit import FIT
 from explainer.winit import WinIT
+from explainer.timex import TimeX
+from explainer.timexpp import TimeXPP
 from models.generator import GeneratorTrainingResults
 from modeltrainer import ModelTrainerWithCv
 from utils.masker import Masker
@@ -45,6 +47,8 @@ from utils.plot import (
 )
 from utils.utils import aggregate_scores, append_df_to_csv, set_seed
 from conf.config import get_args, FEATURE_MAP
+
+from txai.models.bc_model import AblationParameters, transformer_default_args
 
 
 class Params:
@@ -174,6 +178,8 @@ class Params:
                     explainer_dict["n_samples"] = nsamples
                 if explainer == "FIT":
                     generator_dict["FIT"] = [explainer_dict]
+                if explainer in ["TimeX", "TimeXPP"] :
+                    generator_dict[explainer] = [explainer_dict]
                 all_explainer_dict[explainer] = [explainer_dict]
         self._all_explainer_dict = all_explainer_dict
         self._generators_to_train = generator_dict
@@ -286,7 +292,7 @@ class Params:
 
     def get_maskers(self, explainer: BaseExplainer) -> List[Masker]:
         maskers = []
-        absolutize = not isinstance(explainer, (WinIT, FIT))
+        absolutize = not isinstance(explainer, (WinIT, FIT, TimeX, TimeXPP))
         substitution = self.argdict["substitution"]
 
         top_points = self.argdict["top_points"]
@@ -489,6 +495,31 @@ class ExplanationRunner:
             elif explainer_name == "GT":
                 config.top = args["top"]
                 explainer = ExplainerClass(config)
+            elif explainer_name in ['TimeX', 'TimeXPP']:
+                default_transformer_args = transformer_default_args
+                default_abl_params = AblationParameters(archtype=args['archtype'])
+                loss_weight_dict = {
+                    "gsat": args['gsat_weight'],
+                    "connect": args['connect_weight'],
+                }
+                print(f"{self.dataset=}")
+                explainer = ExplainerClass(
+                    config=config,
+                    device=config.device,
+                    pret_ckpt_path=args['pret_ckpt_path'],
+                    ckpt_save_path=args['ckpt_save_path'],
+                    d_inp=self.dataset.train_mu.shape[-1],
+                    max_len=self.dataset.train_mu.shape[0],
+                    n_classes=1,
+                    n_prototypes=args['n_prototypes'],
+                    gsat_r=args['gsat_r'],
+                    transformer_args=default_transformer_args,
+                    ablation_parameters=default_abl_params,
+                    loss_weight_dict=loss_weight_dict,
+                    archtype=args['archtype'],
+                    mu=self.dataset.train_mu,
+                    std=self.dataset.train_std,
+                )
             else:
                 explainer = ExplainerClass(config)
 
@@ -518,8 +549,8 @@ class ExplanationRunner:
         for cv in self.dataset.cv_to_use():
             self.log.info(f"Training generator for cv={cv}")
             gen_result = self.explainers[cv].train_generators(
-                self.dataset.train_loaders[cv],
-                self.dataset.valid_loaders[cv],
+                self.dataset.train_loaders,
+                self.dataset.valid_loaders,
                 num_epochs,
             )
             self.explainers[cv].test_generators(self.dataset.test_loader)
@@ -1268,13 +1299,9 @@ if __name__ == "__main__":
         generators_to_train = params.generators_to_train
         for explainer_name, explainer_dict_list in generators_to_train.items():
             for explainer_dict in explainer_dict_list:
-                runner.get_explainers(
-                    parser.__dict__, explainer_name, explainer_dict=explainer_dict
-                )
-                log.info(
-                    f"Training Generator...Data={dataset.get_name()}, Explainer={explainer_name}"
-                )
-                runner.train_generators(num_epochs=30)
+                runner.get_explainers(parser.__dict__, explainer_name, explainer_dict=explainer_dict)
+                log.info(f"Training Generator...Data={dataset.get_name()}, Explainer={explainer_name}")
+                runner.train_generators(num_epochs=parser.epoch)
         log.info("Training Generator Done.")
 
     for explainer_name, explainer_dict_list in all_explainer_dict.items():

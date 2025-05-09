@@ -171,7 +171,8 @@ class SeFT(TorchModel):
         
         self.sigmoid = nn.Sigmoid()
 
-    def forward(self, input, mask=None, timestep=None, static=None, timesteps=None, ignore_static=False, return_all=False, predict_mode=False):
+    def forward(self, input, mask=None, timestep=None, static=None, timesteps=None, ignore_static=False, return_all=False, predict_mode=False,
+                return_emb=False):
         batch_size, seq_len, _ = input.shape
         device = input.device
 
@@ -255,17 +256,22 @@ class SeFT(TorchModel):
             time_combined = time_features.permute(0, 2, 1, 3)
             time_combined = time_combined.reshape(batch_size * seq_len, -1)
 
+            emb = time_combined.reshape(batch_size, -1).mean(1)
             output = self.output_net(time_combined)
             output = output.reshape(batch_size, seq_len, -1)
         else:
             attended = encoded_expanded * attention_weights.unsqueeze(-1)
             head_features = attended.sum(dim=2)
             combined_features = head_features.reshape(batch_size, -1)
+            emb = combined_features.mean(1)
             output = self.output_net(combined_features)
 
         if predict_mode:
             output = self.sigmoid(output)
-        return output
+        if not return_emb:
+            return output
+        else:
+            return output, emb
 
     def encoding(self, input, mask=None, timestep=None, static=None, timesteps=None, ignore_static=False, return_all=False):
         batch_size, seq_len, _ = input.shape

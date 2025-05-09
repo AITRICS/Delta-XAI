@@ -12,7 +12,8 @@ run_main_table() {
     # explainer_list="LIME GradSHAP IG DeepLIFT FO AFO FIT WinIT TIMING"
     # explainer_list="Dynamask Extrmask ContraLSP TimeX TimeXPP"
     # explainer_list="SWING"
-    explainer_list="FO"
+    explainer_list="TimeXPP"
+
     # evaluation
     num_samples_per_instance=5
     time_difference=1
@@ -43,6 +44,7 @@ run_main_table() {
                         --datapath ${datapath} \
                         --modeltype ${modeltype} \
                         --ckptpath ${ckptpath} \
+                        --ckpt_save_path explainer_ckpt/${explainer}/${data} \
                         --explainer ${explainer} \
                         --num_samples_per_instance ${num_samples_per_instance} \
                         --time_difference ${time_difference} \
