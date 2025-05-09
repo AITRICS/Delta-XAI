@@ -25,6 +25,7 @@ class ExplainerConfig:
     device: Optional[str] = None
     n_samples: int = 50  # Default matches current usage in runner
     baseline_type: BaselineType = BaselineType.CARRY_FORWARD
+    window_size: int = 48
     time_difference: int = 1
     additional_args: Dict[str, Any] = None
 

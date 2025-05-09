@@ -19,6 +19,7 @@ from explainer.base import BaseExplainer, ExplainerConfig
 from models.lstm import LSTM
 from models.seft import SeFT
 from models.generator import GeneratorTrainingResults
+from models.base import TimeXPredictionDifferenceWrapper
 from tint.models import MLP
 
 try:
@@ -118,13 +119,17 @@ class TimeXPP(BaseExplainer):
         self.model.multivariate_mask = MethodType(multivariate_mask, self.model)
 
         if archtype == 'lstm':
-            self.model.encoder_main = LSTM(
-                num_inputs=d_inp,
-                num_classes=n_classes,
+            self.model.encoder_main = TimeXPredictionDifferenceWrapper(config,
+                LSTM(
+                    num_inputs=d_inp,
+                    num_classes=n_classes,
+                )
             )
-            self.model.encoder_t = LSTM(
-                num_inputs=d_inp,
-                num_classes=n_classes,
+            self.model.encoder_t = TimeXPredictionDifferenceWrapper(config,
+                LSTM(
+                    num_inputs=d_inp,
+                    num_classes=n_classes,
+                )
             )
         elif archtype == 'seft':
             self.model.encoder_main = SeFT(
@@ -156,8 +161,6 @@ class TimeXPP(BaseExplainer):
         torch.backends.cudnn.enabled = False
 
         x = input[0].to(self.device)
-        prev_x = x.clone()
-        prev_x[:, self.base_model.td:, :] = x[:, :-self.base_model.td, :]
         time = np.zeros((x.shape[0], self.max_len, 1))
         for idx in range(len(x)):
             tim = torch.linspace(0, self.max_len, self.max_len).reshape(-1, 1)
@@ -165,12 +168,9 @@ class TimeXPP(BaseExplainer):
         time = torch.Tensor(time).to(self.device) / self.max_len
         time = time.squeeze()
 
-        now_out_dict = self.model.get_saliency_explanation(x, time, captum_input=False)
-        prev_out_dict = self.model.get_saliency_explanation(prev_x, time, captum_input=False)
+        out_dict = self.model.get_saliency_explanation(x, time, captum_input=False)
+        score = 1 - out_dict['mask_in']
 
-        now_score = 1 - now_out_dict['mask_in']
-        prev_score = 1 - prev_out_dict['mask_in']
-        score = now_score - prev_score
         self.cleanup_attribution()
 
         return score.detach().cpu().numpy()

@@ -502,6 +502,7 @@ class ExplanationRunner:
         config = ExplainerConfig(
             device=self.device,
             baseline_type=BaselineType.TIME_DELTA,
+            window_size=args["window_size"],
             time_difference=args["time_difference"],
             additional_args=explainer_dict,
         )
