@@ -18,7 +18,8 @@ import pdb
 
 from explainer.base import BaseExplainer, ExplainerConfig
 from models.lstm import LSTM
-from models.seft import SeFT
+#from models.cnn import CNN
+#from models.transformer import Transformer
 from models.generator import GeneratorTrainingResults
 from models.base import TimeXPredictionDifferenceWrapper
 
@@ -130,19 +131,29 @@ class TimeX(BaseExplainer):
                     num_classes=n_classes,
                 )
             )
-        elif archtype == 'seft':
-            self.model.encoder_main = SeFT(
-                feature_size=d_inp,
-                num_timesteps=max_len,
-                num_states=n_classes,
-                device=device,
+        """
+        elif archtype == 'cnn':
+            self.model.encoder_main = TimeXPredictionDifferenceWrapper(config,
+                CNN(
+                    num_inputs=d_inp,
+                    num_classes=n_classes,
+                )
             )
-            self.model.encoder_t = SeFT(
-                feature_size=d_inp,
-                num_timesteps=max_len,
-                num_states=n_classes,
-                device=device,
+            self.model.encoder_t = TimeXPredictionDifferenceWrapper(config,
+                CNN(
+                    num_inputs=d_inp,
+                    num_classes=n_classes,
+                )
             )
+        elif archtype == 'transformer':
+            self.model.encoder_main = TimeXPredictionDifferenceWrapper(config,
+                Transformer(
+                    d_inp=d_inp,
+                    num_classes=n_classes,
+                    max_len=max_len//2
+                )
+            )
+        """
 
         # Update parameters from config if available
         if hasattr(self.config, "additional_args") and self.config.additional_args:
@@ -192,13 +203,15 @@ class TimeX(BaseExplainer):
         sim_criterion = [sim_criterion_cons, sim_criterion_label]
         selection_criterion = simloss_on_val_wboth([cosine_sim_for_simclr, sim_criterion_label], lam=1.0)
 
-        self.model.encoder_main.load_state_dict(torch.load(self.pret_ckpt_path)['model_state'])
+        pret_ckpt = torch.load(self.pret_ckpt_path)['model_state']
+        new_ckpt = {f'single_model.{k}': v for k, v in pret_ckpt.items()}
+        self.model.encoder_main.load_state_dict(new_ckpt)
         self.model.to(self.device)
 
         self.init_prototypes(train_loader)
         trainX = self.prepare_trainX(train_loader)
 
-        self.model.encoder_t.load_state_dict(torch.load(self.pret_ckpt_path)['model_state'])
+        self.model.encoder_t.load_state_dict(new_ckpt)
         for param in self.model.encoder_main.parameters():
             param.requires_grad = False
 
