@@ -363,4 +363,9 @@ def get_args():
     parser.add_argument("--connect_weight", type=float, default=2.0, help="Default weight on connect loss")
     parser.add_argument("--archtype", type=str, default="lstm", help="Default Model for encoder_main and encoder_t")
 
+    # Timing
+    parser.add_argument("--num_segments", type=int, default=50, help="Number of segments")
+    parser.add_argument("--max_seg_len", type=int, default=None, help="max segments length")
+    parser.add_argument("--min_seg_len", type=int, default=10, help="min segments lengt")
+
     return parser.parse_args()

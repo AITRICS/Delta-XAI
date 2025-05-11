@@ -147,6 +147,12 @@ class ModelTrainer:
             nhead = 6
             # d_pe = 6
             d_pe = nhead - (feature_size % nhead) if feature_size % nhead != 0 else nhead
+            # they use d_pe with even number. So, we need to ensure even in this stage
+            # Also it can make problem with nhead, we also adjust nhead to 5 if feature size is 3
+            d_pe = d_pe - (d_pe % 2)
+            if feature_size == 3:
+                nhead = 5
+            
             print(f"Initializing Transformer with feature_size={feature_size}, d_pe={d_pe}, total dimension={feature_size + d_pe}")
 
             self.model = Transformer(
@@ -273,8 +279,9 @@ class ModelTrainer:
         print(f"Feature size: {self.feature_size}, Timesteps: {self.num_timesteps}")
         print(f"Epochs: {num_epochs}, Learning rate: {lr}")
         print(f"{'='*50}\n")
-
-
+        
+        from utils.utils import set_seed
+        set_seed(42)
 
         # Initialize model for multi-GPU if needed
         self._init_model()
@@ -333,7 +340,7 @@ class ModelTrainer:
 
         if self.early_stopping:
             # retrieve best model
-            self.load_model()
+            self.load_model(train=True)
         else:
             # save the model at the end only
             torch.save(self.model.state_dict(), str(self.model_file_name))
@@ -355,7 +362,7 @@ class ModelTrainer:
         print(f"{'='*50}\n")
         self.log.info(f"Test ===> {test_results}")
 
-    def load_model(self) -> None:
+    def load_model(self, train=False) -> None:
         """
         Load the model for the file.
         """
@@ -367,14 +374,17 @@ class ModelTrainer:
         self.model.load_state_dict(checkpoint["model_state"])
         self.model = self.model.to(self.device)
 
-        self.model = PredictionDifferenceWrapper(
-            self.args, 
-            self.model,
-            self.num_timesteps, 
-            self.args["time_difference"],
-            self.feature_size,             
-            self.num_classes, 
-        )
+        if train:
+            pass
+        else:
+            self.model = PredictionDifferenceWrapper(
+                self.args, 
+                self.model,
+                self.num_timesteps, 
+                self.args["time_difference"],
+                self.feature_size,             
+                self.num_classes, 
+            )
         # if self.multi_gpu and torch.cuda.device_count() > 1:
         #     self.model = nn.DataParallel(self.model)
         #     self.model = PredictWrapper(self.model)

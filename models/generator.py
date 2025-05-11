@@ -473,10 +473,13 @@ class FeatureGenerator(BaseFeatureGenerator):
         valid_loss_trends = np.zeros((self.feature_size, num_epochs + 1))
         best_epochs = np.zeros(self.feature_size, dtype=int)
 
+        print(f"{(self.gen_path / 'feature_generator')=}")
+
         for feature_to_predict, generator_model in enumerate(self.models):
             tic = time()
 
             generator_model.to(self.device)
+            print(f"{(str(generator_model._get_model_file_name()))=}")
 
             # Overwrite default learning parameters if values are passed
             default_params = {

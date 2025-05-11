@@ -215,7 +215,6 @@ class Mimic(DeltaXAIDataset):
         self.file_name = file_name
 
     def load_data(self, train_ratio=0.8):
-        import pdb; pdb.set_trace()
         with (self.data_path / self.file_name).open("rb") as f:
             data = pickle.load(f)
         feature_size = len(data[0][0])
@@ -673,12 +672,16 @@ class Mimic3o(DeltaXAIDataset):
                     need_valid_loader = True
 
             if need_train_loader:
-                train_path = os.path.join(self.data_path, "train.pkl")
+                train_path = os.path.join(self.data_path, "train_sampled.pkl")
                 with open(train_path, 'rb') as f:
                     train_data_pkl = pickle.load(f)
 
-                train_data = np.array(train_data_pkl['data'])
-                train_mask = np.array(train_data_pkl['mask'])
+                train_data = np.array(train_data_pkl['data'])[:, -self.num_timesteps:]
+                train_mask = np.array(train_data_pkl['mask'])[:, -self.num_timesteps:]
+
+                print(f"{train_data.shape=}")
+                print(f"{train_data.shape=}")
+
                 train_pid = np.array(train_data_pkl['pid'])
                 train_intervals = np.array(train_data_pkl['interval'])
                 train_labels = np.array(train_data_pkl['label'])
@@ -723,8 +726,8 @@ class Mimic3o(DeltaXAIDataset):
                 with open(valid_path, 'rb') as f:
                     valid_data_pkl = pickle.load(f)
 
-                valid_data = np.array(valid_data_pkl['data'])
-                valid_mask = np.array(valid_data_pkl['mask'])
+                valid_data = np.array(valid_data_pkl['data'])[:, -self.num_timesteps:]
+                valid_mask = np.array(valid_data_pkl['mask'])[:, -self.num_timesteps:]
                 valid_pid = np.array(valid_data_pkl['pid'])
                 valid_intervals = np.array(valid_data_pkl['interval'])
                 valid_labels = np.array(valid_data_pkl['label'])
@@ -837,6 +840,12 @@ class SimulatedStateo(Mimic3o):
         )
         self.feature_size = 3  # Update if different
         self.num_timesteps = 100  # Update if different
+        self.num_test_timesteps = 100 + time_difference
+        self.num_max_samples = num_samples_per_instance
+        
+    @property
+    def num_classes(self) -> int:
+        return 1
 
     @property
     def data_type(self) -> str:
@@ -875,13 +884,108 @@ class SimulatedSwitchFeatureo(Mimic3o):
         )
         self.feature_size = 3  # Update if different
         self.num_timesteps = 50  # Update if different
+        self.num_test_timesteps = 50 + time_difference
+        self.num_max_samples = num_samples_per_instance
+
+    @property
+    def num_classes(self) -> int:
+        return 1
 
     @property
     def data_type(self) -> str:
-        return "switchfeatureo"
+        return "switch_featureo"
 
     def get_name(self) -> str:
-        return "switchfeatureo"
+        return "switch_featureo"
+
+class SimulatedSpikeo(Mimic3o):
+    """
+    SimulatedSpikeo dataset class that inherits from Mimic3o since they share the same structure.
+    Only overrides necessary attributes and methods.
+    """
+    def __init__(
+        self,
+        args,
+        data_path,
+        time_difference=1,
+        num_samples_per_instance=5,
+        batch_size=100,
+        testbs=None,
+        deterministic=False,
+        cv_to_use=None,
+        seed=None
+    ):
+        super().__init__(
+            args,
+            data_path=data_path,
+            time_difference=time_difference,
+            num_samples_per_instance=num_samples_per_instance,
+            batch_size=batch_size,
+            testbs=testbs,
+            deterministic=deterministic,
+            cv_to_use=cv_to_use,
+            seed=seed,
+        )
+        self.feature_size = 3  # Update if different
+        self.num_timesteps = 40  # Update if different
+        self.num_test_timesteps = 40 + time_difference
+        self.num_max_samples = num_samples_per_instance
+        
+    @property
+    def num_classes(self) -> int:
+        return 1
+
+    @property
+    def data_type(self) -> str:
+        return "spikeo"
+
+    def get_name(self) -> str:
+        return "spikeo"
+    
+class SimulatedDelayedSpikeo(Mimic3o):
+    """
+    SimulatedDelayedSpikeo dataset class that inherits from Mimic3o since they share the same structure.
+    Only overrides necessary attributes and methods.
+    """
+    def __init__(
+        self,
+        args,
+        data_path,
+        time_difference=1,
+        num_samples_per_instance=5,
+        batch_size=100,
+        testbs=None,
+        deterministic=False,
+        cv_to_use=None,
+        seed=None
+    ):
+        super().__init__(
+            args,
+            data_path=data_path,
+            time_difference=time_difference,
+            num_samples_per_instance=num_samples_per_instance,
+            batch_size=batch_size,
+            testbs=testbs,
+            deterministic=deterministic,
+            cv_to_use=cv_to_use,
+            seed=seed,
+        )
+        self.feature_size = 3  # Update if different
+        self.num_timesteps = 40  # Update if different
+        self.num_test_timesteps = 40 + time_difference
+        self.num_max_samples = num_samples_per_instance
+        
+    @property
+    def num_classes(self) -> int:
+        return 1
+
+    @property
+    def data_type(self) -> str:
+        return "delayed_spikeo"
+
+    def get_name(self) -> str:
+        return "delayed_spikeo"
+
 
 # class Boilero:
 #     pass

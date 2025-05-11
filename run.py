@@ -26,6 +26,8 @@ from data.dataloader import (
     Physionet19,
     SimulatedStateo,
     SimulatedSwitchFeatureo,
+    SimulatedSpikeo,
+    SimulatedDelayedSpikeo,
     Mimic,
     SimulatedData,
     SimulatedSpike,
@@ -134,9 +136,15 @@ class Params:
         elif data == "stateo":
             kwargs["testbs"] = 300 if testbs == -1 else testbs
             return SimulatedStateo(self.argdict, **kwargs)
-        elif data == "swtichfeatureo":
+        elif data == "switch_featureo":
             kwargs["testbs"] = 300 if testbs == -1 else testbs
             return SimulatedSwitchFeatureo(self.argdict, **kwargs)
+        elif data == "spikeo":
+            kwargs["testbs"] = 300 if testbs == -1 else testbs
+            return SimulatedSpikeo(self.argdict, **kwargs)
+        elif data == "delayed_spikeo":
+            kwargs["testbs"] = 300 if testbs == -1 else testbs
+            return SimulatedDelayedSpikeo(self.argdict, **kwargs)
 
         raise ValueError(f"Unknown data {data}")
 
@@ -180,6 +188,11 @@ class Params:
                     generator_dict["FIT"] = [explainer_dict]
                 if explainer in ["TimeX", "TimeXPP"] :
                     generator_dict[explainer] = [explainer_dict]
+                if explainer == "TIMING":
+                    explainer_dict["num_segments"] = self.argdict["num_segments"]
+                    explainer_dict["max_seg_len"] = self.argdict["max_seg_len"]
+                    explainer_dict["min_seg_len"] = self.argdict["min_seg_len"]
+                    
                 all_explainer_dict[explainer] = [explainer_dict]
         self._all_explainer_dict = all_explainer_dict
         self._generators_to_train = generator_dict
@@ -433,6 +446,7 @@ class ExplanationRunner:
         config = ExplainerConfig(
             device=self.device,
             baseline_type=BaselineType.ZERO,
+            window_size=self.dataset.num_timesteps,
             time_difference=args["time_difference"],
             additional_args=explainer_dict,
         )
