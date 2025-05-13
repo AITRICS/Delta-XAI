@@ -1,4 +1,5 @@
 from __future__ import annotations
+import pdb
 
 import logging
 import pathlib
@@ -580,7 +581,7 @@ class ExplanationRunner:
             raise RuntimeError(
                 "explainer is not initialized. Call get_explainer to initialize."
             )
-        if not any(explainer in self.args["explainer"] for explainer in ["AFO", "FIT", "WinIT", "TimeX", "TimeX++"]):
+        if not any(explainer in self.args["explainer"] for explainer in ["AFO", "FIT", "WinIT", "TimeX", "TimeXPP"]):
             return
 
         for cv in self.dataset.cv_to_use():

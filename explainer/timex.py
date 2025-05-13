@@ -1,4 +1,5 @@
 from __future__ import annotations
+import pdb
 
 import os
 import numpy as np
@@ -6,6 +7,7 @@ import logging
 import torch
 from torch.utils.data import DataLoader, TensorDataset
 from types import MethodType
+import time as T
 
 from explainer.base import BaseExplainer, ExplainerConfig
 from models.lstm import LSTM
@@ -75,6 +77,9 @@ class TimeX(BaseExplainer):
         self.ablation_parameters = ablation_parameters
         self.loss_weight_dict = loss_weight_dict
 
+        self.window_size = config.window_size
+        self.td = config.time_difference
+
         self.archtype = archtype
         self.mu, self.std = mu, std
 
@@ -87,7 +92,7 @@ class TimeX(BaseExplainer):
             transformer_args = transformer_args,
             ablation_parameters = ablation_parameters,
             loss_weight_dict = loss_weight_dict,
-            masktoken_stats = (mu, std)
+            masktoken_stats = (self.mu, self.std)
         )
 
         def multivariate_mask(self, src, ste_mask):
@@ -173,7 +178,7 @@ class TimeX(BaseExplainer):
         time = time.squeeze()
 
         out_dict = self.model.get_saliency_explanation(x, time, captum_input=False)
-        score = 1 - out_dict['mask_in']
+        score = out_dict['mask_in']
 
         self.cleanup_attribution()
         return score
@@ -199,6 +204,7 @@ class TimeX(BaseExplainer):
         pret_ckpt = torch.load(self.pret_ckpt_path)['model_state']
         new_ckpt = {f'single_model.{k}': v for k, v in pret_ckpt.items()}
         self.model.encoder_main.load_state_dict(new_ckpt)
+        self.model.encoder_t.load_state_dict(new_ckpt)
         self.model.to(self.device)
 
         self.init_prototypes(train_loader)
@@ -208,7 +214,7 @@ class TimeX(BaseExplainer):
         for param in self.model.encoder_main.parameters():
             param.requires_grad = False
 
-        optimizer = torch.optim.AdamW(self.model.parameters(), lr=1e-4, weight_decay=0.001)
+        optimizer = torch.optim.AdamW(self.model.parameters(), lr=1e-3, weight_decay=0.001)
 
         result = self.train_concsistency(
                     optimizer=optimizer,
@@ -232,9 +238,12 @@ class TimeX(BaseExplainer):
         z_ps = []
 
         for (data, mask, pid, intv, label, ids) in train_loader:
-            data = data.to(self.device)
-            _, z_p = self.model.encoder_main(data, None, get_embedding=True)
-            z_ps.append(z_p)
+            data = data.to(self.device)[:, -self.window_size:]
+            prev_x = data[:, -(self.window_size+self.td):-self.td]
+            curr_x = data[:, -self.window_size:]
+            _, prev_z = self.model.encoder_main(prev_x, None, get_embedding=True)
+            _, curr_z = self.model.encoder_main(curr_x, None, get_embedding=True)
+            z_ps.append(curr_z - prev_z)
             total_proto_num += len(z_ps)
             if total_proto_num > self.n_prototypes:
                 break
@@ -297,15 +306,16 @@ class TimeX(BaseExplainer):
                 optimizer.zero_grad()
 
                 data, label, ids = data.to(self.device), label.to(self.device).long(), ids.to(self.device)
-                time = np.zeros((data.shape[0], self.max_len, 1))
+                B, T, _ = data.shape
+                time = np.zeros((B, T, 1))
                 for idx in range(len(data)):
-                    tim = torch.linspace(0, self.max_len, self.max_len).reshape(-1, 1)
+                    tim = torch.linspace(0, T, T).reshape(-1, 1)
                     time[idx] = tim
-                time = torch.Tensor(time).to(self.device) / self.max_len
+                time = torch.Tensor(time).to(self.device) / T
                 time = time.squeeze()
 
                 out_dict = self.model(data, time, captum_input=False)
-                out = out_dict['pred']
+                out = out_dict['pred_mask']
                 ste_mask = out_dict['ste_mask']
 
                 if out.isnan().sum() > 0:
@@ -331,15 +341,20 @@ class TimeX(BaseExplainer):
                 z_list = []
                 with torch.no_grad():
                     for batch_X in temp_loader:
-                        _, z = self.model.encoder_main(batch_X[0], None, get_embedding=True)
-                        z_list.append(z)
+                        prev_batch_X = batch_X[:, -(self.window_size+self.td):-self.td]
+                        curr_batch_X = batch_X[:, -self.window_size:]
+                        _, prev_z = self.model.encoder_main(prev_batch_X, None, get_embedding=True)
+                        _, curr_z = self.model.encoder_main(curr_batch_X, None, get_embedding=True)
+                        z_list.append(curr_z-prev_z)
                 neg_embeddings = torch.cat(z_list, dim=0)
 
-                inds = torch.arange(data.shape[0])
-                inds_rep = torch.repeat_interleave(inds, num_negatives_simclr)
-                neg_embeddings = torch.stack([neg_embeddings[(inds_rep==j), :] for j in range(data.shape[0])], dim=0).transpose(1, 2)
-
-                emb_sim_loss = sim_criterion[0](conc_embeddings, org_embeddings, neg_embeddings)
+                try:
+                    inds = torch.arange(data.shape[0])
+                    inds_rep = torch.repeat_interleave(inds, num_negatives_simclr)
+                    neg_embeddings = torch.stack([neg_embeddings[(inds_rep==j), :] for j in range(data.shape[0])], dim=0).transpose(1, 2)
+                    emb_sim_loss = sim_criterion[0](conc_embeddings, org_embeddings, neg_embeddings)
+                except:
+                    emb_sim_loss = torch.zeros(1).to(self.device)
 
                 pred_org = out_dict['pred']
                 pred_mask = out_dict['pred_mask']
@@ -381,15 +396,16 @@ class TimeX(BaseExplainer):
                 val_loss_list = []
                 for (data, mask, pid, intv, label) in val_loader:
                     data, label = data.to(self.device), label.to(self.device)
-                    time = np.zeros((data.shape[0], self.max_len, 1))
+                    B, T, _ = data.shape
+                    time = np.zeros((B, T, 1))
                     for idx in range(len(data)):
-                        tim = torch.linspace(0, self.max_len, self.max_len).reshape(-1, 1)
+                        tim = torch.linspace(0, T, T).reshape(-1, 1)
                         time[idx] = tim
-                    time = torch.Tensor(time).to(self.device) / self.max_len
+                    time = torch.Tensor(time).to(self.device) / T
                     time = time.squeeze()
 
                     out_dict = self.model(data, time, captum_input=False)
-                    met = selection_criterion(out_dict).detach().item()
+                    met = -1 * selection_criterion(out_dict).detach().item()
                     val_loss_list.append(met)
 
             val_loss = np.mean(np.array(val_loss_list))
@@ -432,11 +448,12 @@ class TimeX(BaseExplainer):
             loss_list = []
             for (data, mask, pid, intv, label) in test_loader:
                 data = data.to(self.device)
-                time = np.zeros((data.shape[0], self.max_len, 1))
+                B, T, _ = data.shape
+                time = np.zeros((B, T, 1))
                 for idx in range(len(data)):
-                    tim = torch.linspace(0, self.max_len, self.max_len).reshape(-1, 1)
+                    tim = torch.linspace(0, T, T).reshape(-1, 1)
                     time[idx] = tim
-                time = torch.Tensor(time).to(self.device) / self.max_len
+                time = torch.Tensor(time).to(self.device) / T
                 time = time.squeeze()
 
                 out_dict = self.model(data, time, captum_input=False)

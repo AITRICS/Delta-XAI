@@ -1,7 +1,8 @@
 run_main_table() {
     # data
-    data_list="mimic3o"
-    # data_list="physionet19"
+    # data_list="mimic3o physionet19"
+    # data_list="mimic3o"
+    data_list="physionet19"
     cv=0
 
     # model
@@ -11,8 +12,10 @@ run_main_table() {
     # explainer
     # explainer_list="LIME GradSHAP IG DeepLIFT FO AFO FIT WinIT TIMING"
     # explainer_list="Dynamask Extrmask ContraLSP TimeX TimeXPP"
-    explainer_list="IG"
-    # explainer_list="TimeXPP"
+    # explainer_list="ContraLSP"
+    # explainer_list="AFO TIMING SWING"
+    explainer_list="TimeXPP"
+    # explainer_list="WinIT"
 
     # evaluation
     num_samples_per_instance=5
@@ -20,11 +23,11 @@ run_main_table() {
     top_points=50
     top_ratio=0.01
     use_top_points=True
-    # seed_list="0 1 2 3 4"
+    #seed_list="0 1 2 3 4"
     seed_list="0"
 
     # run
-    num_max_jobs=1
+    num_max_jobs=5
     i=3
 
     for seed in ${seed_list}; do
@@ -39,12 +42,12 @@ run_main_table() {
                         --eval \
                         --cv ${cv} \
                         --data ${data} \
-                        --testbs 2000 \
+                        --testbs 6000 \
                         --explainerseed ${seed} \
                         --datapath ${datapath} \
                         --modeltype ${modeltype} \
                         --ckptpath ${ckptpath} \
-                        --ckpt_save_path explainer_ckpt/${explainer}/${data} \
+                        --ckpt_save_path explainer_ckpt/${explainer}/${data}/${modeltype} \
                         --explainer ${explainer} \
                         --num_samples_per_instance ${num_samples_per_instance} \
                         --time_difference ${time_difference} \
@@ -54,7 +57,7 @@ run_main_table() {
                         --outpath output/${modeltype}_${data}_${explainer}_${seed}_samples_${num_samples_per_instance}_td_${time_difference}_top_points_${top_points}_top_ratio_${top_ratio}_use_top_points_${use_top_points} \
                         --vis False \
                         --num_vis 10 \
-                        2>&1 &
+                        2>&1
 
                     i=$((i + 1))
                 done
@@ -72,7 +75,8 @@ wait_n() {
 }
 
 GPUS=(0 1 2 3 4 5 6 7)
-NUM_GPUS=${#GPUS[@]}
-num_max_jobs=5
+#NUM_GPUS=${#GPUS[@]}
+NUM_GPUS=8
+num_max_jobs=20
 
 run_main_table
