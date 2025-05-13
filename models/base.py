@@ -203,7 +203,6 @@ class TimeXPredictionDifferenceWrapper(TorchModel):
         #    prev_input = prev_input[:, :-self.window_size]
         #     prev_mask = prev_mask[:, :-self.window_size]
         #     prev_timesteps = prev_timesteps[:, :-self.window_size]
-
         stacked_input = torch.cat([cur_input, prev_input], dim=0)
         #stacked_timesteps = torch.cat([cur_timesteps, prev_timesteps], dim=0)
 
@@ -211,6 +210,11 @@ class TimeXPredictionDifferenceWrapper(TorchModel):
         batch_size = cur_input.size(0)
         if get_embedding:
             pred, emb = self.single_model(stacked_input, None, get_embedding=get_embedding)
+            if emb.shape[0] != batch_size * 2:
+                emb = emb.transpose(0, 1)
+            if len(emb.shape) != 2:
+                emb = emb.reshape(emb.shape[0], -1)
+                
             cur_emb = emb[:batch_size]
             prev_emb = emb[batch_size:]
             emb_diff = cur_emb - prev_emb

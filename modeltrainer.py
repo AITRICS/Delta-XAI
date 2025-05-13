@@ -436,6 +436,9 @@ class ModelTrainer:
         for batch in data:
             x, mask = batch[0], batch[1]
             x, mask = x.to(self.device), mask.to(self.device)
+            
+            x = x[:, -self.num_timesteps:]
+            mask = mask[:, -self.num_timesteps:]
 
             probs = self.model.predict(x, mask).detach().cpu().numpy()
             # logits = self.model(x, mask)
@@ -491,6 +494,9 @@ class ModelTrainer:
             
             x, mask, labels = batch[0], batch[1], batch[-1]
             x, mask, labels = x.to(self.device), mask.to(self.device), labels.to(self.device)
+            
+            x = x[:, -self.num_timesteps:]
+            mask = mask[:, -self.num_timesteps:]
 
             if run_train:
                 optimizer.zero_grad()

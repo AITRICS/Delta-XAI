@@ -13,8 +13,8 @@ from models.lstm import LSTM
 from models.generator import GeneratorTrainingResults
 from models.base import TimeXPredictionDifferenceWrapper
 from tint.models import MLP
-#from models.cnn import CNN
-#from models.transformer import Transformer
+from models.cnn import CNN
+from models.transformer import Transformer
 
 try:
     from txai.models.bc_model import TimeXModel, transformer_default_args
@@ -111,7 +111,7 @@ class TimeXPP(BaseExplainer):
 
         self.model.multivariate_mask = MethodType(multivariate_mask, self.model)
 
-        if archtype == 'lstm':
+        if archtype == 'LSTM':
             self.model.encoder_main = TimeXPredictionDifferenceWrapper(config,
                 LSTM(
                     num_inputs=d_inp,
@@ -124,8 +124,7 @@ class TimeXPP(BaseExplainer):
                     num_classes=n_classes,
                 )
             )
-        """
-        elif archtype == 'cnn':
+        elif archtype == 'CNN':
             self.model.encoder_main = TimeXPredictionDifferenceWrapper(config,
                 CNN(
                     num_inputs=d_inp,
@@ -138,22 +137,42 @@ class TimeXPP(BaseExplainer):
                     num_classes=n_classes,
                 )
             )
-        elif archtype == 'transformer':
-            self.model.encoder_main = TimeXPredictionDifferenceWrapper(config,
-                Transformer(
+        elif archtype == 'Transformer':
+            pretrained_model_args = config.additional_args["pretrained_model_args"]
+            nhead = 6
+            # d_pe = 6
+            d_pe = nhead - (d_inp % nhead) if d_inp % nhead != 0 else nhead
+            # they use d_pe with even number. So, we need to ensure even in this stage
+            # Also it can make problem with nhead, we also adjust nhead to 5 if feature size is 3
+            d_pe = d_pe - (d_pe % 2)
+            if d_inp == 3:
+                nhead = 5
+                
+            self.model.encoder_main = TimeXPredictionDifferenceWrapper(config, Transformer(
                     d_inp=d_inp,
-                    num_classes=n_classes,
-                    max_len=max_len//2
+                    max_len=self.window_size,
+                    n_classes=self.n_classes,
+                    nhead=nhead,
+                    trans_dim_feedforward=pretrained_model_args["hidden_size"],
+                    trans_dropout=pretrained_model_args["dropout"],
+                    nlayers=pretrained_model_args["num_layers"],
+                    d_pe=d_pe,
+                    aggreg='mean'
                 )
             )
-            self.model.encoder_main = TimeXPredictionDifferenceWrapper(config,
-                Transformer(
+            
+            self.model.encoder_t = TimeXPredictionDifferenceWrapper(config, Transformer(
                     d_inp=d_inp,
-                    num_classes=n_classes,
-                    max_len=max_len//2
+                    max_len=self.window_size,
+                    n_classes=self.n_classes,
+                    nhead=nhead,
+                    trans_dim_feedforward=pretrained_model_args["hidden_size"],
+                    trans_dropout=pretrained_model_args["dropout"],
+                    nlayers=pretrained_model_args["num_layers"],
+                    d_pe=d_pe,
+                    aggreg='mean'
                 )
             )
-        """
 
         # Update parameters from config if available
         if hasattr(self.config, "additional_args") and self.config.additional_args:

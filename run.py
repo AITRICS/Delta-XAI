@@ -193,6 +193,7 @@ class Params:
                 if explainer == "FIT":
                     generator_dict["FIT"] = [explainer_dict]
                 if explainer in ["TimeX", "TimeXPP"] :
+                    explainer_dict["pretrained_model_args"] = self._model_args
                     generator_dict[explainer] = [explainer_dict]
                 if explainer == "TIMING":
                     explainer_dict["num_segments"] = self.argdict["num_segments"]
