@@ -1,8 +1,8 @@
 run_main_table() {
     # data
     # data_list="mimic3o physionet19"
-    data_list="mimic3o"
-    # data_list="physionet19"
+    # data_list="mimic3o"
+    data_list="physionet19"
     cv=0
 
     # model
@@ -12,16 +12,10 @@ run_main_table() {
     # explainer
     # explainer_list="LIME GradSHAP IG DeepLIFT FO AFO FIT WinIT TIMING"
     # explainer_list="Dynamask Extrmask ContraLSP TimeX TimeXPP"
-    # explainer_list="SWING"
-    # explainer_list="FIT WinIT"
-    explainer_list="IG"
-
-    # swing_baseline=carry_forward
-    swing_baseline=zero
-    # swing_path=dual
-    swing_path=linear
-    swing_n_samples=50
-    swing_td=1
+    # explainer_list="ContraLSP"
+    # explainer_list="AFO TIMING SWING"
+    explainer_list="TimeXPP"
+    # explainer_list="WinIT"
 
     # evaluation
     num_samples_per_instance=5
@@ -29,31 +23,35 @@ run_main_table() {
     top_points=50
     top_ratio=0.01
     use_top_points=True
-    # seed_list="0 1 2 3 4"
+    #seed_list="0 1 2 3 4"
     seed_list="0"
     # run
-    num_max_jobs=1
-    i=0
-    for modeltype in ${modeltype_list}; do
-        for explainer in ${explainer_list}; do
-            for data in ${data_list}; do
-                ckptpath=ckpt/${data}/${modeltype}/model.best.pth.tar
-                datapath=data/${data}
-                for seed in ${seed_list}; do
+    num_max_jobs=5
+    i=3
+
+    for seed in ${seed_list}; do
+        for modeltype in ${modeltype_list}; do
+            for explainer in ${explainer_list}; do
+                for data in ${data_list}; do
+                    ckptpath=ckpt/${data}/${modeltype}/model.best.pth.tar
+                    datapath=data/${data}
                     wait_n
 
                     CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m run \
                         --eval \
                         --cv ${cv} \
                         --data ${data} \
-                        --testbs 128 \
+                        --testbs 6000 \
                         --explainerseed ${seed} \
                         --datapath ${datapath} \
                         --num_samples_per_instance ${num_samples_per_instance} \
                         --time_difference ${time_difference} \
                         --modeltype ${modeltype} \
                         --ckptpath ${ckptpath} \
-                        --ckpt_save_path explainer_ckpt/${explainer}/${data} \
+                        --ckpt_save_path explainer_ckpt/${explainer}/${data}/${modeltype} \
+                        --explainer ${explainer} \
+                        --num_samples_per_instance ${num_samples_per_instance} \
+                        --time_difference ${time_difference} \
                         --top_points ${top_points} \
                         --top_ratio ${top_ratio} \
                         --use_top_points ${use_top_points} \
@@ -289,10 +287,9 @@ wait_n() {
     fi
 }
 
-GPUS=(0 1 2 3)
-NUM_GPUS=${#GPUS[@]}
-num_max_jobs=8
-i=0
+GPUS=(0 1 2 3 4 5 6 7)
+#NUM_GPUS=${#GPUS[@]}
+NUM_GPUS=8
+num_max_jobs=20
 
-# run_main_table
-ablation_and_hparam
+run_main_table

@@ -707,18 +707,18 @@ class Mimic3o(DeltaXAIDataset):
                         batch_size=self.batch_size,
                         shuffle=True
                     )
-
-                self.train_loaders = [DataLoader(
-                    TensorDataset(
-                        torch.Tensor(train_data),
-                        torch.Tensor(train_mask),
-                        torch.IntTensor(train_pid),
-                        torch.Tensor(train_intervals),
-                        torch.Tensor(train_labels)
-                    ),
-                    batch_size=self.batch_size,
-                    shuffle=True
-                ) for _ in range(self.num_cv())]
+                else:
+                    self.train_loaders = DataLoader(
+                        TensorDataset(
+                            torch.Tensor(train_data),
+                            torch.Tensor(train_mask),
+                            torch.IntTensor(train_pid),
+                            torch.Tensor(train_intervals),
+                            torch.Tensor(train_labels)
+                        ),
+                        batch_size=self.batch_size,
+                        shuffle=True
+                    )
             else:
                 self.train_loaders = None
 
@@ -733,7 +733,7 @@ class Mimic3o(DeltaXAIDataset):
                 valid_intervals = np.array(valid_data_pkl['interval'])
                 valid_labels = np.array(valid_data_pkl['label'])
                 
-                self.valid_loaders = [DataLoader(
+                self.valid_loaders = DataLoader(
                     TensorDataset(
                         torch.Tensor(valid_data),
                         torch.Tensor(valid_mask),
@@ -743,7 +743,7 @@ class Mimic3o(DeltaXAIDataset):
                     ),
                     batch_size=self.batch_size,
                     shuffle=False
-                ) for _ in range(self.num_cv())]
+                )
             else:
                 self.valid_loaders = None
                 self.train_mu = torch.zeros(self.num_timesteps, self.feature_size)

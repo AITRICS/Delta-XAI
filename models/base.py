@@ -214,6 +214,7 @@ class TimeXPredictionDifferenceWrapper(TorchModel):
             cur_emb = emb[:batch_size]
             prev_emb = emb[batch_size:]
             emb_diff = cur_emb - prev_emb
+            #emb_diff = torch.cat([prev_emb, cur_emb], dim=1)
         else:
             pred = self.single_model(stacked_input, None, get_embedding=get_embedding)
 
