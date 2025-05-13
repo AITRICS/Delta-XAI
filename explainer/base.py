@@ -60,7 +60,7 @@ class BaseExplainer(abc.ABC):
         self.base_model.eval()
         self.orig_cudnn = torch.backends.cudnn.enabled
         torch.backends.cudnn.enabled = False
-        assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
+        # assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
 
     def cleanup_attribution(self) -> None:
         """Common cleanup after attribution"""

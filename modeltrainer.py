@@ -438,7 +438,6 @@ class ModelTrainer:
             x, mask = x.to(self.device), mask.to(self.device)
 
             probs = self.model.predict(x, mask).detach().cpu().numpy()
-
             # logits = self.model(x, mask)
             # if self.num_classes <= 2:
             #     logits = logits.squeeze(-1)

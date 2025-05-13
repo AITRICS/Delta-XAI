@@ -11,34 +11,70 @@ class SWING(BaseExplainer):
         self.path_explainer = MultiPathIG(self.config)
         self.path_explainer.base_model = self.base_model
 
+        self.swing_baseline = self.config.additional_args['swing_baseline']
+        self.swing_path = self.config.additional_args['swing_path']
+        self.swing_n_samples = self.config.additional_args['swing_n_samples']
+        self.swing_td = self.config.additional_args['swing_td']
+
     def attribute(self, model_input) -> np.ndarray:
         self.setup_attribution()
 
         features, attention_mask = model_input[0], model_input[1]
         current_features, previous_features = create_cur_and_prev_input(features, self.base_model.window_size, self.base_model.td)
         current_mask, previous_mask = create_cur_and_prev_input(attention_mask, self.base_model.window_size, self.base_model.td)
-        _, baseline_features = create_cur_and_prev_input(features, self.base_model.window_size, self.base_model.td + 1)
-        _, second_baseline = create_cur_and_prev_input(features, self.base_model.window_size, 1)
+        _, baseline_features = create_cur_and_prev_input(features, self.base_model.window_size, self.base_model.td + self.swing_td)
+        _, second_baseline = create_cur_and_prev_input(features, self.base_model.window_size, self.swing_td)
+        if self.swing_baseline == "zero":
+            baseline_features = torch.zeros_like(baseline_features)
+            second_baseline = torch.zeros_like(second_baseline)
 
         path_points = []
         for time_step in range(self.base_model.td, 0, -1):
             _, intermediate_features = create_cur_and_prev_input(features, self.base_model.window_size, time_step)
             path_points.append(intermediate_features)
         intermediate_path = torch.stack(path_points) if path_points else None
+        if self.swing_path == "linear" or self.swing_path == "new":
+            intermediate_path = None
 
         second_path_points = []
         for time_step in range(2, self.base_model.td):
             _, intermediate_features = create_cur_and_prev_input(features, self.base_model.window_size, time_step)
             second_path_points.append(intermediate_features)
         second_intermediate_path = torch.stack(second_path_points) if second_path_points else None
+        if self.swing_path == "linear" or self.swing_path == "old":
+            second_intermediate_path = None
 
         predictions = self.base_model.predict(features, attention_mask)
         target_classes = predictions.argmax(dim=1)
 
-        current_attribution = self.path_explainer.attribute((current_features, current_mask), baselines=baseline_features, targets=target_classes, intermediate_points=intermediate_path)        
-        previous_attribution = self.path_explainer.attribute((previous_features, previous_mask), baselines=baseline_features, targets=target_classes, intermediate_points=None)
-        current_attribution2 = self.path_explainer.attribute((current_features, current_mask), baselines=second_baseline, targets=target_classes, intermediate_points=None)
-        previous_attribution2 = self.path_explainer.attribute((previous_features, previous_mask), baselines=second_baseline, targets=target_classes, intermediate_points=second_intermediate_path)
+        current_attribution = self.path_explainer.attribute(
+            (current_features, current_mask),
+            baselines=baseline_features,
+            targets=target_classes,
+            intermediate_points=intermediate_path,
+            n_samples=self.swing_n_samples
+        )
+        previous_attribution = self.path_explainer.attribute(
+            (previous_features, previous_mask),
+            baselines=baseline_features,
+            targets=target_classes,
+            intermediate_points=None,
+            n_samples=self.swing_n_samples
+        )
+        current_attribution2 = self.path_explainer.attribute(
+            (current_features, current_mask),
+            baselines=second_baseline,
+            targets=target_classes,
+            intermediate_points=None,
+            n_samples=self.swing_n_samples
+        )
+        previous_attribution2 = self.path_explainer.attribute(
+            (previous_features, previous_mask),
+            baselines=second_baseline,
+            targets=target_classes,
+            intermediate_points=second_intermediate_path,
+            n_samples=self.swing_n_samples
+        )
 
         score = torch.zeros_like(features)
         score[:, -self.base_model.window_size:, :] += (current_attribution + current_attribution2) / 2
@@ -61,6 +97,7 @@ class MultiPathIG(BaseExplainer):
         baselines: torch.Tensor,
         targets: torch.Tensor = None,
         intermediate_points: Optional[torch.Tensor] = None,
+        n_samples: int = 50,
     ) -> torch.Tensor:
         self.setup_attribution()
 
@@ -68,13 +105,12 @@ class MultiPathIG(BaseExplainer):
         features = features.to(self.device)
         baselines = baselines.to(self.device)
         
-        samples_count = getattr(self.config, 'n_samples', 50)
         attribution_scores = self._attribute_multi_path_integrated_gradients(
             inputs=features,
             baselines=baselines,
             targets=targets,
             additional_forward_args=(attention_mask, None, False),
-            n_samples=samples_count,
+            n_samples=n_samples,
             intermediate_points=intermediate_points,
         )
 

@@ -23,8 +23,10 @@ class DeepLIFT(BaseExplainer):
         self.setup_attribution()
         x, mask = input[0], input[1]
         baseline = torch.zeros_like(x)
-
-        score = self.explainer.attribute(x, baselines=baseline, additional_forward_args=(mask,))
+        
+        predictions = self.base_model.predict(x, mask)
+        target_classes = predictions.argmax(dim=1)
+        score = self.explainer.attribute(x, baselines=baseline, target=target_classes, additional_forward_args=(mask,))
 
         self.cleanup_attribution()
         return score

@@ -28,6 +28,7 @@ from data.dataloader import (
     SimulatedSwitchFeatureo,
     SimulatedSpikeo,
     SimulatedDelayedSpikeo,
+    SimulatedActivityo,
     Mimic,
     SimulatedData,
     SimulatedSpike,
@@ -110,6 +111,7 @@ class Params:
             "seed": data_seed,
             "cv_to_use": cv_to_use,
             "time_difference": self.argdict["time_difference"],
+            "num_samples_per_instance": self.argdict["num_samples_per_instance"]
         }
         if data_path is not None:
             kwargs["data_path"] = data_path
@@ -145,6 +147,9 @@ class Params:
         elif data == "delayed_spikeo":
             kwargs["testbs"] = 300 if testbs == -1 else testbs
             return SimulatedDelayedSpikeo(self.argdict, **kwargs)
+        elif data == "activityo":
+            kwargs["testbs"] = 300 if testbs == -1 else testbs
+            return SimulatedActivityo(self.argdict, **kwargs)
 
         raise ValueError(f"Unknown data {data}")
 
@@ -524,7 +529,7 @@ class ExplanationRunner:
                     ckpt_save_path=args['ckpt_save_path'],
                     d_inp=self.dataset.train_mu.shape[-1],
                     max_len=self.dataset.train_mu.shape[0],
-                    n_classes=1,
+                    n_classes=self.dataset.num_classes,
                     n_prototypes=args['n_prototypes'],
                     gsat_r=args['gsat_r'],
                     transformer_args=default_transformer_args,
@@ -534,6 +539,14 @@ class ExplanationRunner:
                     mu=self.dataset.train_mu,
                     std=self.dataset.train_std,
                 )
+            elif explainer_name == "SWING":
+                config.additional_args = {
+                    "swing_baseline": args['swing_baseline'],
+                    "swing_path": args['swing_path'],
+                    "swing_n_samples": args['swing_n_samples'],
+                    "swing_td": args['swing_td'],
+                }
+                explainer = ExplainerClass(config)
             else:
                 explainer = ExplainerClass(config)
 
@@ -594,7 +607,7 @@ class ExplanationRunner:
             raise RuntimeError(
                 "explainer is not initialized. Call get_explainer to initialize."
             )
-        if not any(explainer in self.args["explainer"] for explainer in ["AFO", "FIT", "WinIT", "TimeX", "TimeX++"]):
+        if not any(explainer in self.args["explainer"] for explainer in ["AFO", "FIT", "WinIT", "TimeX", "TimeXPP"]):
             return
 
         for cv in self.dataset.cv_to_use():
@@ -732,7 +745,7 @@ class ExplanationRunner:
         y_test = torch.stack([it[4] for it in testset]).cpu().numpy()
 
         # 2) Original predictions
-        orig_pred = self.run_inference(self.dataset.test_loader).flatten()
+        orig_pred = self.run_inference(self.dataset.test_loader)
 
         dfs = {}
         self.masked_data = {}
@@ -772,7 +785,7 @@ class ExplanationRunner:
                     torch.from_numpy(y_test),
                 )
                 loader = DataLoader(ds, batch_size=bs, shuffle=False)
-                preds = self.run_inference(loader).flatten()
+                preds = self.run_inference(loader)
                 del loader, ds
                 return preds
 
@@ -879,7 +892,11 @@ class ExplanationRunner:
                 masker.select_top = True
                 xs_d, ms_d, im_d = masker.mask(x_test, mask_test, self.importances)
                 pd_d = infer(xs_d[0], ms_d[0])
-                dd = np.abs(prev_drop - pd_d)
+                if self.dataset.num_classes < 2:
+                    dd = np.abs(prev_drop.flatten() - pd_d.flatten())
+                else:
+                    dd = np.mean(np.abs(prev_drop - pd_d), axis=1) # L1 Loss
+                    # dd = np.sum(np.abs(prev_drop - pd_d), axis=1) # Sum of Loss
                 drop_means.append(dd.mean())
                 per_drop.append(dd)
                 removed_vals.append(sorted_desc[:, i])
@@ -890,7 +907,11 @@ class ExplanationRunner:
                     x_test, mask_test, self.importances, pid_test, interval_test
                 )
                 pd_md = infer(xs_md[0], ms_md[0])
-                dm = np.abs(prev_mdrop - pd_md)
+                if self.dataset.num_classes < 2:
+                    dm = np.abs(prev_mdrop.flatten() - pd_md.flatten())
+                else:
+                    dm = np.mean(np.abs(prev_mdrop - pd_md), axis=1)
+                    # dm = np.sum(np.abs(prev_mdrop - pd_md), axis=1)
                 mdrop_means.append(dm.mean())
                 per_mdrop.append(dm)
                 prev_mdrop = pd_md
@@ -913,7 +934,11 @@ class ExplanationRunner:
                 masker.select_top = False
                 xs_p, ms_p, im_p = masker.mask(x_test, mask_test, self.importances)
                 pd_p = infer(xs_p[0], ms_p[0])
-                dp = np.abs(prev_pres - pd_p)
+                if self.dataset.num_classes < 2:
+                    dp = np.abs(prev_pres.flatten() - pd_p.flatten())
+                else:
+                    dp = np.mean(np.abs(prev_pres - pd_p), axis=1)
+                    # dp = np.sum(np.abs(prev_pres - pd_p), axis=1)
                 pres_means.append(dp.mean())
                 per_pres.append(dp)
                 # print(f"{sorted_asc[:, i]=}")
@@ -925,7 +950,11 @@ class ExplanationRunner:
                     x_test, mask_test, self.importances, pid_test, interval_test
                 )
                 pd_mp = infer(xs_mp[0], ms_mp[0])
-                dmp = np.abs(prev_mpres - pd_mp)
+                if self.dataset.num_classes < 2:
+                    dmp = np.abs(prev_mpres.flatten() - pd_mp.flatten())
+                else:
+                    dmp = np.mean(np.abs(prev_mpres - pd_mp), axis=1)
+                    # dmp = np.sum(np.abs(prev_mpres - pd_mp), axis=1)
                 mpres_means.append(dmp.mean())
                 per_mpres.append(dmp)
                 prev_mpres = pd_mp

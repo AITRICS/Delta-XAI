@@ -175,7 +175,7 @@ class TimeXPP(BaseExplainer):
         time = time.squeeze()
 
         out_dict = self.model.get_saliency_explanation(x, time, captum_input=False)
-        score = 1 - out_dict['mask_in']
+        score = out_dict['mask_in']
 
         self.cleanup_attribution()
         return score

@@ -363,9 +363,15 @@ def get_args():
     parser.add_argument("--connect_weight", type=float, default=2.0, help="Default weight on connect loss")
     parser.add_argument("--archtype", type=str, default="lstm", help="Default Model for encoder_main and encoder_t")
 
-    # Timing
+    # TIMING
     parser.add_argument("--num_segments", type=int, default=50, help="Number of segments")
     parser.add_argument("--max_seg_len", type=int, default=None, help="max segments length")
     parser.add_argument("--min_seg_len", type=int, default=10, help="min segments lengt")
+
+    # SWING
+    parser.add_argument("--swing_baseline", type=str, default="carry_forward", help="swing baseline") # zero, carry_forward
+    parser.add_argument("--swing_path", type=str, default="dual", help="swing path") # linear, old, new, dual
+    parser.add_argument("--swing_n_samples", type=int, default=50, help="Number of points") # 10, 20, 50, 100
+    parser.add_argument("--swing_td", type=int, default=1, help="Number of time steps") # 1, 5, 10
 
     return parser.parse_args()

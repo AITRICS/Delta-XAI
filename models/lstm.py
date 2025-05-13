@@ -38,7 +38,10 @@ class LSTM(nn.Module):
         emb = self.dropout(emb)
         output = self.fc2(emb)
         if predict_mode:
-            output = self.sigmoid(output)
+            if self.num_states >= 2:
+                output = torch.softmax(output, dim=-1)
+            else:
+                output = self.sigmoid(output)
         if not get_embedding:
             return output
         else:

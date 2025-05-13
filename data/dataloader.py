@@ -672,7 +672,8 @@ class Mimic3o(DeltaXAIDataset):
                     need_valid_loader = True
 
             if need_train_loader:
-                train_path = os.path.join(self.data_path, "train_sampled.pkl")
+                train_path = os.path.join(self.data_path, "train.pkl") # used in training process
+
                 with open(train_path, 'rb') as f:
                     train_data_pkl = pickle.load(f)
 
@@ -985,6 +986,50 @@ class SimulatedDelayedSpikeo(Mimic3o):
 
     def get_name(self) -> str:
         return "delayed_spikeo"
+    
+class SimulatedActivityo(Mimic3o):
+    """
+    SimulatedActivityo dataset class that inherits from Mimic3o since they share the same structure.
+    Only overrides necessary attributes and methods.
+    """
+    def __init__(
+        self,
+        args,
+        data_path,
+        time_difference=1,
+        num_samples_per_instance=5,
+        batch_size=100,
+        testbs=None,
+        deterministic=False,
+        cv_to_use=None,
+        seed=None
+    ):
+        super().__init__(
+            args,
+            data_path=data_path,
+            time_difference=time_difference,
+            num_samples_per_instance=num_samples_per_instance,
+            batch_size=batch_size,
+            testbs=testbs,
+            deterministic=deterministic,
+            cv_to_use=cv_to_use,
+            seed=seed,
+        )
+        self.feature_size = 12  # Update if different
+        self.num_timesteps = 50  # Update if different
+        self.num_test_timesteps = 50 + time_difference
+        self.num_max_samples = num_samples_per_instance
+        
+    @property
+    def num_classes(self) -> int:
+        return 7
+
+    @property
+    def data_type(self) -> str:
+        return "activityo"
+
+    def get_name(self) -> str:
+        return "activityo"
 
 
 # class Boilero:
