@@ -438,6 +438,9 @@ class TimeXPP(BaseExplainer):
                     time[idx] = tim
                 time = torch.Tensor(time).to(self.device) / T
                 time = time.squeeze()
+                
+                data = data[:, -self.window_size:]
+                time = time[:, -self.window_size:]
 
                 out_dict = self.model(data, time, captum_input=False)
                 clf_loss = js_divergence(out_dict['pred_mask'].softmax(dim=-1), out_dict['pred'].softmax(dim=-1))
@@ -479,22 +482,22 @@ class TimeXPP(BaseExplainer):
         for del_item in del_list1+del_list2:
             del ckpt[del_item]
         
-        # Remap keys to match the current model structure
-        new_ckpt = {}
-        for k, v in ckpt.items():
-            if k.startswith('encoder_main.'):
-                new_key = k.replace('encoder_main.', 'encoder_main.single_model.')
-                new_ckpt[new_key] = v
-            elif k.startswith('encoder_t.'):
-                new_key = k.replace('encoder_t.', 'encoder_t.single_model.')
-                new_ckpt[new_key] = v
-            else:
-                new_ckpt[k] = v
-        """
-        new_ckpt = ckpt
-        """
+        # # Remap keys to match the current model structure
+        # new_ckpt = {}
+        # for k, v in ckpt.items():
+        #     if k.startswith('encoder_main.'):
+        #         new_key = k.replace('encoder_main.', 'encoder_main.single_model.')
+        #         new_ckpt[new_key] = v
+        #     elif k.startswith('encoder_t.'):
+        #         new_key = k.replace('encoder_t.', 'encoder_t.single_model.')
+        #         new_ckpt[new_key] = v
+        #     else:
+        #         new_ckpt[k] = v
+        # """
+        # new_ckpt = ckpt
+        # """
         
         # Load the state dict with strict=False to ignore non-matching keys
-        self.model.load_state_dict(new_ckpt, strict=False)
+        self.model.load_state_dict(ckpt, strict=False)
         self.log.info("Model loaded with remapped keys")
         self.model.to(self.device)

@@ -507,19 +507,19 @@ class TimeX(BaseExplainer):
             del self.model.prototypes
             del ckpt['prototypes']
         
-        # Remap keys to match the current model structure
-        new_ckpt = {}
-        for k, v in ckpt.items():
-            if k.startswith('encoder_main.'):
-                new_key = k.replace('encoder_main.', 'encoder_main.single_model.')
-                new_ckpt[new_key] = v
-            elif k.startswith('encoder_t.'):
-                new_key = k.replace('encoder_t.', 'encoder_t.single_model.')
-                new_ckpt[new_key] = v
-            else:
-                new_ckpt[k] = v
+        # # Remap keys to match the current model structure
+        # new_ckpt = {}
+        # for k, v in ckpt.items():
+        #     if k.startswith('encoder_main.'):
+        #         new_key = k.replace('encoder_main.', 'encoder_main.single_model.')
+        #         new_ckpt[new_key] = v
+        #     elif k.startswith('encoder_t.'):
+        #         new_key = k.replace('encoder_t.', 'encoder_t.single_model.')
+        #         new_ckpt[new_key] = v
+        #     else:
+        #         new_ckpt[k] = v
         
         # Load the state dict with strict=False to ignore non-matching keys
-        self.model.load_state_dict(new_ckpt, strict=False)
+        self.model.load_state_dict(ckpt, strict=False)
         self.log.info("Model loaded with remapped keys")
         self.model.to(self.device)

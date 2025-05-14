@@ -436,9 +436,6 @@ class ModelTrainer:
         for batch in data:
             x, mask = batch[0], batch[1]
             x, mask = x.to(self.device), mask.to(self.device)
-            
-            x = x[:, -self.num_timesteps:]
-            mask = mask[:, -self.num_timesteps:]
 
             probs = self.model.predict(x, mask).detach().cpu().numpy()
             # logits = self.model(x, mask)

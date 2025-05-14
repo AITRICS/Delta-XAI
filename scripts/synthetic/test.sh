@@ -1,7 +1,7 @@
 run_main_table() {
     # data
     data_list="spikeo delayed_spikeo stateo switch_featureo"
-    # data_list="stateo"
+    # data_list="spikeo"
     # data_list="physionet19"
     cv=0
 
@@ -16,9 +16,9 @@ run_main_table() {
     # explainer_list="SWING"
     # explainer_list="FIT WinIT"
     # explainer_list="IG"
-    explainer_list="SWING TIMING DeepLIFT IG ContraLSP"
-    explainer_list="SWING TIMING DeepLIFT IG ContraLSP"
-    # explainer_list="TimeXPP"
+    # explainer_list="SWING TIMING DeepLIFT IG ContraLSP"
+    explainer_list="SWING TIMING DeepLIFT IG ContraLSP TimeXPP"
+    # explainer_list="IG"
     # evaluation
     num_samples_per_instance=5
     time_difference=1
@@ -49,12 +49,13 @@ run_main_table() {
                         --datapath ${datapath} \
                         --modeltype ${modeltype} \
                         --ckptpath ${ckptpath} \
-                        --ckpt_save_path explainer_ckpt/${explainer}/${data} \
+                        --ckpt_save_path explainer_ckpt/${explainer}/${data}/${modeltype} \
                         --explainer ${explainer} \
                         --num_samples_per_instance ${num_samples_per_instance} \
                         --time_difference ${time_difference} \
                         --top_points ${top_points} \
                         --top_ratio ${top_ratio} \
+                        --archtype ${modeltype} \
                         --use_top_points ${use_top_points} \
                         --outpath output/${modeltype}_${data}_${explainer}_${seed}_samples_${num_samples_per_instance}_td_${time_difference}_top_points_${top_points}_top_ratio_${top_ratio}_use_top_points_${use_top_points} \
                         --vis False \

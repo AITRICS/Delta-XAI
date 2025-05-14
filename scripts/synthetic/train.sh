@@ -23,7 +23,7 @@ train_set_functions() {
                 --skipexplain \
                 --datapath ./data/${data} \
                 --outpath ./output/${modeltype}_${data}_train \
-                --ckptpath ./ckpt/${data}/${modeltype}/model.best.pth.tar \
+                --ckptpath ./ckpt/${data}/${modeltype}/check_reproduce_model.best.pth.tar \
                 2>&1 &
             i=$((i + 1))
         done

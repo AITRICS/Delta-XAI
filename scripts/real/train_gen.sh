@@ -19,6 +19,7 @@ train_gen() {
                     --data ${data} \
                     --testbs 1024 \
                     --datapath ${datapath} \
+                    --num_samples_per_instance 100000 \
                     --modeltype ${modeltype} \
                     --ckptpath ${ckptpath} \
                     --ckpt_save_path ${saveckptpath} \

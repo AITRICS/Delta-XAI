@@ -677,8 +677,8 @@ class Mimic3o(DeltaXAIDataset):
                 with open(train_path, 'rb') as f:
                     train_data_pkl = pickle.load(f)
 
-                train_data = np.array(train_data_pkl['data']) # [:, -self.num_timesteps:]
-                train_mask = np.array(train_data_pkl['mask'])# [:, -self.num_timesteps:]
+                train_data = np.array(train_data_pkl['data'])[:, -self.num_timesteps:]
+                train_mask = np.array(train_data_pkl['mask'])[:, -self.num_timesteps:]
 
                 print(f"{train_data.shape=}")
                 print(f"{train_data.shape=}")
@@ -708,7 +708,7 @@ class Mimic3o(DeltaXAIDataset):
                         shuffle=True
                     )
                 else:
-                    self.train_loaders = DataLoader(
+                    self.train_loaders = [DataLoader(
                         TensorDataset(
                             torch.Tensor(train_data),
                             torch.Tensor(train_mask),
@@ -718,7 +718,7 @@ class Mimic3o(DeltaXAIDataset):
                         ),
                         batch_size=self.batch_size,
                         shuffle=True
-                    )
+                    ) for _ in range(self.num_cv())]
             else:
                 self.train_loaders = None
 
@@ -727,13 +727,13 @@ class Mimic3o(DeltaXAIDataset):
                 with open(valid_path, 'rb') as f:
                     valid_data_pkl = pickle.load(f)
 
-                valid_data = np.array(valid_data_pkl['data']) # [:, -self.num_timesteps:]
-                valid_mask = np.array(valid_data_pkl['mask']) # [:, -self.num_timesteps:]
+                valid_data = np.array(valid_data_pkl['data'])[:, -self.num_timesteps:]
+                valid_mask = np.array(valid_data_pkl['mask'])[:, -self.num_timesteps:]
                 valid_pid = np.array(valid_data_pkl['pid'])
                 valid_intervals = np.array(valid_data_pkl['interval'])
                 valid_labels = np.array(valid_data_pkl['label'])
                 
-                self.valid_loaders = DataLoader(
+                self.valid_loaders = [DataLoader(
                     TensorDataset(
                         torch.Tensor(valid_data),
                         torch.Tensor(valid_mask),
@@ -743,7 +743,7 @@ class Mimic3o(DeltaXAIDataset):
                     ),
                     batch_size=self.batch_size,
                     shuffle=False
-                )
+                ) for _ in range(self.num_cv())]
             else:
                 self.valid_loaders = None
                 self.train_mu = torch.zeros(self.num_timesteps, self.feature_size)

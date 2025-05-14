@@ -17,9 +17,9 @@ run_main_table() {
     # explainer_list="FIT WinIT"
     # explainer_list="IG"
     # explainer_list="SWING TIMING DeepLIFT IG ContraLSP TimeXPP"
-    # explainer_list="SWING TIMING DeepLIFT IG ContraLSP TimeXPP"
-    explainer_list="SWING TIMING DeepLIFT IG ContraLSP"
-    # explainer_list="TIMING"
+    explainer_list="SWING TIMING DeepLIFT IG ContraLSP TimeXPP"
+    # explainer_list="SWING TIMING DeepLIFT IG ContraLSP"
+    # explainer_list="TimeXPP"
     # evaluation
     num_samples_per_instance=200
     time_difference=1
@@ -50,12 +50,13 @@ run_main_table() {
                         --datapath ${datapath} \
                         --modeltype ${modeltype} \
                         --ckptpath ${ckptpath} \
-                        --ckpt_save_path explainer_ckpt/${explainer}/${data} \
+                        --ckpt_save_path explainer_ckpt/${explainer}/${data}/${modeltype} \
                         --explainer ${explainer} \
                         --num_samples_per_instance ${num_samples_per_instance} \
                         --time_difference ${time_difference} \
                         --top_points ${top_points} \
                         --top_ratio ${top_ratio} \
+                        --archtype ${modeltype} \
                         --use_top_points ${use_top_points} \
                         --outpath output/${modeltype}_${data}_${explainer}_${seed}_samples_${num_samples_per_instance}_td_${time_difference}_top_points_${top_points}_top_ratio_${top_ratio}_use_top_points_${use_top_points} \
                         --vis False \
@@ -76,8 +77,8 @@ wait_n() {
     fi
 }
 
-GPUS=(3 4 5 6 7)
+GPUS=(0 1 2 3 4 5 6 7)
 NUM_GPUS=${#GPUS[@]}
-num_max_jobs=5
+num_max_jobs=8
 
 run_main_table
