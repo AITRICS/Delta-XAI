@@ -164,6 +164,8 @@ class Transformer(nn.Module):
             )
 
         self.relu = nn.ReLU()
+        
+        self.sigmoid = nn.Sigmoid()
 
         if self.enc_dropout is not None:
             self.enc_dropout_layer = nn.Dropout(self.enc_dropout)
@@ -306,6 +308,7 @@ class Transformer(nn.Module):
             src_mask = None,
             get_embedding = False,
             get_agg_embed = False,
+            predict_mode=False,
             ):
         '''
         * Ensure all inputs are cuda before calling forward method
@@ -338,6 +341,12 @@ class Transformer(nn.Module):
             get_both_agg_full = True)
 
         output = self.mlp(out)
+        
+        if predict_mode:
+            if self.num_states >= 2:
+                output = torch.softmax(output, dim=-1)
+            else:
+                output = self.sigmoid(output)
 
         if show_sizes:
             print('self.mlp(output)', output.shape)
@@ -350,4 +359,4 @@ class Transformer(nn.Module):
             return output
 
     def predict(self, x, mask=None, timesteps=None, **kwargs):
-            return self.forward(x, mask=mask, timesteps=timesteps, **kwargs)
+            return self.forward(x, mask=mask, timesteps=timesteps, predict_mode=True, **kwargs)

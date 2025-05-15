@@ -1,21 +1,25 @@
 run_main_table() {
     # data
     # data_list="mimic3o physionet19"
-    # data_list="mimic3o"
-    data_list="physionet19"
+    data_list="mimic3o"
+    # data_list="physionet19"
     cv=0
 
     # model
     # modeltype_list="LSTM Transformer CNN"
-    modeltype_list="LSTM"
+    # modeltype_list="LSTM"
+    modeltype_list="CNN"
+    # modeltype_list="Transformer"
 
     # explainer
     # explainer_list="LIME GradSHAP IG DeepLIFT FO AFO FIT WinIT TIMING"
     # explainer_list="Dynamask Extrmask ContraLSP TimeX TimeXPP"
     # explainer_list="ContraLSP"
     # explainer_list="AFO TIMING SWING"
-    explainer_list="TimeXPP"
-    # explainer_list="WinIT"
+    # explainer_list="TimeX TimeXPP"
+    # explainer_list="TimeXPP"
+    # explainer_list="SWING IG DeepLIFT TIMING ContraLSP"
+    explainer_list="SWING"
 
     # evaluation
     num_samples_per_instance=5
@@ -28,7 +32,7 @@ run_main_table() {
 
     # run
     num_max_jobs=5
-    i=3
+    i=7
 
     for seed in ${seed_list}; do
         for modeltype in ${modeltype_list}; do
@@ -42,7 +46,7 @@ run_main_table() {
                         --eval \
                         --cv ${cv} \
                         --data ${data} \
-                        --testbs 6000 \
+                        --testbs 500 \
                         --explainerseed ${seed} \
                         --datapath ${datapath} \
                         --modeltype ${modeltype} \
@@ -57,7 +61,7 @@ run_main_table() {
                         --outpath output/${modeltype}_${data}_${explainer}_${seed}_samples_${num_samples_per_instance}_td_${time_difference}_top_points_${top_points}_top_ratio_${top_ratio}_use_top_points_${use_top_points} \
                         --vis False \
                         --num_vis 10 \
-                        2>&1
+                        2>&1 &
 
                     i=$((i + 1))
                 done

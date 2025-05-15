@@ -36,6 +36,8 @@ class CNN(nn.Module):
             nn.ReLU(),
             nn.Linear(dim, num_classes), 
         )
+        
+        self.sigmoid = nn.Sigmoid()
 
     def forward(
         self, 
@@ -45,7 +47,8 @@ class CNN(nn.Module):
         get_embedding: bool = False,
         get_agg_embed: bool = False,
         captum_input: bool = False,
-        show_sizes: bool = False
+        show_sizes: bool = False,
+        predict_mode = False,
     ) -> Union[torch.Tensor, Tuple[torch.Tensor, torch.Tensor], Tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
         """
         Forward pass through the CNN model
@@ -86,6 +89,12 @@ class CNN(nn.Module):
         
         if show_sizes:
             print(f"{out.shape=}")
+            
+        if predict_mode:
+            if self.num_states >= 2:
+                out = torch.softmax(out, dim=-1)
+            else:
+                out = self.sigmoid(out)
 
         # Determine return type
         if get_embedding:
@@ -115,7 +124,7 @@ class CNN(nn.Module):
         Returns:
             torch.Tensor: Model predictions
         """
-        return self.forward(x, mask=mask, timesteps=timesteps, **kwargs)
+        return self.forward(x, mask=mask, timesteps=timesteps, predict_mode=True, **kwargs)
 
 
 # Wrapper class for backward compatibility with previous interface
@@ -186,4 +195,4 @@ class ConvClassifier(nn.Module):
         Returns:
             torch.Tensor: Model predictions
         """
-        return self.forward(x, mask)
+        return self.model.predict(x, mask)

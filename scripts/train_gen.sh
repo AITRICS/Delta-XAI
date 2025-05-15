@@ -1,7 +1,7 @@
 train_gen() {
     modeltype=LSTM
-    # data_list="mimic3o physionet19"
-    data_list="physionet19"
+    data_list="mimic3o"
+    # data_list="physionet19"
     # data_list="mimic3o"
     # explainer_list="fit winit"
     # explainer_list="TimeX TimeXPP"
@@ -26,6 +26,7 @@ train_gen() {
             --epoch 50 \
             --cv 0 \
             --explainer ${explainer} \
+            --archtype "lstm" \
             2>&1
         wait_n
         i=$((i + 1))

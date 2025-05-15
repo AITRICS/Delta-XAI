@@ -178,7 +178,7 @@ def generate_model_data_summaries(results_df, modeltype_list, data_list, explain
                         elif metric in explainer_data.columns and metric in ["Elapsed Real Time", "Avg. Mask Count", "Peak Memory"]:
                             mean_val = explainer_data[metric].mean()
                             se_val = explainer_data[metric].std(ddof=1) / (len(explainer_data) ** 0.5) if len(explainer_data) > 0 else 0
-                            row[metric] = f"{mean_val*1000:.2f}±{se_val*1000:.2f}"
+                            row[metric] = f"{mean_val:.2f}±{se_val:.2f}"
                         else:
                             row[metric] = "N/A"
                 else:
@@ -205,20 +205,21 @@ def generate_model_data_summaries(results_df, modeltype_list, data_list, explain
 
 def main():
     # Define parameters
-    data_list = ["mimic3o", "physionet19"]
-    #data_list = ["physionet19"]
-    #modeltype_list = ["LSTM", "SEFT"]
+    #data_list = ["mimic3o", "physionet19"]
+    data_list = ["mimic3o"]
+    #modeltype_list = ["CNN", "Transformer"]
     modeltype_list = ["LSTM"]
     #explainer_list = ["deltashap", "ig", "deeplift", "fo", "afo", "fit", "winit", "lime", "kernelshap", "shap"]
     #explainer_list = ["lime", "shap", "kernelshap","ig", "deeplift", "fo", "afo", "fit", "winit", "deltashap"]
-    explainer_list = ['GradSHAP', 'FO', 'AFO', 'IG', 'DeepLIFT', 'FIT', 'WinIT', 'ContraLSP', 'Dynamask', 'Extrmask', 'TimeX', 'TimeXPP', 'TIMING', 'SWING']
-    #explainer_list = ['AFO', 'FIT', 'TimeX', 'TimeXPP', 'TIMING', 'SWING']
+    #explainer_list = ['LIME', 'GradSHAP', 'IG', 'DeepLIFT', 'FO', 'AFO', 'FIT', 'WinIT', 'Dynamask', 'Extrmask', 'ContraLSP', 'TimeX', 'TimeXPP', 'TIMING', 'SWING']
+    #explainer_list = ['IG', 'DeepLIFT', 'ContraLSP', 'TimeXPP', 'TIMING', 'SWING', 'AFO', 'WinIT']
+    explainer_list = ['AFO', 'WinIT']
     seed_list = ["0", "1", "2", "3", "4"]
     base_path = "../output"
     
     try:
         print(f"Finding result files in {base_path}...")
-        file_info_list = find_result_files(base_path, data_list, modeltype_list, explainer_list, seed_list, '5', '1', '50', '0.01')
+        file_info_list = find_result_files(base_path, data_list, modeltype_list, explainer_list, seed_list, '5', '24', '50', '0.01')
         
         if not file_info_list:
             print("No result files found. Check the paths and file naming pattern.")

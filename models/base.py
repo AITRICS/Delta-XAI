@@ -183,7 +183,7 @@ class TimeXPredictionDifferenceWrapper(TorchModel):
         self.window_size = args.window_size  # look-back window size for predictions
         self.td = args.time_difference  # time difference between predictions
 
-    def forward(self, input, time, captum_input=False, get_embedding=True):
+    def forward(self, input, time, captum_input=False, get_embedding=False, get_agg_embed=False):
         #if timesteps is None:
         #    timesteps = torch.linspace(0, 1, input.shape[1]).unsqueeze(0).repeat(input.size(0), 1).to(input.device)
         #timesteps = timesteps.unsqueeze(-1)
@@ -215,6 +215,15 @@ class TimeXPredictionDifferenceWrapper(TorchModel):
             prev_emb = emb[batch_size:]
             emb_diff = cur_emb - prev_emb
             #emb_diff = torch.cat([prev_emb, cur_emb], dim=1)
+        elif get_agg_embed:
+            pred, agg_emb, emb = self.single_model(stacked_input, None, get_agg_embed=get_agg_embed)
+            cur_agg_emb = agg_emb[:batch_size]
+            prev_agg_emb = agg_emb[batch_size:]
+            agg_emb_diff = cur_agg_emb - prev_agg_emb
+            emb = emb.transpose(1, 0)[:, :, :cur_input.size(2)]
+            cur_emb = emb[:batch_size]
+            prev_emb = emb[batch_size:]
+            emb_diff = cur_emb - prev_emb
         else:
             pred = self.single_model(stacked_input, None, get_embedding=get_embedding)
 
@@ -224,6 +233,8 @@ class TimeXPredictionDifferenceWrapper(TorchModel):
 
         if get_embedding:
             return pred_diff, emb_diff
+        elif get_agg_embed:
+            return pred_diff, agg_emb_diff, emb_diff
         else:
             return pred_diff
 

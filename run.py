@@ -447,7 +447,7 @@ class ExplanationRunner:
 
         for cv in self.dataset.cv_to_use():
             if explainer_name == "AFO":
-                explainer = ExplainerClass(config, self.dataset.train_loaders[cv])
+                explainer = ExplainerClass(config, self.dataset.train_loaders)
             elif explainer_name == "FIT":
                 # Check if generator exists first
                 generator_path = self._get_generator_path(cv) / "joint_generator" / f"len_{self.dataset.feature_size}.pt"

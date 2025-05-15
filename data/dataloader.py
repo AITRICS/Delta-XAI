@@ -4,6 +4,7 @@ import random
 import abc
 import os
 import pathlib
+import pdb
 import pickle
 from typing import List
 
@@ -556,7 +557,7 @@ class Mimic3o(DeltaXAIDataset):
             self.train_loaders = self.valid_loaders = [self.test_loader] * self.num_cv()
 
         else:
-            test_pkl_cache_path = os.path.join(self.data_path, f"test_data_cache_{self.num_max_samples}.pkl")
+            test_pkl_cache_path = os.path.join(self.data_path, f"test_data_cache_{self.num_max_samples}_{self.num_test_timesteps}.pkl")
             test_pkl_path = os.path.join(self.data_path, "test.pkl")
             if os.path.exists(test_pkl_cache_path):
                 with open(test_pkl_cache_path, 'rb') as f:

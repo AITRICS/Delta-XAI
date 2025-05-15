@@ -10,11 +10,11 @@ from types import MethodType
 
 from explainer.base import BaseExplainer
 from models.lstm import LSTM
+from models.cnn import CNN
+from models.transformer import Transformer
 from models.generator import GeneratorTrainingResults
 from models.base import TimeXPredictionDifferenceWrapper
 from tint.models import MLP
-#from models.cnn import CNN
-#from models.transformer import Transformer
 
 try:
     from txai.models.bc_model import TimeXModel, transformer_default_args
@@ -124,7 +124,6 @@ class TimeXPP(BaseExplainer):
                     num_classes=n_classes,
                 )
             )
-        """
         elif archtype == 'cnn':
             self.model.encoder_main = TimeXPredictionDifferenceWrapper(config,
                 CNN(
@@ -139,21 +138,34 @@ class TimeXPP(BaseExplainer):
                 )
             )
         elif archtype == 'transformer':
+            nhead = 6
+            d_pe = nhead - (d_inp % nhead) if d_inp % nhead != 0 else nhead
             self.model.encoder_main = TimeXPredictionDifferenceWrapper(config,
                 Transformer(
                     d_inp=d_inp,
-                    num_classes=n_classes,
-                    max_len=max_len//2
+                    n_classes=n_classes,
+                    max_len=self.window_size,
+                    nhead=nhead,
+                    trans_dim_feedforward=200,
+                    trans_dropout=0.5,
+                    nlayers=1,
+                    d_pe=d_pe,
+                    aggreg='mean'
                 )
             )
-            self.model.encoder_main = TimeXPredictionDifferenceWrapper(config,
+            self.model.encoder_t = TimeXPredictionDifferenceWrapper(config,
                 Transformer(
                     d_inp=d_inp,
-                    num_classes=n_classes,
-                    max_len=max_len//2
+                    n_classes=n_classes,
+                    max_len=self.window_size,
+                    nhead=nhead,
+                    trans_dim_feedforward=200,
+                    trans_dropout=0.5,
+                    nlayers=1,
+                    d_pe=d_pe,
+                    aggreg='mean'
                 )
             )
-        """
 
         # Update parameters from config if available
         if hasattr(self.config, "additional_args") and self.config.additional_args:
