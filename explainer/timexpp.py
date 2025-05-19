@@ -192,7 +192,7 @@ class TimeXPP(BaseExplainer):
         time = time.squeeze()
 
         out_dict = self.model.get_saliency_explanation(x, time, captum_input=False)
-        score = out_dict['mask_in']
+        score = 1 - out_dict['mask_in']
         """
         x = input[0].to(self.device)
         prev_x = x[:, -self.window_size-self.td:-self.td]

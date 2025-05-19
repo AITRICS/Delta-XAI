@@ -7,19 +7,19 @@ run_main_table() {
 
     # model
     # modeltype_list="LSTM Transformer CNN"
-    # modeltype_list="LSTM"
-    modeltype_list="CNN"
+    modeltype_list="LSTM"
+    # modeltype_list="CNN"
     # modeltype_list="Transformer"
 
     # explainer
-    # explainer_list="LIME GradSHAP IG DeepLIFT FO AFO FIT WinIT TIMING"
-    # explainer_list="Dynamask Extrmask ContraLSP TimeX TimeXPP"
-    # explainer_list="ContraLSP"
+    # explainer_list="LIME GradSHAP IG DeepLIFT FO AFO FIT WinIT"
+    # explainer_list="Dynamask Extrmask ContraLSP TimeX TimeXPP TIMING SWING"
+    explainer_list="IG WinIT"
     # explainer_list="AFO TIMING SWING"
     # explainer_list="TimeX TimeXPP"
     # explainer_list="TimeXPP"
     # explainer_list="SWING IG DeepLIFT TIMING ContraLSP"
-    explainer_list="SWING"
+    # explainer_list="SWING"
 
     # evaluation
     num_samples_per_instance=5
@@ -31,8 +31,8 @@ run_main_table() {
     seed_list="0"
 
     # run
-    num_max_jobs=5
-    i=7
+    num_max_jobs=4
+    i=0
 
     for seed in ${seed_list}; do
         for modeltype in ${modeltype_list}; do
@@ -46,7 +46,7 @@ run_main_table() {
                         --eval \
                         --cv ${cv} \
                         --data ${data} \
-                        --testbs 500 \
+                        --testbs 50 \
                         --explainerseed ${seed} \
                         --datapath ${datapath} \
                         --modeltype ${modeltype} \
@@ -59,8 +59,8 @@ run_main_table() {
                         --top_ratio ${top_ratio} \
                         --use_top_points ${use_top_points} \
                         --outpath output/${modeltype}_${data}_${explainer}_${seed}_samples_${num_samples_per_instance}_td_${time_difference}_top_points_${top_points}_top_ratio_${top_ratio}_use_top_points_${use_top_points} \
-                        --vis False \
-                        --num_vis 10 \
+                        --vis True \
+                        --num_vis 150 \
                         2>&1 &
 
                     i=$((i + 1))
@@ -78,7 +78,7 @@ wait_n() {
     fi
 }
 
-GPUS=(0 1 2 3 4 5 6 7)
+GPUS=(4 5 6 7)
 #NUM_GPUS=${#GPUS[@]}
 NUM_GPUS=8
 num_max_jobs=20

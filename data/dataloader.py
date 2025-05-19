@@ -509,6 +509,30 @@ class Mimic3o(DeltaXAIDataset):
 
     def load_data(self):
         if self.args.get("vis", False):
+            train_path = os.path.join(self.data_path, "train.pkl")
+            with open(train_path, 'rb') as f:
+                train_data_pkl = pickle.load(f)
+
+            train_data = np.array(train_data_pkl['data'])
+            self.train_mu = torch.Tensor(np.mean(train_data, 0))
+            self.train_std = torch.Tensor(np.std(train_data, 0))
+
+            train_mask = np.array(train_data_pkl['mask'])
+            train_pid = np.array(train_data_pkl['pid'])
+            train_intervals = np.array(train_data_pkl['interval'])
+            train_labels = np.array(train_data_pkl['label'])
+            self.train_loaders = DataLoader(
+                TensorDataset(
+                    torch.Tensor(train_data),
+                    torch.Tensor(train_mask),
+                    torch.IntTensor(train_pid),
+                    torch.Tensor(train_intervals),
+                    torch.Tensor(train_labels)
+                ),
+                batch_size=self.batch_size,
+                shuffle=True
+            )
+
             mini_data_path = os.path.join(self.data_path, "test_debug.pkl")
             # if os.path.exists(mini_data_path):
             #     with open(mini_data_path, 'rb') as f:
@@ -554,9 +578,17 @@ class Mimic3o(DeltaXAIDataset):
                 batch_size=self.testbs if self.testbs is not None else len(test_data_list),
                 shuffle=False
             )    
-            self.train_loaders = self.valid_loaders = [self.test_loader] * self.num_cv()
+            #self.train_loaders = self.valid_loaders = [self.test_loader] * self.num_cv()
 
         else:
+            train_path = os.path.join(self.data_path, "train.pkl")
+            with open(train_path, 'rb') as f:
+                train_data_pkl = pickle.load(f)
+
+            train_data = np.array(train_data_pkl['data'])
+            self.train_mu = torch.Tensor(np.mean(train_data, 0))
+            self.train_std = torch.Tensor(np.std(train_data, 0))
+
             test_pkl_cache_path = os.path.join(self.data_path, f"test_data_cache_{self.num_max_samples}_{self.num_test_timesteps}.pkl")
             test_pkl_path = os.path.join(self.data_path, "test.pkl")
             if os.path.exists(test_pkl_cache_path):
@@ -717,6 +749,14 @@ class Mimic3o(DeltaXAIDataset):
                         shuffle=True
                     )
             else:
+                train_path = os.path.join(self.data_path, "train.pkl")
+                with open(train_path, 'rb') as f:
+                    train_data_pkl = pickle.load(f)
+
+                train_data = np.array(train_data_pkl['data'])
+                self.train_mu = torch.Tensor(np.mean(train_data, 0))
+                self.train_std = torch.Tensor(np.std(train_data, 0))
+
                 self.train_loaders = None
 
             if need_valid_loader:

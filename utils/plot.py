@@ -46,6 +46,7 @@ class BoxPlotter:
         y_test: np.ndarray,
         mask_name: str,
     ) -> None:
+        #target_marker
         """Plot combined visualization for both original and masked data"""
         # Set memory-efficient backend
         plt.switch_backend("Agg")
@@ -233,7 +234,7 @@ class BoxPlotter:
                                 vmin = config.get("vmin", None)
                                 vmax = config.get("vmax", None)
 
-                            im = ax.imshow(
+                                im = ax.imshow(
                                 data,
                                 cmap=config["cmap"],
                                 interpolation="nearest",
@@ -299,6 +300,155 @@ class BoxPlotter:
 
                 if i % 5 == 0:
                     gc.collect()
+
+    def _plot_single_visualization(self, _inputs: Dict[int, np.ndarray], 
+                                         y_test: np.ndarray,
+                                        input_name: str) -> None:
+        """
+        Plot single heatmap either law input feature or feature attribution.
+        """
+        #target_marker
+        # Set memory-efficient backend
+        plt.switch_backend("Agg")
+
+        # Helper function to safely transpose arrays
+        def safe_transpose(arr, axes=(0, 2, 1)):
+            if arr is None:
+                return None
+            if arr.ndim == 3:  # Only transpose 3D arrays
+                return np.transpose(arr, axes)
+            return arr
+
+        # Safely transpose all arrays
+        importances = {cv: safe_transpose(_inputs[cv]) for cv in _inputs}
+
+        # Set up fonts
+        font_path = "scripts/Times New Roman.ttf"
+        TITLE_SIZE = 40
+        SUBTITLE_SIZE = 24
+        LABEL_SIZE = 26
+
+        times_new_roman_title = FontProperties(fname=font_path, size=TITLE_SIZE)
+        times_new_roman_subtitle = FontProperties(fname=font_path, size=SUBTITLE_SIZE)
+        times_new_roman_label = FontProperties(fname=font_path, size=LABEL_SIZE)
+
+        plt.rcParams["figure.max_open_warning"] = False
+
+        base_path = pathlib.Path(str(self.plot_path))  # Convert to Path object
+        for cv, importance_unaggregated in importances.items():
+            for i in range(self.num_to_plot):
+                try:
+                    # Get label value
+                    label_val = float(y_test[i])
+
+                    fig, ax = plt.subplots(figsize=(15, 14))
+
+                    if input_name=='Original_Input':
+                        title_name = 'Input'
+                    elif input_name.endswith('TimeXPP'):
+                        title_name = 'TimeX++'
+                    elif input_name.endswith('zero'):
+                        title_name = input_name.split('_')[0]
+                    else:
+                        title_name = input_name
+                    title_text = title_name
+                    fig.suptitle(title_text, fontproperties=times_new_roman_title, x=0.40, y=0.95)
+
+                    # Function to add calibrated indices with Times New Roman font
+                    def add_calibrated_indices(ax, data):
+                        num_rows, num_cols = data.shape
+                        ax.set_yticks(range(num_rows))
+                        ax.set_yticklabels(
+                            range(num_rows),
+                            fontproperties=times_new_roman_label,
+                            fontsize=20,
+                        )
+                        ax.set_xticks(range(num_cols))
+                        ax.set_xticklabels(
+                            range(num_cols),
+                            fontproperties=times_new_roman_label,
+                            fontsize=20,
+                            # rotation=90,
+                        )
+                        ax.tick_params(axis="both", which="major", length=0)
+
+                    data = importance_unaggregated[i].cpu().numpy() \
+                           if torch.is_tensor(importance_unaggregated[i]) \
+                           else importance_unaggregated[i]
+                    data = np.asarray(data, dtype=np.float32)
+                    _cmap = "RdBu_r"
+
+                    abs_max = float(np.max(np.abs(data)))
+                    if input_name != "Original_Input":
+                        abs_max = float(np.max(np.abs(data)))
+                        vmin = -abs_max
+                        vmax = abs_max
+
+                        im = ax.imshow(
+                            data,
+                            cmap=_cmap,
+                            interpolation='nearest',
+                            aspect='auto',
+                            vmin=vmin,
+                            vmax=vmax,
+                        )
+                    else:
+                        im = ax.imshow(
+                            data,
+                            cmap=_cmap,
+                            interpolation='nearest',
+                            aspect='auto',
+                            vmin=-3,
+                            vmax=3,
+                        )
+
+                    add_calibrated_indices(ax, data)
+
+                    num_rows, num_cols = data.shape
+                    ax.set_xticks(np.arange(-0.5, num_cols, 1), minor=True)
+                    ax.set_yticks(np.arange(-0.5, num_rows, 1), minor=True)
+                    ax.grid(
+                        which='minor',
+                        color='gray',
+                        linestyle='-',
+                        linewidth=0.5,
+                        alpha=0.3,
+                    )
+
+                    cbar = plt.colorbar(im, ax=ax)
+                    cbar.ax.tick_params(labelsize=LABEL_SIZE)
+                    for label in cbar.ax.get_yticklabels():
+                        label.set_fontproperties(times_new_roman_label)
+
+                    for spine in ax.spines.values():
+                        spine.set_visible(True)
+                        spine.set_linewidth(1.5)
+
+                    plt.tight_layout(rect=[0, 0, 1, 0.95])
+
+                    save_dir = (
+                        base_path
+                        / input_name
+                    )
+                    save_dir.mkdir(parents=True, exist_ok=True)
+                    save_path = save_dir / f"sample_{i}.png"
+
+                    logging.info(f"Saving plot to: {save_path}")
+
+                    plt.savefig(
+                        str(save_path),
+                        bbox_inches="tight",
+                        dpi=200,
+                    )
+                except Exception as e:
+                    print(f"Error plotting sample {i}: {str(e)}")
+                    traceback.print_exc()
+
+                finally:
+                    plt.close("all")
+                if i%5 == 0:
+                    gc.collect()
+                            
 
     def plot_importances(
         self, importances: Dict[int, np.ndarray], aggregate_method: str

@@ -1128,13 +1128,40 @@ class ExplanationRunner:
         plotter = BoxPlotter(
             dataset=self.dataset,
             plot_path=plot_path,
-            num_to_plot=min(20, len(x_test)),  # Limit to 20 samples or dataset size
+            num_to_plot=min(300, len(x_test)),  # Limit to 20 samples or dataset size
             explainer_name=self.get_explainer_name()
         )
         
         orig_preds = {0: self.run_inference(self.dataset.test_loader).flatten()}
+
+        plotter._plot_single_visualization(
+            _inputs={0: x_test},
+            y_test=y_test,
+            input_name="Original_Input",
+        )
+
+        for mask_name, mask_data in self.masked_data.items():
+            self.log.info(f"Visualizing for mask method: {mask_name}")
+            for mode in ["drop"]:
+                if mode not in mask_data:
+                    self.log.warning(f"Mode {mode} not found in mask_data for {mask_name}")
+                    continue
+                
+                mode_data = mask_data[mode]
+                # Check if we have the necessary data
+                if not all(k in mode_data for k in ["new_xs", "new_masks", "importance_masks", "new_preds"]):
+                    self.log.warning(f"Missing required data for {mode} visualization in {mask_name}")
+                    continue
+
+                # Plot combined visualization
+                plotter._plot_single_visualization(
+                    _inputs={0: self.importances[0]},  # Use first CV's importances
+                    y_test=y_test,
+                    input_name=self.get_explainer_name(),
+                )
         
         # For each masker, visualize the results
+        """
         for mask_name, mask_data in self.masked_data.items():
             self.log.info(f"Visualizing for mask method: {mask_name}")
             
@@ -1214,6 +1241,7 @@ class ExplanationRunner:
                 )
                 
                 self.log.info(f"Completed visualization for {mask_name} - {mode}")
+        """
         
         self.log.info("Visualization completed.")
 
