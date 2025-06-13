@@ -369,9 +369,13 @@ def get_args():
     parser.add_argument("--min_seg_len", type=int, default=10, help="min segments lengt")
 
     # SWING
-    parser.add_argument("--swing_baseline", type=str, default="carry_forward", help="swing baseline") # zero, carry_forward
+    parser.add_argument("--swing_overall_path", type=str, default="dual", help="swing overall path") # near, far, dual
     parser.add_argument("--swing_path", type=str, default="dual", help="swing path") # linear, old, new, dual
+    parser.add_argument("--swing_baseline", type=str, default="carry_forward", help="swing baseline") # zero, carry_forward
     parser.add_argument("--swing_n_samples", type=int, default=50, help="Number of points") # 10, 20, 50, 100
     parser.add_argument("--swing_td", type=int, default=1, help="Number of time steps") # 1, 5, 10
 
+    # check OOD
+    parser.add_argument("--ood", action="store_true", help="Run OOD check")
+    parser.add_argument("--trainood", action="store_true", help="Run OOD training")
     return parser.parse_args()

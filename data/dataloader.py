@@ -555,7 +555,7 @@ class Mimic3o(DeltaXAIDataset):
             self.train_loaders = self.valid_loaders = [self.test_loader] * self.num_cv()
 
         else:
-            test_pkl_cache_path = os.path.join(self.data_path, f"test_data_cache_{self.num_max_samples}.pkl")
+            test_pkl_cache_path = os.path.join(self.data_path, f"test_data_cache_{self.num_max_samples}_{self.num_test_timesteps}.pkl")
             test_pkl_path = os.path.join(self.data_path, "test.pkl")
             if os.path.exists(test_pkl_cache_path):
                 with open(test_pkl_cache_path, 'rb') as f:
@@ -645,7 +645,7 @@ class Mimic3o(DeltaXAIDataset):
             )
 
             # Determine what loaders we need based on explainer types and existing generators
-            need_train_loader = self.args.get("train", False) or self.args.get("traingen", False)
+            need_train_loader = self.args.get("train", False) or self.args.get("traingen", False) or self.args.get("trainood", False)
             need_valid_loader = need_train_loader
             
             # Check for different explainer types

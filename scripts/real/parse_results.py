@@ -48,8 +48,9 @@ def parse_results(file_info_list: List[Tuple[str, str, str, str, str]]) -> pd.Da
         'TIMING_zero': 'TIMING',
         'SWING_zero': 'SWING',
         # 'FO': 'fo',
-        # 'AFO': 'afo',
+        'AFO_zero': 'AFO',
         # 'FIT': 'fit',
+        'WinIT': 'WinIT',
         # 'WINIT': 'winit',
         # 'DELTASHAP': 'deltashap'
     }
@@ -104,7 +105,9 @@ def generate_model_data_summaries(results_df, modeltype_list, data_list, explain
         "ContraLSP": "ContraLSP",
         "TimeXPP": "TimeXPP",
         "TIMING": "TIMING",
-        "SWING": "SWING"
+        "SWING": "SWING",
+        "WinIT": "WinIT",
+        "AFO": "AFO",
     }
     
     # Define metrics
@@ -151,11 +154,11 @@ def generate_model_data_summaries(results_df, modeltype_list, data_list, explain
                         if metric in explainer_data.columns and metric not in ["elapsed_time", "avg_masked_count"]:
                             mean_val = explainer_data[metric].mean()
                             se_val = explainer_data[metric].std(ddof=1) / (len(explainer_data) ** 0.5) if len(explainer_data) > 0 else 0
-                            row[metric] = f"{mean_val:.2f}±{se_val:.2f}"
+                            row[metric] = f"{mean_val*1000:.2f}±{se_val*1000:.2f}"
                         elif metric in explainer_data.columns and metric in ["elapsed_time", "avg_masked_count"]:
                             mean_val = explainer_data[metric].mean()
                             se_val = explainer_data[metric].std(ddof=1) / (len(explainer_data) ** 0.5) if len(explainer_data) > 0 else 0
-                            row[metric] = f"{mean_val:.2f}±{se_val:.2f}"
+                            row[metric] = f"{mean_val*1000:.2f}±{se_val*1000:.2f}"
                         else:
                             row[metric] = "N/A"
                 else:
@@ -183,9 +186,9 @@ def generate_model_data_summaries(results_df, modeltype_list, data_list, explain
 def main():
     # Define parameters
     data_list = ["activityo"]
-    modeltype_list = ["LSTM", "Transformer", "CNN"]
+    modeltype_list = ["LSTM"]
     # explainer_list = ["deltashap", "ig", "deeplift", "fo", "afo", "fit", "winit", "lime", "kernelshap", "shap"]
-    explainer_list = ["DeepLIFT", "IG", "ContraLSP", "TIMING", "SWING"]
+    explainer_list = ["AFO", "WinIT", "DeepLIFT", "IG", "ContraLSP", "TimeXPP", "TIMING", "SWING"]
     seed_list = ["0", "1", "2", "3", "4"]
     base_path = "./output"
     

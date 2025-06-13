@@ -11,8 +11,9 @@ class SWING(BaseExplainer):
         self.path_explainer = MultiPathIG(self.config)
         self.path_explainer.base_model = self.base_model
 
+        self.swing_overall_path = self.config.additional_args['swing_overall_path'] # overall path
         self.swing_baseline = self.config.additional_args['swing_baseline']
-        self.swing_path = self.config.additional_args['swing_path']
+        self.swing_path = self.config.additional_args['swing_path'] # intermediate path
         self.swing_n_samples = self.config.additional_args['swing_n_samples']
         self.swing_td = self.config.additional_args['swing_td']
 
@@ -45,6 +46,7 @@ class SWING(BaseExplainer):
             second_intermediate_path = None
 
         predictions = self.base_model.predict(features, attention_mask)
+        import pdb; pdb.set_trace()
         target_classes = predictions.argmax(dim=1)
 
         current_attribution = self.path_explainer.attribute(
@@ -77,8 +79,17 @@ class SWING(BaseExplainer):
         )
 
         score = torch.zeros_like(features)
-        score[:, -self.base_model.window_size:, :] += (current_attribution + current_attribution2) / 2
-        score[:, -self.base_model.window_size - self.base_model.td:-self.base_model.td, :] -= (previous_attribution + previous_attribution2) / 2
+        if self.swing_overall_path == "near":
+            score[:, -self.base_model.window_size:, :] += current_attribution2
+            score[:, -self.base_model.window_size - self.base_model.td:-self.base_model.td, :] -= previous_attribution2
+        elif self.swing_overall_path == "far":
+            score[:, -self.base_model.window_size:, :] += current_attribution
+            score[:, -self.base_model.window_size - self.base_model.td:-self.base_model.td, :] -= previous_attribution
+        else:
+            score[:, -self.base_model.window_size:, :] += (current_attribution + current_attribution2) / 2
+            score[:, -self.base_model.window_size - self.base_model.td:-self.base_model.td, :] -= (previous_attribution + previous_attribution2) / 2
+
+        import pdb; pdb.set_trace()
 
         self.cleanup_attribution()
         return score

@@ -16,6 +16,8 @@ import pandas as pd
 from scipy.stats import rankdata
 from sklearn import metrics
 import torch
+from sklearn.ensemble import IsolationForest
+import pickle
 
 torch.set_printoptions(linewidth=250)
 torch.cuda.reset_peak_memory_stats("cuda")
@@ -543,6 +545,7 @@ class ExplanationRunner:
                 )
             elif explainer_name == "SWING":
                 config.additional_args = {
+                    "swing_overall_path": args['swing_overall_path'],
                     "swing_baseline": args['swing_baseline'],
                     "swing_path": args['swing_path'],
                     "swing_n_samples": args['swing_n_samples'],
@@ -1001,6 +1004,7 @@ class ExplanationRunner:
 
             # Build and populate DataFrame
             df = pd.DataFrame(index=self.dataset.cv_to_use(), columns=metric_cols, dtype=float)
+            
             for cv in df.index:
                 df.at[cv, "Prediction Difference"] = cum_d[-1]
                 df.at[cv, "Area Under Prediction Difference"] = area_d
@@ -1016,6 +1020,325 @@ class ExplanationRunner:
                 df.at[cv, "Correlation Coefficient in Top Importances"] = cc_drop
                 df.at[cv, "Correlation Coefficient in Bottom Importances"] = cc_pres
 
+                df.at[cv, "Avg. Mask Count"] = avg_mask
+
+            dfs[masker.get_name()] = df
+            self.masked_data[masker.get_name()] = last_info
+
+        result = pd.concat(dfs, axis=0)
+        result.index.name = "mask method"
+        return result
+    
+    def evaluate_performance_drop_ood(
+        self,
+        maskers: List[Masker],
+    ) -> pd.DataFrame:
+        # 1) Load test arrays once
+        testset = list(self.dataset.test_loader.dataset)
+        x_test = torch.stack([it[0] for it in testset]).cpu().numpy()
+        mask_test = torch.stack([it[1] for it in testset]).cpu().numpy()
+        pid_test = torch.stack([it[2] for it in testset]).cpu().numpy()
+        interval_test = torch.stack([it[3] for it in testset]).cpu().numpy()
+        y_test = torch.stack([it[4] for it in testset]).cpu().numpy()
+
+        # 2) Original predictions
+        orig_pred = self.run_inference(self.dataset.test_loader)
+
+        dfs = {}
+        self.masked_data = {}
+        bs = self.dataset.test_loader.batch_size
+
+        metric_cols = [
+            "OOD score",
+            "Prediction Difference",
+            "Correlation Coefficient in All Importances",
+            "Avg. Mask Count",
+        ]
+
+        B, T, F = x_test.shape
+        
+        from models.ae_lstm import TimeSeriesAutoencoder
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+        seq_len    = self.dataset.num_timesteps
+        in_dim     = self.dataset.feature_size
+        patch_size = 50
+        embed_dim  = 64
+        lr         = 1e-3
+        n_epochs   = 10
+        
+        ae = TimeSeriesAutoencoder(
+            seq_len=seq_len,
+            in_dim=in_dim,
+            patch_size=patch_size,
+            embed_dim=embed_dim,
+            encoder_depth=3,
+            decoder_depth=2,
+            num_heads=1,
+        ).to(device)
+        
+        ae.load_state_dict(torch.load(self.args['ckpt_save_path'], map_location=device))
+        ae.eval()
+
+        for masker in maskers:
+            self.log.info(f"Evaluating mask={masker.get_name()}")
+            total = masker.top_points if masker.use_top_points else int(np.ceil(masker.top_ratio * T * F))
+
+            # helper to run inference on masked arrays
+            def infer(xx, mm):
+                ds = TensorDataset(
+                    torch.from_numpy(xx),
+                    torch.from_numpy(mm),
+                    torch.from_numpy(pid_test),
+                    torch.from_numpy(interval_test),
+                    torch.from_numpy(y_test),
+                )
+                loader = DataLoader(ds, batch_size=bs, shuffle=False)
+                preds = self.run_inference(loader)
+                del loader, ds
+                return preds
+
+            # Precompute for correlation
+            cv0 = self.dataset.cv_to_use()[0]
+            imp0 = self.importances[cv0]
+            B, T, F = imp0.shape
+            
+            # For top importances (drop metrics)
+            flat0_abs = np.abs(imp0).reshape(B, -1)
+            sorted_desc = np.sort(flat0_abs, axis=1)[:, ::-1]
+            
+            # For bottom importances (preservation metrics)
+            # Use raw importances without abs() to ensure we have variation
+            flat0_raw = imp0.reshape(B, -1)
+            # Only consider observed points (mask > 0)
+            observed_mask = mask_test.reshape(B, -1) > 0
+            flat0_observed = np.where(observed_mask, flat0_raw, np.nan)
+            
+            # Sort by absolute value but keep original sign
+            abs_indices = np.argsort(np.abs(flat0_observed), axis=1)
+            sorted_asc = np.take_along_axis(flat0_observed, abs_indices, axis=1)
+            
+            # Replace NaNs with zeros for the correlation calculation
+            sorted_asc = np.nan_to_num(sorted_asc)
+
+            # Precompute mask rankings for both top and bottom
+            masker.precompute_rankings(
+                self.importances,
+                x_test,
+                mask_test,
+                pid_test,
+                interval_test,
+                select_top=True,
+            )
+            masker.precompute_rankings(
+                self.importances,
+                x_test,
+                mask_test,
+                pid_test,
+                interval_test,
+                select_top=False,
+            )
+            
+            # Initialize fully masked data for preservation metrics
+            masker.select_top = False
+            original_top_points = masker.top_points
+            
+            # For macro-level preservation, we need to ensure we're starting with all features masked
+            # Save original state
+            original_select_top = masker.select_top
+            
+            # Set to mask all features (for preservation metrics)
+            masker.select_top = False  # Select bottom features (which means mask all when top_points=0)
+            masker.top_points = 0      # Start with all masked
+            
+            # Get fully masked predictions for instance-level
+            xs_fully_masked, ms_fully_masked, _ = masker.mask(x_test, mask_test, self.importances)
+            fully_masked_pred = infer(xs_fully_masked[0], ms_fully_masked[0])
+            
+            # Get fully masked predictions for macro-level
+            xs_macro_fully_masked, ms_macro_fully_masked, _ = masker.macro_mask(x_test, mask_test, self.importances, pid_test, interval_test)
+            macro_fully_masked_pred = infer(xs_macro_fully_masked[0], ms_macro_fully_masked[0])
+            
+            # Restore original settings
+            masker.top_points = original_top_points
+            masker.select_top = original_select_top
+
+            # Log the initial state
+            self.log.info(f"Initial fully masked prediction mean: {fully_masked_pred.mean()}")
+            self.log.info(f"Initial macro fully masked prediction mean: {macro_fully_masked_pred.mean()}")
+            self.log.info(f"Original prediction mean: {orig_pred.mean()}")
+
+            # Initialize tracking variables
+            prev_drop, prev_mdrop = orig_pred.copy(), orig_pred.copy()
+            prev_pres, prev_mpres = fully_masked_pred.copy(), macro_fully_masked_pred.copy()
+            
+            # Make sure the macro masking is working correctly for preservation
+            self.log.info(f"Fully masked vs original diff: {np.abs(fully_masked_pred - orig_pred).mean()}")
+            self.log.info(f"Macro fully masked vs original diff: {np.abs(macro_fully_masked_pred - orig_pred).mean()}")
+
+            drop_means, pres_means = [], []
+            mdrop_means, mpres_means = [], []
+            per_drop, per_pres = [], []
+            per_mdrop, per_mpres = [], []
+            removed_vals, preserved_vals = [], []
+
+            last_info = {
+                "drop": {},
+                "preserve": {},
+                "macro_drop": {},
+                "macro_preserve": {},
+            }
+
+            # Use consistent top_points for all iterations by saving the value
+            masker.top_points = total
+            if not masker.use_top_points:
+                masker.use_top_points = True
+
+            for i in range(total):
+                masker.top_points = i + 1
+
+                # instance-level drop
+                masker.select_top = True
+                xs_d, ms_d, im_d = masker.mask(x_test, mask_test, self.importances)
+                x_all = xs_d[0][:, -self.dataset.num_timesteps:]
+                mask_all = im_d[0][:, -self.dataset.num_timesteps:]
+                x_all = torch.tensor(x_all, device=device)
+                mask_all = torch.tensor(mask_all, device=device)
+                batch_size = self.dataset.test_loader.batch_size
+                
+                total_loss = 0.0
+                total_samples = 0
+
+                with torch.no_grad():
+                    for start in range(0, x_all.size(0), batch_size):
+                        end = start + batch_size
+                        batch = x_all[start:end]
+                        # print("mask")
+                        # print(mask_all[start:end][1])
+                        # print("orig")
+                        # print(batch[1])
+                        loss = ae(batch, mask_all[start:end])
+                        bs = batch.size(0)
+                        total_loss += loss.item() * bs
+                        total_samples += bs
+                        
+                overall_mean_loss = total_loss / total_samples
+                self.log.info(f"Overall mean loss ({i + 1}): {overall_mean_loss:.6f}")
+                
+                pd_d = infer(xs_d[0], ms_d[0])
+                
+                if self.dataset.num_classes < 2:
+                    dd = np.abs(prev_drop.flatten() - pd_d.flatten())
+                else:
+                    dd = np.mean(np.abs(prev_drop - pd_d), axis=1) # L1 Loss
+                    # dd = np.sum(np.abs(prev_drop - pd_d), axis=1) # Sum of Loss
+                drop_means.append(dd.mean())
+                per_drop.append(dd)
+                removed_vals.append(sorted_desc[:, i])
+                prev_drop = pd_d
+
+                # macro-level drop
+                xs_md, ms_md, im_md = masker.macro_mask(
+                    x_test, mask_test, self.importances, pid_test, interval_test
+                )
+                pd_md = infer(xs_md[0], ms_md[0])
+                if self.dataset.num_classes < 2:
+                    dm = np.abs(prev_mdrop.flatten() - pd_md.flatten())
+                else:
+                    dm = np.mean(np.abs(prev_mdrop - pd_md), axis=1)
+                    # dm = np.sum(np.abs(prev_mdrop - pd_md), axis=1)
+                mdrop_means.append(dm.mean())
+                per_mdrop.append(dm)
+                prev_mdrop = pd_md
+
+                if i == total - 1:
+                    last_info["drop"] = {
+                        "new_xs": xs_d,
+                        "new_masks": ms_d,
+                        "importance_masks": im_d,
+                        "new_preds": pd_d,
+                    }
+                    last_info["macro_drop"] = {
+                        "new_xs": xs_md,
+                        "new_masks": ms_md,
+                        "importance_masks": im_md,
+                        "new_preds": pd_md,
+                    }
+
+                # instance-level preserve
+                masker.select_top = False
+                xs_p, ms_p, im_p = masker.mask(x_test, mask_test, self.importances)
+                pd_p = infer(xs_p[0], ms_p[0])
+                if self.dataset.num_classes < 2:
+                    dp = np.abs(prev_pres.flatten() - pd_p.flatten())
+                else:
+                    dp = np.mean(np.abs(prev_pres - pd_p), axis=1)
+                    # dp = np.sum(np.abs(prev_pres - pd_p), axis=1)
+                pres_means.append(dp.mean())
+                per_pres.append(dp)
+                # print(f"{sorted_asc[:, i]=}")
+                preserved_vals.append(sorted_asc[:, i])
+                prev_pres = pd_p
+
+                # macro-level preserve
+                xs_mp, ms_mp, im_mp = masker.macro_mask(
+                    x_test, mask_test, self.importances, pid_test, interval_test
+                )
+                pd_mp = infer(xs_mp[0], ms_mp[0])
+                if self.dataset.num_classes < 2:
+                    dmp = np.abs(prev_mpres.flatten() - pd_mp.flatten())
+                else:
+                    dmp = np.mean(np.abs(prev_mpres - pd_mp), axis=1)
+                    # dmp = np.sum(np.abs(prev_mpres - pd_mp), axis=1)
+                mpres_means.append(dmp.mean())
+                per_mpres.append(dmp)
+                prev_mpres = pd_mp
+
+                if i == total - 1:
+                    last_info["preserve"] = {
+                        "new_xs": xs_p,
+                        "new_masks": ms_p,
+                        "importance_masks": im_p,
+                        "new_preds": pd_p,
+                    }
+                    last_info["macro_preserve"] = {
+                        "new_xs": xs_mp,
+                        "new_masks": ms_mp,
+                        "importance_masks": im_mp,
+                        "new_preds": pd_mp,
+                    }
+
+            # flatten for correlation and cumulative
+            drop_vec = np.concatenate(per_drop)
+            pres_vec = np.concatenate(per_pres)
+            all_vec = np.concatenate([drop_vec, pres_vec])
+
+            remove_imp = np.concatenate(removed_vals)
+            preserve_imp = np.concatenate(preserved_vals)
+            all_imp = np.concatenate([remove_imp, preserve_imp])
+
+            cc = np.corrcoef(all_imp, all_vec)[0, 1]
+            cc_drop = np.corrcoef(remove_imp, drop_vec)[0, 1]
+            cc_pres = np.corrcoef(preserve_imp, pres_vec)[0, 1]
+
+            cum_d = np.cumsum(drop_means)
+            cum_p = np.cumsum(pres_means)
+            cum_md = np.cumsum(mdrop_means)
+            cum_mp = np.cumsum(mpres_means)
+            area_d = np.trapz(cum_d) / total
+            area_p = np.trapz(cum_p) / total
+            area_md = np.trapz(cum_md) / total
+            area_mp = np.trapz(cum_mp) / total
+
+            avg_mask = masker.all_masked_count[cv0].sum() / len(x_test)
+            
+            # Build and populate DataFrame
+            df = pd.DataFrame(index=self.dataset.cv_to_use(), columns=metric_cols, dtype=float)
+            
+            for cv in df.index:
+                df.at[cv, "OOD score"] = overall_mean_loss
+                df.at[cv, "Prediction Difference"] = cum_d[-1]
+                df.at[cv, "Correlation Coefficient in All Importances"] = cc
                 df.at[cv, "Avg. Mask Count"] = avg_mask
 
             dfs[masker.get_name()] = df
@@ -1260,6 +1583,116 @@ class ExplanationRunner:
                 self.log.info(f"Completed visualization for {mask_name} - {mode}")
         
         self.log.info("Visualization completed.")
+        
+    def backward_fill(self, x, nan=0):        
+        mask_all_zero = (x == 0).all(dim=(1, 2))  # (B,)
+
+        zero_indices = torch.nonzero(mask_all_zero, as_tuple=True)[0]
+
+        zero_samples = x[mask_all_zero]
+        print(len(zero_samples))
+        print(x.shape)
+        
+            
+        B, T, F = x.shape
+        print(x[0])
+        
+        nz = x != 0
+
+        nz_t = nz.permute(0, 2, 1)              # (B, F, T)
+        first_idx = nz_t.float().argmax(dim=2)  # (B, F)
+
+        x_t = x.permute(0, 2, 1)                # (B, F, T)
+        first_val = torch.gather(
+            x_t, 2, first_idx.unsqueeze(2)
+        ).squeeze(2)                           # (B, F)
+
+        cum_nz = nz.cumsum(dim=1)              # (B, T, F)
+        lead_mask = cum_nz == 0                # (B, T, F)
+        print(first_val[0])
+        fill_vals = first_val.unsqueeze(1).expand(B, T, F)
+        out = x.clone()
+        out = torch.where(lead_mask, fill_vals, out)
+        
+        print(out[0])
+        raise RuntimeError
+
+        return out
+    
+    def train_ood(self):
+        from tqdm import tqdm
+        for cv in self.dataset.cv_to_use():
+            train_loader = self.dataset.train_loaders[cv]
+            valid_loader = self.dataset.valid_loaders[cv]
+            
+            # from models.mae import MaskedAutoencoderTimeSeries
+            from models.ae_lstm import TimeSeriesAutoencoder
+            device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+            seq_len    = self.dataset.num_timesteps
+            in_dim     = self.dataset.feature_size
+            patch_size = 50
+            embed_dim  = 64
+            lr         = 1e-3
+            n_epochs   = 50
+            
+            model = TimeSeriesAutoencoder(
+                seq_len=seq_len,
+                in_dim=in_dim,
+                patch_size=patch_size,
+                embed_dim=embed_dim,
+                encoder_depth=3,
+                decoder_depth=2,
+                num_heads=1,
+                # mask_ratio=0.6
+            ).to(device)
+            optimizer = torch.optim.Adam(model.parameters(), lr=lr)
+
+            best_val_loss = float('inf')
+            ckpt_path     = self.args['ckpt_save_path']
+
+            for epoch in range(1, n_epochs+1):
+                # --- Training ---
+                model.train()
+                total_train_loss = 0.0
+
+                for batch in tqdm(train_loader):
+                    x = batch[0]
+                    x = x.to(device)
+
+                    optimizer.zero_grad()
+                    loss = model(x)
+                    loss.backward()
+                    optimizer.step()
+
+                    total_train_loss += loss.item() * x.size(0)
+
+                avg_train_loss = total_train_loss / len(train_loader.dataset)
+
+                # --- Validation ---
+                model.eval()
+                total_val_loss = 0.0
+                with torch.no_grad():
+                    for batch in tqdm(valid_loader):
+                        x = batch[0]
+                        x = x.to(device)
+
+                        loss = model(x)
+                        total_val_loss += loss.item() * x.size(0)
+
+                avg_val_loss = total_val_loss / len(valid_loader.dataset)
+
+                print(f"[Epoch {epoch}/{n_epochs}] "
+                    f"Train Loss: {avg_train_loss:.6f}  "
+                    f"Val Loss:   {avg_val_loss:.6f}")
+
+                # --- Save best model ---
+                if avg_val_loss < best_val_loss:
+                    best_val_loss = avg_val_loss
+                    torch.save(model.state_dict(), ckpt_path)
+                    print(f"Best model saved (val_loss: {best_val_loss:.6f})")
+                    
+        raise RuntimeError
 
 
 def display_compact_dataframe(df, max_rows=20, max_colwidth=50, col_truncate=50):
@@ -1306,6 +1739,8 @@ if __name__ == "__main__":
     eval_explain = parser.eval
     train_models = parser.train
     train_gen = parser.traingen
+    train_ood = parser.trainood
+    ood = parser.ood
     result_file = parser.resultfile
     explainer_seed = parser.explainerseed
     device = parser.device
@@ -1339,6 +1774,9 @@ if __name__ == "__main__":
         runner.train_model(**model_train_args, use_all_times=use_all_times)
     else:
         runner.load_model(use_all_times)
+        
+    if train_ood:
+        runner.train_ood()
 
     if train_gen:
         generators_to_train = params.generators_to_train
@@ -1386,6 +1824,9 @@ if __name__ == "__main__":
                 runner.load_importance()
             if isinstance(dataset, SimulatedData):
                 df = runner.evaluate_simulated_importance(parser["aggregate"])
+            elif ood:
+                maskers = params.get_maskers(next(iter(runner.explainers.values())))
+                df = runner.evaluate_performance_drop_ood(maskers)
             else:
                 maskers = params.get_maskers(next(iter(runner.explainers.values())))
                 df = runner.evaluate_performance_drop(maskers)

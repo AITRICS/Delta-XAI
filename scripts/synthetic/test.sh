@@ -17,7 +17,8 @@ run_main_table() {
     # explainer_list="FIT WinIT"
     # explainer_list="IG"
     # explainer_list="SWING TIMING DeepLIFT IG ContraLSP"
-    explainer_list="SWING TIMING DeepLIFT IG ContraLSP TimeXPP"
+    explainer_list="SWING TIMING DeepLIFT IG ContraLSP TimeXPP AFO WinIT"
+    # explainer_list="AFO WinIT"
     # explainer_list="IG"
     # evaluation
     num_samples_per_instance=5

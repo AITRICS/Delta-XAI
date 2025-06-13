@@ -228,7 +228,7 @@ class Masker:
                 t_indices = (topk // F) 
                 f_indices = (topk % F)
                 drop[b_indices, t_indices, f_indices] = True
-
+                
             # Apply mask
             new_m[:] = mask
             new_m[drop] = 0
@@ -250,7 +250,7 @@ class Masker:
 
             elif self.substitution == "mean":
                 new_x[:] = x
-                mexp = means[:, None, :]
+                mexp = np.repeat(means[:, None, :], repeats=new_x.shape[1], axis=1)
                 new_x[drop] = mexp[drop]
 
             else:
@@ -407,7 +407,7 @@ class Masker:
 
             elif self.substitution == "mean":
                 new_x[:] = x
-                mexp = means[:, None, :]
+                mexp = np.repeat(means[:, None, :], repeats=new_x.shape[1], axis=1)
                 new_x[drop] = mexp[drop]
 
             else:

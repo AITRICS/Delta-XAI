@@ -572,7 +572,8 @@ class FeatureGenerator(BaseFeatureGenerator):
             The training results for the generator.
         """
         # Specify which features to train (only 25, 26, 27)
-        feature_indices = [34]
+        # feature_indices = [0, 1, 2]
+        feature_indices = list(range(self.feature_size))
         
         # Initialize arrays for all features, but we'll only fill the specified indices
         train_loss_trends = np.zeros((self.feature_size, num_epochs + 1))
