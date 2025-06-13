@@ -36,11 +36,9 @@ runner.clean_up(
 	clean_importance=True, clean_explainer=True, clean_model=True
 )
 runner.get_explainers(
-	args, 'SWING', explainer_dict=explainer_dict
+	args, 'SWING'
 )
 runner.set_model_for_explainer(set_eval=True)
-
-runner.load_generators()
 runner.run_attributes()
 
 importances = runner.importances
