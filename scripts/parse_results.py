@@ -199,7 +199,7 @@ def generate_model_data_summaries(results_df, modeltype_list, data_list, explain
             summary_df = summary_df[["Name"] + metrics_config]
             
             # Save summary
-            filename = f"{modeltype}_{dataset}_summary.csv"
+            filename = f"{modeltype}_{dataset}_summary_timex.csv"
             summary_df.to_csv(filename, index=False)
             print(f"Saved summary to {filename}")
 
@@ -213,13 +213,14 @@ def main():
     #explainer_list = ["lime", "shap", "kernelshap","ig", "deeplift", "fo", "afo", "fit", "winit", "deltashap"]
     #explainer_list = ['LIME', 'GradSHAP', 'IG', 'DeepLIFT', 'FO', 'AFO', 'FIT', 'WinIT', 'Dynamask', 'Extrmask', 'ContraLSP', 'TimeX', 'TimeXPP', 'TIMING', 'SWING']
     #explainer_list = ['IG', 'DeepLIFT', 'ContraLSP', 'TimeXPP', 'TIMING', 'SWING', 'AFO', 'WinIT']
-    explainer_list = ['AFO', 'WinIT']
+    #explainer_list = ['IG', 'DeepLIFT', 'AFO', 'WinIT', 'TIMING', 'SWING']
+    explainer_list = ['TimeX']
     seed_list = ["0", "1", "2", "3", "4"]
     base_path = "../output"
     
     try:
         print(f"Finding result files in {base_path}...")
-        file_info_list = find_result_files(base_path, data_list, modeltype_list, explainer_list, seed_list, '5', '24', '50', '0.01')
+        file_info_list = find_result_files(base_path, data_list, modeltype_list, explainer_list, seed_list, '5', '1', '50', '0.01')
         
         if not file_info_list:
             print("No result files found. Check the paths and file naming pattern.")

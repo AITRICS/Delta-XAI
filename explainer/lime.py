@@ -9,7 +9,7 @@ class LIME(BaseExplainer):
     def _initialize_explainer(self) -> None:
         self.explainer = Lime(
             forward_func=lambda *args, **kwargs: self.base_model.predict(*args, **kwargs).unsqueeze(-1),
-            interpretable_model=SkLearnLinearModel("linear_model.Ridge", alpha=1.0),
+            interpretable_model=SkLearnLinearModel("linear_model.Ridge", alpha=0.01),
         )
 
     def attribute(self, input) -> torch.Tensor:

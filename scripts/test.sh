@@ -14,12 +14,12 @@ run_main_table() {
     # explainer
     # explainer_list="LIME GradSHAP IG DeepLIFT FO AFO FIT WinIT"
     # explainer_list="Dynamask Extrmask ContraLSP TimeX TimeXPP TIMING SWING"
-    explainer_list="IG WinIT"
-    # explainer_list="AFO TIMING SWING"
+    # explainer_list="TimeXPP TIMING SWING"
+    # explainer_list="AFO"
     # explainer_list="TimeX TimeXPP"
-    # explainer_list="TimeXPP"
-    # explainer_list="SWING IG DeepLIFT TIMING ContraLSP"
-    # explainer_list="SWING"
+    # explainer_list="TimeX"
+    explainer_list="LIME"
+    # explainer_list="WinIT"
 
     # evaluation
     num_samples_per_instance=5
@@ -31,7 +31,7 @@ run_main_table() {
     seed_list="0"
 
     # run
-    num_max_jobs=4
+    num_max_jobs=5
     i=0
 
     for seed in ${seed_list}; do
@@ -46,7 +46,7 @@ run_main_table() {
                         --eval \
                         --cv ${cv} \
                         --data ${data} \
-                        --testbs 50 \
+                        --testbs 100 \
                         --explainerseed ${seed} \
                         --datapath ${datapath} \
                         --modeltype ${modeltype} \
@@ -59,9 +59,9 @@ run_main_table() {
                         --top_ratio ${top_ratio} \
                         --use_top_points ${use_top_points} \
                         --outpath output/${modeltype}_${data}_${explainer}_${seed}_samples_${num_samples_per_instance}_td_${time_difference}_top_points_${top_points}_top_ratio_${top_ratio}_use_top_points_${use_top_points} \
-                        --vis True \
+                        --vis False \
                         --num_vis 150 \
-                        2>&1 &
+                        2>&1
 
                     i=$((i + 1))
                 done
@@ -78,7 +78,8 @@ wait_n() {
     fi
 }
 
-GPUS=(4 5 6 7)
+GPUS=(0 1 2 3 4)
+#GPUS=(6)
 #NUM_GPUS=${#GPUS[@]}
 NUM_GPUS=8
 num_max_jobs=20

@@ -6,6 +6,7 @@ import numpy as np
 import logging
 import torch
 from torch.utils.data import DataLoader, TensorDataset
+from torch.nn import MSELoss
 from types import MethodType
 import time as T
 
@@ -190,12 +191,15 @@ class TimeX(BaseExplainer):
         return "TimeX"
 
     def train_generators(self, train_loader, valid_loader, num_epochs=300) -> GeneratorTrainingResults:
+        """
         clf_criterion = Poly1CrossEntropyLoss(
                             num_classes=self.n_classes+1,
                             epsilon=1.0,
                             weight=None,
                             reduction='mean',
                         )
+        """
+        clf_criterion = MSELoss()
         sim_criterion_label = LabelConsistencyLoss()
         sim_criterion_cons = SimCLRLoss()
         sim_criterion = [sim_criterion_cons, sim_criterion_label]
@@ -214,7 +218,7 @@ class TimeX(BaseExplainer):
         for param in self.model.encoder_main.parameters():
             param.requires_grad = False
 
-        optimizer = torch.optim.AdamW(self.model.parameters(), lr=1e-3, weight_decay=0.001)
+        optimizer = torch.optim.AdamW(self.model.parameters(), lr=0.0001, weight_decay=0.001)
 
         result = self.train_concsistency(
                     optimizer=optimizer,
@@ -238,12 +242,14 @@ class TimeX(BaseExplainer):
         z_ps = []
 
         for (data, mask, pid, intv, label, ids) in train_loader:
-            data = data.to(self.device)[:, -self.window_size:]
-            prev_x = data[:, -(self.window_size+self.td):-self.td]
-            curr_x = data[:, -self.window_size:]
-            _, prev_z = self.model.encoder_main(prev_x, None, get_embedding=True)
-            _, curr_z = self.model.encoder_main(curr_x, None, get_embedding=True)
-            z_ps.append(curr_z - prev_z)
+            data = data.to(self.device)[:, -self.window_size-self.td:]
+            _, z = self.model.encoder_main(data, None, get_embedding=True)
+            z_ps.append(z)
+            #prev_x = data[:, -(self.window_size+self.td):-self.td].to(self.device)
+            #curr_x = data[:, -self.window_size:].to(self.device)
+            #_, prev_z = self.model.encoder_main(prev_x, None, get_embedding=True)
+            #_, curr_z = self.model.encoder_main(curr_x, None, get_embedding=True)
+            #z_ps.append(curr_z - prev_z)
             total_proto_num += len(z_ps)
             if total_proto_num > self.n_prototypes:
                 break
@@ -316,14 +322,16 @@ class TimeX(BaseExplainer):
 
                 out_dict = self.model(data, time, captum_input=False)
                 out = out_dict['pred_mask']
+                out_raw = out_dict['pred']
                 ste_mask = out_dict['ste_mask']
 
                 if out.isnan().sum() > 0:
                     print('out', out.isnan().sum())
                     exit()
 
-                out_with_two_class = torch.cat([-out, out], dim=1)
-                clf_loss = clf_criterion(out_with_two_class, label)
+                #out_with_two_class = torch.cat([-out, out], dim=1)
+                #clf_loss = clf_criterion(out_with_two_class, label)
+                clf_loss = clf_criterion(out, out_raw)
 
                 org_embeddings, conc_embeddings = out_dict['all_z']
 
@@ -341,11 +349,13 @@ class TimeX(BaseExplainer):
                 z_list = []
                 with torch.no_grad():
                     for batch_X in temp_loader:
-                        prev_batch_X = batch_X[:, -(self.window_size+self.td):-self.td]
-                        curr_batch_X = batch_X[:, -self.window_size:]
-                        _, prev_z = self.model.encoder_main(prev_batch_X, None, get_embedding=True)
-                        _, curr_z = self.model.encoder_main(curr_batch_X, None, get_embedding=True)
-                        z_list.append(curr_z-prev_z)
+                        _, z = self.model.encoder_main(batch_X[0][:, -(self.window_size+self.td):], None, get_embedding=True)
+                        z_list.append(z)
+                        #prev_batch_X = batch_X[:, -(self.window_size+self.td):-self.td]
+                        #curr_batch_X = batch_X[:, -self.window_size:]
+                        #_, prev_z = self.model.encoder_main(prev_batch_X, None, get_embedding=True)
+                        #_, curr_z = self.model.encoder_main(curr_batch_X, None, get_embedding=True)
+                        #z_list.append(curr_z-prev_z)
                 neg_embeddings = torch.cat(z_list, dim=0)
 
                 try:
@@ -358,7 +368,9 @@ class TimeX(BaseExplainer):
 
                 pred_org = out_dict['pred']
                 pred_mask = out_dict['pred_mask']
-                label_sim_loss = sim_criterion[1](pred_mask, pred_org)
+                #label_sim_loss = sim_criterion[1](pred_mask, pred_org)
+                label_sim_loss = sim_criterion[1](torch.cat([-pred_mask, pred_mask], dim=1),
+                                                  torch.cat([-pred_org, pred_org], dim=1))
 
                 sim_loss = emb_sim_loss + lam_label * label_sim_loss
                 label_sim_list.append(label_sim_loss.detach().clone().item())
@@ -367,6 +379,7 @@ class TimeX(BaseExplainer):
                 sim_loss = beta_sim * sim_loss
                 exp_loss = beta_exp * self.model.compute_loss(out_dict)
                 loss = clf_loss + exp_loss + sim_loss
+                #loss = exp_loss + sim_loss
 
                 if clip_norm:
                     torch.nn.utils.clip_grad_norm(self.model.parameters(), 1.0)
@@ -390,6 +403,7 @@ class TimeX(BaseExplainer):
             sim_s = ['{:.4f}'.format(np.mean(emb_sim_list)), '{:.4f}'.format(np.mean(label_sim_list))]
 
             self.log.info(f"Epoch: {epoch}: Sparsity = {sparse:.4f} \t Exp Loss = {exp} \t Clf Loss = {clf:.4f} \t CL Loss = {sim_s}")
+            #self.log.info(f"Epoch: {epoch}: Sparsity = {sparse:.4f} \t Exp Loss = {exp} \t \t CL Loss = {sim_s}")
 
             self.model.eval()
             with torch.no_grad():
@@ -405,7 +419,15 @@ class TimeX(BaseExplainer):
                     time = time.squeeze()
 
                     out_dict = self.model(data, time, captum_input=False)
-                    met = -1 * selection_criterion(out_dict).detach().item()
+                    out = out_dict['pred_mask']
+                    out_raw = out_dict['pred']
+                    clf_loss = clf_criterion(out, out_raw)
+
+                    sim_loss = sim_criterion[1](torch.cat([-out, out], dim=1),
+                                                torch.cat([-out_raw, out_raw], dim=1))
+                    sim_loss = beta_sim * sim_loss
+                    met = -1 * (clf_loss + sim_loss).detach().item()
+                    # met = -1 * selection_criterion(out_dict).detach().item()
                     val_loss_list.append(met)
 
             val_loss = np.mean(np.array(val_loss_list))

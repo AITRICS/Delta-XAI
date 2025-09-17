@@ -376,6 +376,9 @@ class ModelTrainer:
             self.feature_size,             
             self.num_classes, 
         )
+        #self.model = PredictWrapper(
+        #    self.model
+        #)
         # if self.multi_gpu and torch.cuda.device_count() > 1:
         #     self.model = nn.DataParallel(self.model)
         #     self.model = PredictWrapper(self.model)

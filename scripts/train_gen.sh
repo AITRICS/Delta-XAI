@@ -1,12 +1,12 @@
 train_gen() {
     modeltype=LSTM
-    data_list="mimic3o"
-    # data_list="physionet19"
+    # data_list="mimic3o"
+    data_list="physionet19"
     # data_list="mimic3o"
     # explainer_list="fit winit"
     # explainer_list="TimeX TimeXPP"
-    # explainer_list="TimeX"
-    explainer_list="TimeXPP"
+    explainer_list="TimeX"
+    # explainer_list="TimeXPP"
 
     for data in ${data_list}; do
         datapath=data/${data}
@@ -44,7 +44,7 @@ wait_n() {
 
 GPUS=(0 1 2 3 4 5 6 7)
 NUM_GPUS=${#GPUS[@]}
-i=3
+i=1
 num_max_jobs=20
 
 train_gen

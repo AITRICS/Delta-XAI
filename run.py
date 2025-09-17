@@ -294,6 +294,7 @@ class Params:
     def get_maskers(self, explainer: BaseExplainer) -> List[Masker]:
         maskers = []
         absolutize = not isinstance(explainer, (WinIT, FIT, TimeX, TimeXPP))
+        #absolutize = not isinstance(explainer, (WinIT, FIT))
         substitution = self.argdict["substitution"]
 
         top_points = self.argdict["top_points"]
@@ -669,8 +670,16 @@ class ExplanationRunner:
             for i, batch in tqdm(enumerate(dataloader)):
                 batch = [x.to(self.device) for x in batch]
                 start_time = time.time()
+                #cur_batch = [batch[0][:, -48:], batch[1][:, -48:], batch[2], batch[3], batch[4]]
+                #prev_batch = [batch[0][:, -49:-1], batch[1][:, -49:-1], batch[2], batch[3], batch[4]]
 
                 score = self.explainers[cv].attribute(batch).detach().cpu().numpy()
+                #cur_score = self.explainers[cv].attribute(cur_batch).detach().cpu().numpy()
+                #prev_score = self.explainers[cv].attribute(prev_batch).detach().cpu().numpy()
+
+                #score = np.zeros(batch[0].shape)
+                #score[:, -48:] += cur_score
+                #score[:, -49:-1] -= prev_score
 
                 end_time = time.time()
                 total_time += end_time - start_time
@@ -1309,8 +1318,8 @@ if __name__ == "__main__":
     first = True
     save_failed = False
 
-    # parser.window_size = dataset.num_timesteps
-    # parser.feature_size = dataset.feature_size
+    parser.window_size = dataset.num_timesteps
+    parser.feature_size = dataset.feature_size
 
     all_df = []
     print("Start to load data...")

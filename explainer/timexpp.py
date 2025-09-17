@@ -378,7 +378,10 @@ class TimeXPP(BaseExplainer):
                     time = time.squeeze()
 
                     out_dict = self.model(data, time, captum_input=False)
-                    clf_loss = js_divergence(out_dict['pred_mask'].softmax(dim=-1), out_dict['pred'].softmax(dim=-1))
+                    #clf_loss = js_divergence(out_dict['pred_mask'].softmax(dim=-1), out_dict['pred'].softmax(dim=-1))
+                    pred_with_two_class = torch.cat([-out_dict['pred'], out_dict['pred']], dim=1)
+                    pred_mask_with_two_class = torch.cat([-out_dict['pred_mask'], out_dict['pred_mask']], dim=1)
+                    clf_loss = js_divergence(pred_mask_with_two_class.softmax(dim=-1), pred_with_two_class.softmax(dim=-1))
                     org_div, emb_div = out_dict['all_z']
                     reference_src, exp_src = out_dict['reference_z']
                     sim_loss = self.kl_divergence_gaussian(emb_div[0], emb_div[1],
