@@ -10,11 +10,11 @@ from types import MethodType
 
 from explainer.base import BaseExplainer
 from models.lstm import LSTM
+from models.cnn import CNN
+from models.transformer import Transformer
 from models.generator import GeneratorTrainingResults
 from models.base import TimeXPredictionDifferenceWrapper
 from tint.models import MLP
-from models.cnn import CNN
-from models.transformer import Transformer
 
 try:
     from txai.models.bc_model import TimeXModel, transformer_default_args
@@ -124,7 +124,7 @@ class TimeXPP(BaseExplainer):
                     num_classes=n_classes,
                 )
             )
-        elif archtype == 'CNN':
+        elif archtype == 'cnn':
             self.model.encoder_main = TimeXPredictionDifferenceWrapper(config,
                 CNN(
                     num_inputs=d_inp,
@@ -137,38 +137,31 @@ class TimeXPP(BaseExplainer):
                     num_classes=n_classes,
                 )
             )
-        elif archtype == 'Transformer':
-            pretrained_model_args = config.additional_args["pretrained_model_args"]
+        elif archtype == 'transformer':
             nhead = 6
-            # d_pe = 6
             d_pe = nhead - (d_inp % nhead) if d_inp % nhead != 0 else nhead
-            # they use d_pe with even number. So, we need to ensure even in this stage
-            # Also it can make problem with nhead, we also adjust nhead to 5 if feature size is 3
-            d_pe = d_pe - (d_pe % 2)
-            if d_inp == 3:
-                nhead = 5
-                
-            self.model.encoder_main = TimeXPredictionDifferenceWrapper(config, Transformer(
+            self.model.encoder_main = TimeXPredictionDifferenceWrapper(config,
+                Transformer(
                     d_inp=d_inp,
+                    n_classes=n_classes,
                     max_len=self.window_size,
-                    n_classes=self.n_classes,
                     nhead=nhead,
-                    trans_dim_feedforward=pretrained_model_args["hidden_size"],
-                    trans_dropout=pretrained_model_args["dropout"],
-                    nlayers=pretrained_model_args["num_layers"],
+                    trans_dim_feedforward=200,
+                    trans_dropout=0.5,
+                    nlayers=1,
                     d_pe=d_pe,
                     aggreg='mean'
                 )
             )
-            
-            self.model.encoder_t = TimeXPredictionDifferenceWrapper(config, Transformer(
+            self.model.encoder_t = TimeXPredictionDifferenceWrapper(config,
+                Transformer(
                     d_inp=d_inp,
+                    n_classes=n_classes,
                     max_len=self.window_size,
-                    n_classes=self.n_classes,
                     nhead=nhead,
-                    trans_dim_feedforward=pretrained_model_args["hidden_size"],
-                    trans_dropout=pretrained_model_args["dropout"],
-                    nlayers=pretrained_model_args["num_layers"],
+                    trans_dim_feedforward=200,
+                    trans_dropout=0.5,
+                    nlayers=1,
                     d_pe=d_pe,
                     aggreg='mean'
                 )
@@ -199,7 +192,7 @@ class TimeXPP(BaseExplainer):
         time = time.squeeze()
 
         out_dict = self.model.get_saliency_explanation(x, time, captum_input=False)
-        score = out_dict['mask_in']
+        score = 1 - out_dict['mask_in']
         """
         x = input[0].to(self.device)
         prev_x = x[:, -self.window_size-self.td:-self.td]
@@ -385,7 +378,10 @@ class TimeXPP(BaseExplainer):
                     time = time.squeeze()
 
                     out_dict = self.model(data, time, captum_input=False)
-                    clf_loss = js_divergence(out_dict['pred_mask'].softmax(dim=-1), out_dict['pred'].softmax(dim=-1))
+                    #clf_loss = js_divergence(out_dict['pred_mask'].softmax(dim=-1), out_dict['pred'].softmax(dim=-1))
+                    pred_with_two_class = torch.cat([-out_dict['pred'], out_dict['pred']], dim=1)
+                    pred_mask_with_two_class = torch.cat([-out_dict['pred_mask'], out_dict['pred_mask']], dim=1)
+                    clf_loss = js_divergence(pred_mask_with_two_class.softmax(dim=-1), pred_with_two_class.softmax(dim=-1))
                     org_div, emb_div = out_dict['all_z']
                     reference_src, exp_src = out_dict['reference_z']
                     sim_loss = self.kl_divergence_gaussian(emb_div[0], emb_div[1],

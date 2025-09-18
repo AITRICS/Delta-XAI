@@ -315,6 +315,7 @@ class Params:
     def get_maskers(self, explainer: BaseExplainer) -> List[Masker]:
         maskers = []
         absolutize = not isinstance(explainer, (WinIT, FIT, TimeX, TimeXPP))
+        #absolutize = not isinstance(explainer, (WinIT, FIT))
         substitution = self.argdict["substitution"]
 
         top_points = self.argdict["top_points"]
@@ -469,7 +470,7 @@ class ExplanationRunner:
 
         for cv in self.dataset.cv_to_use():
             if explainer_name == "AFO":
-                explainer = ExplainerClass(config, self.dataset.train_loaders[cv])
+                explainer = ExplainerClass(config, self.dataset.train_loaders)
             elif explainer_name == "FIT":
                 # Check if generator exists first
                 generator_path = self._get_generator_path(cv) / "joint_generator" / f"len_{self.dataset.feature_size}.pt"
@@ -700,8 +701,16 @@ class ExplanationRunner:
             for i, batch in tqdm(enumerate(dataloader)):
                 batch = [x.to(self.device) for x in batch]
                 start_time = time.time()
+                #cur_batch = [batch[0][:, -48:], batch[1][:, -48:], batch[2], batch[3], batch[4]]
+                #prev_batch = [batch[0][:, -49:-1], batch[1][:, -49:-1], batch[2], batch[3], batch[4]]
 
                 score = self.explainers[cv].attribute(batch).detach().cpu().numpy()
+                #cur_score = self.explainers[cv].attribute(cur_batch).detach().cpu().numpy()
+                #prev_score = self.explainers[cv].attribute(prev_batch).detach().cpu().numpy()
+
+                #score = np.zeros(batch[0].shape)
+                #score[:, -48:] += cur_score
+                #score[:, -49:-1] -= prev_score
 
                 end_time = time.time()
                 total_time += end_time - start_time
@@ -1503,13 +1512,40 @@ class ExplanationRunner:
         plotter = BoxPlotter(
             dataset=self.dataset,
             plot_path=plot_path,
-            num_to_plot=min(20, len(x_test)),  # Limit to 20 samples or dataset size
+            num_to_plot=min(300, len(x_test)),  # Limit to 20 samples or dataset size
             explainer_name=self.get_explainer_name()
         )
         
         orig_preds = {0: self.run_inference(self.dataset.test_loader).flatten()}
+
+        plotter._plot_single_visualization(
+            _inputs={0: x_test},
+            y_test=y_test,
+            input_name="Original_Input",
+        )
+
+        for mask_name, mask_data in self.masked_data.items():
+            self.log.info(f"Visualizing for mask method: {mask_name}")
+            for mode in ["drop"]:
+                if mode not in mask_data:
+                    self.log.warning(f"Mode {mode} not found in mask_data for {mask_name}")
+                    continue
+                
+                mode_data = mask_data[mode]
+                # Check if we have the necessary data
+                if not all(k in mode_data for k in ["new_xs", "new_masks", "importance_masks", "new_preds"]):
+                    self.log.warning(f"Missing required data for {mode} visualization in {mask_name}")
+                    continue
+
+                # Plot combined visualization
+                plotter._plot_single_visualization(
+                    _inputs={0: self.importances[0]},  # Use first CV's importances
+                    y_test=y_test,
+                    input_name=self.get_explainer_name(),
+                )
         
         # For each masker, visualize the results
+        """
         for mask_name, mask_data in self.masked_data.items():
             self.log.info(f"Visualizing for mask method: {mask_name}")
             
@@ -1589,6 +1625,7 @@ class ExplanationRunner:
                 )
                 
                 self.log.info(f"Completed visualization for {mask_name} - {mode}")
+        """
         
         self.log.info("Visualization completed.")
         
@@ -1768,8 +1805,8 @@ if __name__ == "__main__":
     first = True
     save_failed = False
 
-    # parser.window_size = dataset.num_timesteps
-    # parser.feature_size = dataset.feature_size
+    parser.window_size = dataset.num_timesteps
+    parser.feature_size = dataset.feature_size
 
     all_df = []
     print("Start to load data...")

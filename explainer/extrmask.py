@@ -4,6 +4,7 @@ import os
 import sys
 import contextlib
 import io
+import pdb
 
 import torch
 import torch.nn as nn
@@ -25,7 +26,8 @@ class Extrmask(BaseExplainer):
         self.max_epochs = 200
         self.lambda_1 = 1.0
         self.lambda_2 = 1.0
-        self.loss = "cross_entropy"
+        #self.loss = "cross_entropy"
+        self.loss = "bce_with_logits"
         self.optim = "adam"
         self.lr = 0.01
         self.hidden_size = 128
@@ -100,10 +102,22 @@ class Extrmask(BaseExplainer):
             attributions = self.explainer.attribute(
                 x,
                 trainer=self.trainer,
-                mask_net=self.mask_net,
                 batch_size=x.shape[0],
                 additional_forward_args=(mask,) if mask is not None else None,
             )
+        """
+        targets = self.base_model.predict(x, mask).squeeze()
+        baselines = torch.zeros_like(x)
+        attributions = self.explainer.attribute(
+            x,
+            baselines=baselines,
+            target=targets,
+            trainer=self.trainer,
+            mask_net=self.mask_net,
+            batch_size=x.shape[0],
+            additional_forward_args=(mask,) if mask is not None else None,
+        )
+        """
 
         self.cleanup_attribution()
         return attributions

@@ -4,6 +4,7 @@ import random
 import abc
 import os
 import pathlib
+import pdb
 import pickle
 from typing import List
 
@@ -556,11 +557,15 @@ class Mimic3o(DeltaXAIDataset):
                 batch_size=self.testbs if self.testbs is not None else len(test_data_list),
                 shuffle=False
             )    
-            self.train_loaders = self.valid_loaders = [self.test_loader] * self.num_cv()
+            #self.train_loaders = self.valid_loaders = [self.test_loader] * self.num_cv()
 
         else:
+            print(f"111")
+
             test_pkl_cache_path = os.path.join(self.data_path, f"test_data_cache_{self.num_max_samples}_{self.num_test_timesteps}.pkl")
             test_pkl_path = os.path.join(self.data_path, "test.pkl")
+
+            print(f"222")
 
             # import pdb; pdb.set_trace()
 
@@ -570,7 +575,7 @@ class Mimic3o(DeltaXAIDataset):
             else:
                 with open(test_pkl_path, 'rb') as f:
                     test_data_pkl = pickle.load(f)
-                    
+
                 # Process and sample the data
                 test_data_list = np.array(test_data_pkl['data'])[:, -self.num_test_timesteps:]
                 test_mask_list = np.array(test_data_pkl['mask'])[:, -self.num_test_timesteps:]
@@ -639,6 +644,8 @@ class Mimic3o(DeltaXAIDataset):
                 test_label_list = np.array(test_data_pkl['label'])
                 print(f"222 {test_data_list.shape=}")
 
+            print(f"333")
+
             self.test_loader = DataLoader(
                 TensorDataset(
                     torch.Tensor(test_data_list),
@@ -654,6 +661,8 @@ class Mimic3o(DeltaXAIDataset):
             # Determine what loaders we need based on explainer types and existing generators
             need_train_loader = self.args.get("train", False) or self.args.get("traingen", False) or self.args.get("trainood", False)
             need_valid_loader = need_train_loader
+
+            print(f"444")
             
             # Check for different explainer types
             has_afo = "AFO" in self.args.get("explainer", [])
@@ -677,6 +686,8 @@ class Mimic3o(DeltaXAIDataset):
                 if not generator_exists:
                     need_train_loader = True
                     need_valid_loader = True
+
+            print(f"555")
 
             if need_train_loader:
                 train_path = os.path.join(self.data_path, "train.pkl") # used in training process
@@ -727,7 +738,16 @@ class Mimic3o(DeltaXAIDataset):
                         shuffle=True
                     ) for _ in range(self.num_cv())]
             else:
+                # train_path = os.path.join(self.data_path, "train.pkl")
+                # with open(train_path, 'rb') as f:
+                #     train_data_pkl = pickle.load(f)
+
+                # train_data = np.array(train_data_pkl['data'])
+                self.train_mu = torch.zeros(self.num_timesteps, self.feature_size)
+                self.train_std = torch.ones(self.num_timesteps, self.feature_size)
                 self.train_loaders = None
+
+            print(f"666")
 
             if need_valid_loader:
                 valid_path = os.path.join(self.data_path, "val.pkl")
@@ -755,6 +775,8 @@ class Mimic3o(DeltaXAIDataset):
                 self.valid_loaders = None
                 self.train_mu = torch.zeros(self.num_timesteps, self.feature_size)
                 self.train_std = torch.ones(self.num_timesteps, self.feature_size)
+
+            print(f"777")
 
         # Get distinct PIDs and count instances
         unique_pids = np.unique(test_pid_list)
