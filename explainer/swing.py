@@ -46,7 +46,6 @@ class SWING(BaseExplainer):
             second_intermediate_path = None
 
         predictions = self.base_model.predict(features, attention_mask)
-        import pdb; pdb.set_trace()
         target_classes = predictions.argmax(dim=1)
 
         current_attribution = self.path_explainer.attribute(
@@ -78,6 +77,8 @@ class SWING(BaseExplainer):
             n_samples=self.swing_n_samples
         )
 
+        # import pdb; pdb.set_trace()
+
         score = torch.zeros_like(features)
         if self.swing_overall_path == "near":
             score[:, -self.base_model.window_size:, :] += current_attribution2
@@ -89,10 +90,263 @@ class SWING(BaseExplainer):
             score[:, -self.base_model.window_size:, :] += (current_attribution + current_attribution2) / 2
             score[:, -self.base_model.window_size - self.base_model.td:-self.base_model.td, :] -= (previous_attribution + previous_attribution2) / 2
 
-        import pdb; pdb.set_trace()
+        ####################################################################################################
+        ### Debugging code (commented out)
+        current_probs = self.base_model.single_model.predict(current_features, current_mask)
+        previous_probs = self.base_model.single_model.predict(previous_features, previous_mask)
+        current_target_probs = current_probs.gather(dim=1, index=target_classes.unsqueeze(1)).squeeze(1)
+        previous_target_probs = previous_probs.gather(dim=1, index=target_classes.unsqueeze(1)).squeeze(1)
+        expected_swing_sum = current_target_probs - previous_target_probs
+
+        print(f"Expected SWING sum (f(current) - f(previous)): {expected_swing_sum[:5]}")
+        print(f"{predictions.squeeze()[:5]=}")
+        print(f"{score.sum(dim=(1,2))[:5]=}")
+        print("\n\n\n\n\n")
+        ####################################################################################################
 
         self.cleanup_attribution()
         return score
+
+    # def attribute(self, model_input) -> np.ndarray:
+    #     self.setup_attribution()
+
+    #     features, attention_mask = model_input[0], model_input[1]
+    #     current_features, previous_features = create_cur_and_prev_input(features, self.base_model.window_size, self.base_model.td)
+    #     current_mask, previous_mask = create_cur_and_prev_input(attention_mask, self.base_model.window_size, self.base_model.td)
+    #     _, baseline_features = create_cur_and_prev_input(features, self.base_model.window_size, self.base_model.td + self.swing_td)
+    #     _, second_baseline = create_cur_and_prev_input(features, self.base_model.window_size, self.swing_td)
+    #     if self.swing_baseline == "zero":
+    #         baseline_features = torch.zeros_like(baseline_features)
+    #         second_baseline = torch.zeros_like(second_baseline)
+
+    #     import pdb; pdb.set_trace()
+
+    #     path_points = []
+    #     for time_step in range(self.base_model.td, 0, -1):
+    #         _, intermediate_features = create_cur_and_prev_input(features, self.base_model.window_size, time_step)
+    #         path_points.append(intermediate_features)
+    #     intermediate_path = torch.stack(path_points) if path_points else None
+    #     if self.swing_path == "linear" or self.swing_path == "new":
+    #         intermediate_path = None
+
+    #     second_path_points = []
+    #     for time_step in range(2, self.base_model.td):
+    #         _, intermediate_features = create_cur_and_prev_input(features, self.base_model.window_size, time_step)
+    #         second_path_points.append(intermediate_features)
+    #     second_intermediate_path = torch.stack(second_path_points) if second_path_points else None
+    #     if self.swing_path == "linear" or self.swing_path == "old":
+    #         second_intermediate_path = None
+
+    #     predictions = self.base_model.predict(features, attention_mask)
+    #     target_classes = predictions.argmax(dim=1)
+
+    #     current_attribution = self.path_explainer.attribute(
+    #         (current_features, current_mask),
+    #         baselines=baseline_features,
+    #         targets=target_classes,
+    #         intermediate_points=intermediate_path,
+    #         n_samples=self.swing_n_samples
+    #     )
+    #     previous_attribution = self.path_explainer.attribute(
+    #         (previous_features, previous_mask),
+    #         baselines=baseline_features,
+    #         targets=target_classes,
+    #         intermediate_points=None,
+    #         n_samples=self.swing_n_samples
+    #     )
+    #     current_attribution2 = self.path_explainer.attribute(
+    #         (current_features, current_mask),
+    #         baselines=second_baseline,
+    #         targets=target_classes,
+    #         intermediate_points=None,
+    #         n_samples=self.swing_n_samples
+    #     )
+    #     previous_attribution2 = self.path_explainer.attribute(
+    #         (previous_features, previous_mask),
+    #         baselines=second_baseline,
+    #         targets=target_classes,
+    #         intermediate_points=second_intermediate_path,
+    #         n_samples=self.swing_n_samples
+    #     )
+
+    #     score = torch.zeros_like(features)
+    #     if self.swing_overall_path == "near":
+    #         score[:, -self.base_model.window_size:, :] += current_attribution2
+    #         score[:, -self.base_model.window_size - self.base_model.td:-self.base_model.td, :] -= previous_attribution2
+    #     elif self.swing_overall_path == "far":
+    #         score[:, -self.base_model.window_size:, :] += current_attribution
+    #         score[:, -self.base_model.window_size - self.base_model.td:-self.base_model.td, :] -= previous_attribution
+    #     else:
+    #         score[:, -self.base_model.window_size:, :] += (current_attribution + current_attribution2) / 2
+    #         score[:, -self.base_model.window_size - self.base_model.td:-self.base_model.td, :] -= (previous_attribution + previous_attribution2) / 2
+
+    #     ####################################################################################################
+    #     ### Debugging code (commented out)
+    #     current_probs = self.base_model.single_model.predict(current_features, current_mask)
+    #     previous_probs = self.base_model.single_model.predict(previous_features, previous_mask)
+    #     current_target_probs = current_probs.gather(dim=1, index=target_classes.unsqueeze(1)).squeeze(1)
+    #     previous_target_probs = previous_probs.gather(dim=1, index=target_classes.unsqueeze(1)).squeeze(1)
+    #     expected_swing_sum = current_target_probs - previous_target_probs
+
+    #     print(f"Expected SWING sum (f(current) - f(previous)): {expected_swing_sum[:5]}")
+    #     print(f"{predictions.squeeze()[:5]=}")
+    #     print(f"{score.sum(dim=(1,2))[:5]=}")
+    #     print("\n\n\n\n\n")
+    #     ####################################################################################################
+
+    #     self.cleanup_attribution()
+    #     return score
+
+    # def attribute(self, model_input) -> np.ndarray:
+    #     self.setup_attribution()
+
+    #     features, attention_mask = model_input[0], model_input[1]
+    #     B, T, F = features.shape
+
+    #     # Create full-sequence baseline (swing_td steps back)
+    #     baseline_near = torch.zeros_like(features)
+    #     if T > self.swing_td:
+    #         baseline_near[:, self.swing_td:, :] = features[:, :-self.swing_td, :]
+        
+    #     baseline_mask_near = torch.zeros_like(attention_mask)
+    #     if T > self.swing_td:
+    #         baseline_mask_near[:, self.swing_td:, :] = attention_mask[:, :-self.swing_td, :]
+
+    #     # Handle zero baseline option
+    #     if self.swing_baseline == "zero":
+    #         baseline_near = torch.zeros_like(baseline_near)
+    #         baseline_mask_near = torch.zeros_like(baseline_mask_near)
+
+    #     # Create intermediate path points for full sequences
+    #     path_points = []
+    #     for time_step in range(self.base_model.td, 0, -1):
+    #         waypoint = torch.zeros_like(features)
+    #         if T > time_step:
+    #             waypoint[:, time_step:, :] = features[:, :-time_step, :]
+    #         path_points.append(waypoint)
+        
+    #     intermediate_path = torch.stack(path_points) if path_points else None
+    #     if self.swing_path == "linear" or self.swing_path == "new":
+    #         intermediate_path = None
+
+    #     # Get targets from wrapper prediction
+    #     predictions = self.base_model.predict(features, attention_mask)
+    #     target_classes = predictions.argmax(dim=1)
+
+    #     # Two IG calls: direct path and piecewise path with same baseline
+        
+    #     # Path 1: Direct path
+    #     score_direct = self.path_explainer.attribute(
+    #         (features, attention_mask),
+    #         baselines=baseline_near,
+    #         targets=target_classes,
+    #         intermediate_points=None,
+    #         n_samples=self.swing_n_samples
+    #     )
+        
+    #     # # Path 2: Piecewise path with intermediate points
+    #     # score_piecewise = self.path_explainer.attribute(
+    #     #     (features, attention_mask),
+    #     #     baselines=baseline_near,
+    #     #     targets=target_classes,
+    #     #     intermediate_points=intermediate_path,
+    #     #     n_samples=self.swing_n_samples
+    #     # )
+        
+    #     # Average both paths
+    #     score = score_direct
+        
+    #     # Completeness check
+    #     baseline_pred = self.base_model.predict(baseline_near, baseline_mask_near)
+    #     expected_diff = predictions.gather(1, target_classes.unsqueeze(1)).squeeze(1) - \
+    #                    baseline_pred.gather(1, target_classes.unsqueeze(1)).squeeze(1)
+        
+    #     actual_sum_direct = score_direct.sum(dim=(1,2))
+    #     # actual_sum_piecewise = score_piecewise.sum(dim=(1,2))
+        
+    #     print(f"Direct path completeness - Expected: {expected_diff[:5]}, Actual: {actual_sum_direct[:5]}")
+    #     # print(f"Average completeness: {actual_sum_avg[:5]}")
+
+    #     self.cleanup_attribution()
+    #     return score
+
+    # def attribute(self, model_input) -> np.ndarray:
+    #     self.setup_attribution()
+
+    #     features, attention_mask = model_input[0], model_input[1]
+    #     B, T, F = features.shape
+
+    #     # Create carry-forward baseline: each timestep gets the previous timestep's value
+    #     baseline_full = torch.zeros_like(features)
+    #     baseline_full[:, 0, :] = 0  # first timestep baseline is zero (no previous)
+    #     baseline_full[:, 1:, :] = features[:, :-1, :]  # carry forward previous values
+        
+    #     # Carry forward the mask as well
+    #     baseline_mask = torch.zeros_like(attention_mask)
+    #     baseline_mask[:, 0, :] = 0  # first timestep mask is zero
+    #     baseline_mask[:, 1:, :] = attention_mask[:, :-1, :]
+
+    #     # Get targets from wrapper prediction
+    #     predictions = self.base_model.predict(features, attention_mask)
+    #     target_classes = predictions.argmax(dim=1)
+
+    #     # Create intermediate waypoints for piecewise integration
+    #     intermediate_waypoints = []
+    #     for lag in range(1, min(self.swing_td + 1, T)):  # Create waypoints at different lags
+    #         waypoint = torch.zeros_like(features)
+    #         waypoint[:, 0:lag, :] = 0  # Early timesteps are zero
+    #         waypoint[:, lag:, :] = features[:, :-lag, :]  # Carry forward with lag
+    #         intermediate_waypoints.append(waypoint)
+        
+    #     # Convert list to tensor if waypoints exist
+    #     if intermediate_waypoints:
+    #         intermediate_points = torch.stack(intermediate_waypoints, dim=0)  # [num_waypoints, B, T, F]
+    #     else:
+    #         intermediate_points = None
+
+    #     # Dual-path integration: compute two different paths and combine
+        
+    #     # Path 1: Direct path (baseline -> input)
+    #     score_direct = self.path_explainer.attribute(
+    #         (features, attention_mask),
+    #         baselines=baseline_full,
+    #         targets=target_classes,
+    #         intermediate_points=None,  # Direct linear path
+    #         n_samples=self.swing_n_samples
+    #     )
+        
+    #     # Path 2: Piecewise path (baseline -> waypoints -> input)
+    #     score_piecewise = self.path_explainer.attribute(
+    #         (features, attention_mask),
+    #         baselines=baseline_full,
+    #         targets=target_classes,
+    #         intermediate_points=intermediate_points,  # Use tensor, not list
+    #         n_samples=self.swing_n_samples
+    #     )
+        
+    #     # Combine paths based on swing_overall_path setting
+    #     if self.swing_overall_path == "near":
+    #         score = score_direct  # Use direct path
+    #     elif self.swing_overall_path == "far":
+    #         score = score_piecewise  # Use piecewise path
+    #     else:
+    #         score = (score_direct + score_piecewise) / 2  # Average both paths
+        
+    #     # Completeness check (should hold for both paths individually)
+    #     baseline_pred = self.base_model.predict(baseline_full, baseline_mask)
+    #     expected_diff = predictions.gather(1, target_classes.unsqueeze(1)).squeeze(1) - \
+    #                    baseline_pred.gather(1, target_classes.unsqueeze(1)).squeeze(1)
+    #     actual_sum = score.sum(dim=(1,2))
+    #     print(f"Completeness check - Expected: {expected_diff[:5]}, Actual: {actual_sum[:5]}")
+        
+    #     # Additional completeness checks for individual paths
+    #     actual_direct = score_direct.sum(dim=(1,2))
+    #     actual_piecewise = score_piecewise.sum(dim=(1,2))
+    #     print(f"Direct path sum: {actual_direct[:5]}")
+    #     print(f"Piecewise path sum: {actual_piecewise[:5]}")
+
+    #     self.cleanup_attribution()
+    #     return score
 
     def _get_base_name(self) -> str:
         return "SWING"
@@ -195,6 +449,8 @@ class MultiPathIG(BaseExplainer):
             repeated_mask = attention_mask.repeat(n_samples, 1, 1)
         else:
             repeated_mask = None
+
+        # import pdb; pdb.set_trace()
         
         # Forward pass with all interpolated inputs at once
         all_predictions = self.base_model.predict(flattened_inputs, mask=repeated_mask)

@@ -2,7 +2,7 @@ run_main_table() {
     # data
     # data_list="mimic3o physionet19"
     data_list="mimic3o"
-    # data_list="physionet19"
+    # data_list="stateo"
     cv=0
 
     # model
@@ -14,12 +14,18 @@ run_main_table() {
     # explainer_list="Dynamask Extrmask ContraLSP TimeX TimeXPP"
     # explainer_list="ContraLSP"
     # explainer_list="AFO TIMING SWING"
-    explainer_list="SWING"
+    # explainer_list="SWINGFIXED"
+    explainer_list="SWINGFIXED"
+    # explainer_list="SWINGFIXED"
+    # explainer_list="IG"
+    # explainer_list="SWINGSINGLEFIXED"
     # explainer_list="WinIT"
+
+    swing_n_samples=500
 
     # evaluation
     num_samples_per_instance=5
-    time_difference=1
+    time_difference=24
     top_points=50
     top_ratio=0.01
     use_top_points=True
@@ -27,7 +33,7 @@ run_main_table() {
     seed_list="0"
     # run
     num_max_jobs=5
-    i=3
+    i=0
 
     for seed in ${seed_list}; do
         for modeltype in ${modeltype_list}; do
@@ -50,6 +56,7 @@ run_main_table() {
                         --ckptpath ${ckptpath} \
                         --ckpt_save_path explainer_ckpt/${explainer}/${data}/${modeltype} \
                         --explainer ${explainer} \
+                        --swing_n_samples ${swing_n_samples} \
                         --num_samples_per_instance ${num_samples_per_instance} \
                         --time_difference ${time_difference} \
                         --top_points ${top_points} \

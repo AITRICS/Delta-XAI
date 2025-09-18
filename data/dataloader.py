@@ -103,6 +103,8 @@ class DeltaXAIDataset(abc.ABC):
             torch.Tensor(test_mask),
         )
 
+        print(f"{test_data.shape=}")
+
         kf = KFold(n_splits=5)
         train_loaders = []
         valid_loaders = []
@@ -506,7 +508,7 @@ class Mimic3o(DeltaXAIDataset):
         return "mimic3o"
 
     def load_data(self):
-        if self.args.get("vis", False):
+        if self.args.get("vis", False): # For visualization
             mini_data_path = os.path.join(self.data_path, "test_debug.pkl")
             # if os.path.exists(mini_data_path):
             #     with open(mini_data_path, 'rb') as f:
@@ -514,6 +516,8 @@ class Mimic3o(DeltaXAIDataset):
             # else:
             with open(os.path.join(self.data_path, "test.pkl"), 'rb') as _f:
                 test_data_pkl = pickle.load(_f)
+
+            import pdb; pdb.set_trace()
 
             data = np.array(test_data_pkl['data'])[:, -self.num_test_timesteps:]
             mask = np.array(test_data_pkl['mask'])[:, -self.num_test_timesteps:]
@@ -557,6 +561,9 @@ class Mimic3o(DeltaXAIDataset):
         else:
             test_pkl_cache_path = os.path.join(self.data_path, f"test_data_cache_{self.num_max_samples}_{self.num_test_timesteps}.pkl")
             test_pkl_path = os.path.join(self.data_path, "test.pkl")
+
+            # import pdb; pdb.set_trace()
+
             if os.path.exists(test_pkl_cache_path):
                 with open(test_pkl_cache_path, 'rb') as f:
                     test_data_pkl = pickle.load(f)
@@ -844,6 +851,9 @@ class SimulatedStateo(Mimic3o):
         self.num_test_timesteps = 100 + time_difference
         self.num_max_samples = num_samples_per_instance
         
+        print(F"{self.num_test_timesteps=}")
+        print(F"{self.num_max_samples=}")
+        
     @property
     def num_classes(self) -> int:
         return 1
@@ -854,7 +864,8 @@ class SimulatedStateo(Mimic3o):
 
     def get_name(self) -> str:
         return "stateo"
-    
+
+
 class SimulatedSwitchFeatureo(Mimic3o):
     """
     SimulatedSwitchFeatureo dataset class that inherits from Mimic3o since they share the same structure.
@@ -899,6 +910,7 @@ class SimulatedSwitchFeatureo(Mimic3o):
     def get_name(self) -> str:
         return "switch_featureo"
 
+
 class SimulatedSpikeo(Mimic3o):
     """
     SimulatedSpikeo dataset class that inherits from Mimic3o since they share the same structure.
@@ -942,7 +954,8 @@ class SimulatedSpikeo(Mimic3o):
 
     def get_name(self) -> str:
         return "spikeo"
-    
+
+
 class SimulatedDelayedSpikeo(Mimic3o):
     """
     SimulatedDelayedSpikeo dataset class that inherits from Mimic3o since they share the same structure.
@@ -986,7 +999,8 @@ class SimulatedDelayedSpikeo(Mimic3o):
 
     def get_name(self) -> str:
         return "delayed_spikeo"
-    
+
+
 class SimulatedActivityo(Mimic3o):
     """
     SimulatedActivityo dataset class that inherits from Mimic3o since they share the same structure.
@@ -1035,11 +1049,14 @@ class SimulatedActivityo(Mimic3o):
 # class Boilero:
 #     pass
 
+
 # class Epilepsyo:
 #     pass
 
+
 # class Freezero:
 #     pass
+
 
 # class Wafero:
 #     pass

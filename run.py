@@ -543,7 +543,7 @@ class ExplanationRunner:
                     mu=self.dataset.train_mu,
                     std=self.dataset.train_std,
                 )
-            elif explainer_name == "SWING":
+            elif explainer_name in ["SWING", "SWINGFIXED", "SWINGSINGLEFIXED", "SWINGPATHFIXSED", "SWINGEXP"]:
                 config.additional_args = {
                     "swing_overall_path": args['swing_overall_path'],
                     "swing_baseline": args['swing_baseline'],
@@ -754,7 +754,8 @@ class ExplanationRunner:
 
         dfs = {}
         self.masked_data = {}
-        bs = self.dataset.test_loader.batch_size
+        # bs = self.dataset.test_loader.batch_size
+        bs = 2048
 
         metric_cols = [
             "Prediction Difference",
@@ -775,6 +776,19 @@ class ExplanationRunner:
         ]
 
         B, T, F = x_test.shape
+
+        mask_sum = mask_test.sum(axis=(1, 2))
+        print(f"Mask statistics:")
+        print(f"  Shape: {mask_sum.shape}")
+        print(f"  Min: {mask_sum.min()}")
+        print(f"  Max: {mask_sum.max()}")
+        print(f"  Mean: {mask_sum.mean():.2f}")
+        print(f"  Std: {mask_sum.std():.2f}")
+        print(f"  Median: {np.median(mask_sum):.2f}")
+        print(f"  25th percentile: {np.percentile(mask_sum, 25):.2f}")
+        print(f"  75th percentile: {np.percentile(mask_sum, 75):.2f}")
+        print(f"  Non-zero count: {np.count_nonzero(mask_sum)}/{mask_sum.size}")
+        print(f"{(T * F)=}")
 
         for masker in maskers:
             self.log.info(f"Evaluating mask={masker.get_name()}")
@@ -852,7 +866,7 @@ class ExplanationRunner:
             fully_masked_pred = infer(xs_fully_masked[0], ms_fully_masked[0])
             
             # Get fully masked predictions for macro-level
-            xs_macro_fully_masked, ms_macro_fully_masked, _ = masker.macro_mask(x_test, mask_test, self.importances, pid_test, interval_test)
+            xs_macro_fully_masked, ms_macro_fully_masked, _ = masker.mask(x_test, mask_test, self.importances, macro=True)
             macro_fully_masked_pred = infer(xs_macro_fully_masked[0], ms_macro_fully_masked[0])
             
             # Restore original settings
@@ -908,9 +922,7 @@ class ExplanationRunner:
                 prev_drop = pd_d
 
                 # macro-level drop
-                xs_md, ms_md, im_md = masker.macro_mask(
-                    x_test, mask_test, self.importances, pid_test, interval_test
-                )
+                xs_md, ms_md, im_md = masker.mask(x_test, mask_test, self.importances, macro=True)
                 pd_md = infer(xs_md[0], ms_md[0])
                 if self.dataset.num_classes < 2:
                     dm = np.abs(prev_mdrop.flatten() - pd_md.flatten())
@@ -951,9 +963,7 @@ class ExplanationRunner:
                 prev_pres = pd_p
 
                 # macro-level preserve
-                xs_mp, ms_mp, im_mp = masker.macro_mask(
-                    x_test, mask_test, self.importances, pid_test, interval_test
-                )
+                xs_mp, ms_mp, im_mp = masker.mask(x_test, mask_test, self.importances, macro=True)
                 pd_mp = infer(xs_mp[0], ms_mp[0])
                 if self.dataset.num_classes < 2:
                     dmp = np.abs(prev_mpres.flatten() - pd_mp.flatten())
@@ -990,6 +1000,8 @@ class ExplanationRunner:
             cc = np.corrcoef(all_imp, all_vec)[0, 1]
             cc_drop = np.corrcoef(remove_imp, drop_vec)[0, 1]
             cc_pres = np.corrcoef(preserve_imp, pres_vec)[0, 1]
+
+            print(f"{drop_means=}\n{pres_means=}")
 
             cum_d = np.cumsum(drop_means)
             cum_p = np.cumsum(pres_means)
@@ -1156,7 +1168,7 @@ class ExplanationRunner:
             fully_masked_pred = infer(xs_fully_masked[0], ms_fully_masked[0])
             
             # Get fully masked predictions for macro-level
-            xs_macro_fully_masked, ms_macro_fully_masked, _ = masker.macro_mask(x_test, mask_test, self.importances, pid_test, interval_test)
+            xs_macro_fully_masked, ms_macro_fully_masked, _ = masker.mask(x_test, mask_test, self.importances, macro=True)
             macro_fully_masked_pred = infer(xs_macro_fully_masked[0], ms_macro_fully_masked[0])
             
             # Restore original settings
@@ -1238,9 +1250,7 @@ class ExplanationRunner:
                 prev_drop = pd_d
 
                 # macro-level drop
-                xs_md, ms_md, im_md = masker.macro_mask(
-                    x_test, mask_test, self.importances, pid_test, interval_test
-                )
+                xs_md, ms_md, im_md = masker.mask(x_test, mask_test, self.importances, macro=True)
                 pd_md = infer(xs_md[0], ms_md[0])
                 if self.dataset.num_classes < 2:
                     dm = np.abs(prev_mdrop.flatten() - pd_md.flatten())
@@ -1281,9 +1291,7 @@ class ExplanationRunner:
                 prev_pres = pd_p
 
                 # macro-level preserve
-                xs_mp, ms_mp, im_mp = masker.macro_mask(
-                    x_test, mask_test, self.importances, pid_test, interval_test
-                )
+                xs_mp, ms_mp, im_mp = masker.mask(x_test, mask_test, self.importances, macro=True)
                 pd_mp = infer(xs_mp[0], ms_mp[0])
                 if self.dataset.num_classes < 2:
                     dmp = np.abs(prev_mpres.flatten() - pd_mp.flatten())
