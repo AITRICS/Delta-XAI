@@ -156,7 +156,7 @@ class SWING(BaseExplainer):
         return swing_attribution
 
     def _get_base_name(self) -> str:
-        return "SWINGFIXED"
+        return "SWING"
 
 
 class MultiPathIG(BaseExplainer):

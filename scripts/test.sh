@@ -1,8 +1,8 @@
 run_main_table() {
     # data
     # data_list="mimic3o physionet19"
-    data_list="mimic3o"
-    # data_list="stateo"
+    # data_list="mimic3o"
+    data_list="stateo"
     cv=0
 
     # model
@@ -14,18 +14,16 @@ run_main_table() {
     # explainer_list="Dynamask Extrmask ContraLSP TimeX TimeXPP"
     # explainer_list="ContraLSP"
     # explainer_list="AFO TIMING SWING"
-    # explainer_list="SWINGFIXED"
-    explainer_list="SWINGFIXED"
-    # explainer_list="SWINGFIXED"
+    explainer_list="SWING"
     # explainer_list="IG"
     # explainer_list="SWINGSINGLEFIXED"
     # explainer_list="WinIT"
 
-    swing_n_samples=500
+    swing_n_samples=50
 
     # evaluation
     num_samples_per_instance=5
-    time_difference=24
+    time_difference=1
     top_points=50
     top_ratio=0.01
     use_top_points=True

@@ -543,7 +543,7 @@ class ExplanationRunner:
                     mu=self.dataset.train_mu,
                     std=self.dataset.train_std,
                 )
-            elif explainer_name in ["SWING", "SWINGFIXED", "SWINGSINGLEFIXED", "SWINGPATHFIXSED", "SWINGEXP"]:
+            elif "SWING" in explainer_name:
                 config.additional_args = {
                     "swing_overall_path": args['swing_overall_path'],
                     "swing_baseline": args['swing_baseline'],
