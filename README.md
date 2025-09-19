@@ -1,5 +1,4 @@
 # Delta-XAI
-
 ## Environmental Setup
 ```bash
 conda create -n deltaxai python=3.10.9
@@ -7,7 +6,30 @@ conda activate deltaxai
 pip install -r requirements.txt
 ```
 
-## Quick-start (Ex: SWING)
+
+
+## Hardware Infrastructure Specifications
+- CPU: Intel Xeon Silver 4210 @ 2.20GHz, 20 physical cores, 40 logical cores (dual-socket)
+- Memory: 256GB RAM (2 NUMA nodes)
+- GPU: 8 × NVIDIA TITAN RTX, 24GB memory per GPU (192GB total)
+
+
+
+## Reproducing Experiments
+### Data Preparation
+- MIMIC-III Dataset
+   - Download from: https://physionet.org/content/mimiciii/1.4/
+   - Requires PhysioNet credentialing
+
+### Running Experiments
+- Run attribution extraction:
+```bash
+bash scripts/test.sh
+```
+
+
+
+## Quick-start
 1. Load an MIMIC-III dataset:
 ```python
 from data.dataloader import Mimic3o
