@@ -14,7 +14,7 @@ from matplotlib.font_manager import FontProperties
 
 from data.dataloader import DeltaXAIDataset
 from utils.utils import aggregate_scores
-from conf.config import FEATURE_MAP, FEATURE_MEAN, FEATURE_STD, FEATURE_INDEX_TO_NAME
+from utils.config import FEATURE_MAP, FEATURE_MEAN, FEATURE_STD, FEATURE_INDEX_TO_NAME
 
 
 class BoxPlotter:
@@ -125,7 +125,7 @@ class BoxPlotter:
                             range(num_cols),
                             fontproperties=times_new_roman_label,
                             fontsize=10,
-                            # rotation=90,
+                            rotation=90,
                         )
                         ax.tick_params(axis="both", which="major", length=0)
 
@@ -215,15 +215,37 @@ class BoxPlotter:
 
                         # Special handling for Feature Attributions
                         if config["title"] == "Feature Attributions":
-                            abs_max = float(np.max(np.abs(data)))
-                            norm = plt.Normalize(vmin=-abs_max, vmax=abs_max)
-                            im = ax.imshow(
-                                np.abs(data),
-                                cmap=config["cmap"],
-                                interpolation="nearest",
-                                aspect="auto",
-                                norm=norm
-                            )
+                                                            # Check if all attributions are non-negative
+                                if np.all(data >= 0):
+                                    # For non-negative attributions, map to symmetric range for RdBu_r
+                                    # This maps [0, max] to [-max, max] so that:
+                                    # 0 -> blue, max/2 -> white, max -> red
+                                    data_max = float(np.max(data))
+                                    if data_max > 0:
+                                        # Map [0, max] to [-max, max] for proper RdBu_r coloring
+                                        mapped_data = 2 * data - data_max
+                                    else:
+                                        mapped_data = data
+                                    
+                                    im = ax.imshow(
+                                        mapped_data,
+                                        cmap=config["cmap"],
+                                        interpolation="nearest",
+                                        aspect="auto",
+                                        vmin=-data_max,
+                                        vmax=data_max
+                                    )
+                                else:
+                                    # Original symmetric handling for mixed positive/negative attributions
+                                    abs_max = float(np.max(np.abs(data)))
+                                    norm = plt.Normalize(vmin=-abs_max, vmax=abs_max)
+                                    im = ax.imshow(
+                                        data,  # Use original data, not abs(data)
+                                        cmap=config["cmap"],
+                                        interpolation="nearest",
+                                        aspect="auto",
+                                        norm=norm
+                                    )
                         else:
                             # Original handling for other plots
                             if config["symmetric"]:
@@ -368,7 +390,7 @@ class BoxPlotter:
                             range(num_cols),
                             fontproperties=times_new_roman_label,
                             fontsize=20,
-                            # rotation=90,
+                            rotation=90,
                         )
                         ax.tick_params(axis="both", which="major", length=0)
 
@@ -378,20 +400,41 @@ class BoxPlotter:
                     data = np.asarray(data, dtype=np.float32)
                     _cmap = "RdBu_r"
 
-                    abs_max = float(np.max(np.abs(data)))
                     if input_name != "Original_Input":
-                        abs_max = float(np.max(np.abs(data)))
-                        vmin = -abs_max
-                        vmax = abs_max
+                                                    # Check if all attributions are non-negative
+                            if np.all(data >= 0):
+                                # For non-negative attributions, map to symmetric range for RdBu_r
+                                # This maps [0, max] to [-max, max] so that:
+                                # 0 -> blue, max/2 -> white, max -> red
+                                data_max = float(np.max(data))
+                                if data_max > 0:
+                                    # Map [0, max] to [-max, max] for proper RdBu_r coloring
+                                    mapped_data = 2 * data - data_max
+                                else:
+                                    mapped_data = data
+                                
+                                im = ax.imshow(
+                                    mapped_data,
+                                    cmap=_cmap,
+                                    interpolation='nearest',
+                                    aspect='auto',
+                                    vmin=-data_max,
+                                    vmax=data_max,
+                                )
+                            else:
+                                # Original symmetric handling for mixed positive/negative attributions
+                                abs_max = float(np.max(np.abs(data)))
+                                vmin = -abs_max
+                                vmax = abs_max
 
-                        im = ax.imshow(
-                            data,
-                            cmap=_cmap,
-                            interpolation='nearest',
-                            aspect='auto',
-                            vmin=vmin,
-                            vmax=vmax,
-                        )
+                                im = ax.imshow(
+                                    data,
+                                    cmap=_cmap,
+                                    interpolation='nearest',
+                                    aspect='auto',
+                                    vmin=vmin,
+                                    vmax=vmax,
+                                )
                     else:
                         im = ax.imshow(
                             data,

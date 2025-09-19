@@ -22,7 +22,7 @@ if __name__=='__main__':
         ax.imshow(img)
         ax.axis("off")
 
-        title_text = f'Previous Score: {score_prev[idx][0]:.2f} \u2192 Current Score: {score_curr[idx][0]:.2f} = Score Diff: {score_diff[idx]:.2f}'
+        title_text = f'Previous Score: {score_prev[idx][0]:.2f} \u2192 Current Score: {score_curr[idx][0]:.2f} (Score Diff: {score_diff[idx]:.2f})'
         fig.suptitle(title_text, fontproperties=times_new_roman_title, y=0.77)
 
         plt.tight_layout(pad=0)

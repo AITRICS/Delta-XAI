@@ -518,8 +518,6 @@ class Mimic3o(DeltaXAIDataset):
             with open(os.path.join(self.data_path, "test.pkl"), 'rb') as _f:
                 test_data_pkl = pickle.load(_f)
 
-            import pdb; pdb.set_trace()
-
             data = np.array(test_data_pkl['data'])[:, -self.num_test_timesteps:]
             mask = np.array(test_data_pkl['mask'])[:, -self.num_test_timesteps:]
             pids = np.array(test_data_pkl['pid'])
@@ -558,7 +556,8 @@ class Mimic3o(DeltaXAIDataset):
                 shuffle=False
             )    
             #self.train_loaders = self.valid_loaders = [self.test_loader] * self.num_cv()
-
+            self.train_mu = torch.zeros(self.num_timesteps, self.feature_size)
+            self.train_std = torch.ones(self.num_timesteps, self.feature_size)
         else:
             print(f"111")
 
@@ -743,9 +742,9 @@ class Mimic3o(DeltaXAIDataset):
                 #     train_data_pkl = pickle.load(f)
 
                 # train_data = np.array(train_data_pkl['data'])
+                self.train_loaders = None
                 self.train_mu = torch.zeros(self.num_timesteps, self.feature_size)
                 self.train_std = torch.ones(self.num_timesteps, self.feature_size)
-                self.train_loaders = None
 
             print(f"666")
 

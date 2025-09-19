@@ -52,7 +52,7 @@ from utils.plot import (
     visualize_temporal_evolution,
 )
 from utils.utils import aggregate_scores, append_df_to_csv, set_seed
-from conf.config import get_args, FEATURE_MAP
+from utils.config import get_args, FEATURE_MAP
 
 from txai.models.bc_model import AblationParameters, transformer_default_args
 

@@ -496,6 +496,10 @@ class ModelTrainer:
             x = x[:, -self.num_timesteps:]
             mask = mask[:, -self.num_timesteps:]
 
+            # Update batch tracking
+            batch_count += 1
+            total_samples += x.shape[0]
+
             if run_train:
                 optimizer.zero_grad()
 
@@ -535,8 +539,31 @@ class ModelTrainer:
         all_probs = np.concatenate(all_probs)
 
         print(f"  Computing metrics...")
+        print(f"  Labels shape: {all_labels.shape}, unique labels: {np.unique(all_labels)}")
+        print(f"  Probs shape: {all_probs.shape}")
+        
+        # Remove the debug breakpoint
+        # import pdb; pdb.set_trace()
+
         if multiclass:
-            auroc = roc_auc_score(all_labels, all_probs, multi_class="ovr")
+            # Check if we have all classes represented
+            unique_labels = np.unique(all_labels)
+            if len(unique_labels) < self.num_classes:
+                print(f"Warning: Only {len(unique_labels)} out of {self.num_classes} classes present in data")
+                print(f"Present classes: {unique_labels}")
+                
+                # For ROC AUC, we need to handle missing classes
+                # Use label_binarize to ensure consistent format
+                from sklearn.preprocessing import label_binarize
+                y_true_bin = label_binarize(all_labels, classes=range(self.num_classes))
+                if y_true_bin.shape[1] == 1:
+                    # Binary case after binarization
+                    auroc = roc_auc_score(y_true_bin, all_probs[:, 1])
+                else:
+                    auroc = roc_auc_score(y_true_bin, all_probs, multi_class="ovr")
+            else:
+                auroc = roc_auc_score(all_labels, all_probs, multi_class="ovr")
+                
             auprc = average_precision_score(all_labels, all_probs, average="macro")
             all_preds = np.argmax(all_probs, axis=1)
             f1 = f1_score(all_labels, all_preds, average="macro")

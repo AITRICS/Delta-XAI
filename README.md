@@ -11,7 +11,7 @@ pip install -r requirements.txt
 1. Load an MIMIC-III dataset:
 ```python
 from data.dataloader import Mimic3o
-from conf.config import get_args
+from utils.config import get_args
 from run import Params
 
 params = dict()
