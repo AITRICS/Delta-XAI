@@ -25,9 +25,9 @@ class IG(BaseExplainer):
             baselines=baseline,
             additional_forward_args=(mask,),
         )
-        print(f"{self.base_model.predict(x, mask).reshape(-1)=}")
-        print(f"{self.base_model.predict(baseline, mask).reshape(-1)=}")
-        print(f"{score.sum(dim=(1, 2)).reshape(-1)=}")
+        # print(f"{self.base_model.predict(x, mask).reshape(-1)=}")
+        # print(f"{self.base_model.predict(baseline, mask).reshape(-1)=}")
+        # print(f"{score.sum(dim=(1, 2)).reshape(-1)=}")
 
         self.cleanup_attribution()
         return score.detach().cpu().numpy()
