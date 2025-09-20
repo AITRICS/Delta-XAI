@@ -25,7 +25,8 @@ class ExplainerConfig:
     device: Optional[str] = None
     n_samples: int = 50  # Default matches current usage in runner
     baseline_type: BaselineType = BaselineType.CARRY_FORWARD
-    num_last_timesteps: int = 1
+    window_size: int = 48
+    time_difference: int = 1
     additional_args: Dict[str, Any] = None
 
 
@@ -44,7 +45,7 @@ class BaseExplainer(abc.ABC):
         if self.config.baseline_type == BaselineType.ZERO:
             baseline = torch.zeros_like(x)
         elif self.config.baseline_type == BaselineType.TIME_DELTA:
-            time_delta = self.config.num_last_timesteps
+            time_delta = self.config.time_difference
             baseline = x.clone()
             baseline[:, :-time_delta, :] = x[:, :-time_delta, :]
             baseline[:, -time_delta:, :] = x[:, -time_delta - 1 : -1, :]
@@ -59,7 +60,7 @@ class BaseExplainer(abc.ABC):
         self.base_model.eval()
         self.orig_cudnn = torch.backends.cudnn.enabled
         torch.backends.cudnn.enabled = False
-        assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
+        # assert self.base_model.num_states == 1, "TODO: Implement for > 1 class"
 
     def cleanup_attribution(self) -> None:
         """Common cleanup after attribution"""
@@ -78,7 +79,7 @@ class BaseExplainer(abc.ABC):
         """Initialize the specific explainer implementation"""
 
     @abc.abstractmethod
-    def attribute(self, x) -> np.ndarray:
+    def attribute(self, x) -> torch.Tensor:
         """Compute attributions"""
 
     @abc.abstractmethod
@@ -147,8 +148,8 @@ class MockExplainer(BaseExplainer):
     def _initialize_explainer(self) -> None:
         pass
 
-    def attribute(self, x) -> np.ndarray:
-        return np.zeros(x.shape)
+    def attribute(self, x) -> torch.Tensor:
+        return torch.zeros_like(x)
 
     def _get_base_name(self) -> str:
         return "Mock"
@@ -165,8 +166,8 @@ class RandomExplainer(BaseExplainer):
     def _initialize_explainer(self) -> None:
         pass
 
-    def attribute(self, x) -> np.ndarray:
-        return np.random.randn(*x.shape)
+    def attribute(self, x) -> torch.Tensor:
+        return torch.randn_like(x)
 
     def _get_base_name(self) -> str:
         return "Random"

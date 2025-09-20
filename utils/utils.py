@@ -24,6 +24,31 @@ def set_seed(seed):
     logging.info(f"set seed as {seed}")
 
 
+def create_cur_and_prev_input(x, window_size, td):
+    B, T, F = x.shape
+
+    cur_x = torch.zeros(B, window_size, F, device=x.device)
+    prev_x = torch.zeros(B, window_size, F, device=x.device)
+    
+    if window_size <= T:
+        cur_x[:, -window_size:] = x[:, -window_size:]
+    else:
+        cur_x[:, -T:] = x
+
+    available_history = max(0, T - td)
+    if available_history > 0:
+        if window_size <= available_history:
+            # print(f"{x[:, -window_size-td:-td].shape=}")
+            # print(f"{prev_x[:, -window_size:].shape=}")
+            if td == 0:
+                prev_x[:, -window_size:] = x[:, -window_size:]
+            else:
+                prev_x[:, -window_size:] = x[:, -window_size-td:-td]
+        else:
+            prev_x[:, -available_history:] = x[:, :available_history]
+    return cur_x, prev_x
+
+
 def resolve_device(device: torch.device | str | None) -> torch.device:
     """
     Resolve the torch device.

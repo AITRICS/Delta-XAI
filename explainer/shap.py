@@ -13,7 +13,7 @@ class SHAP(BaseExplainer):
     def _initialize_explainer(self) -> None:
         self.explainer = ShapleyValueSampling(self.base_model.predict)
 
-    def attribute(self, input) -> np.ndarray:
+    def attribute(self, input) -> torch.Tensor:
         self.setup_attribution()
 
         x, mask = input[0], input[1]
@@ -28,7 +28,7 @@ class SHAP(BaseExplainer):
         )
 
         self.cleanup_attribution()
-        return score.detach().cpu().numpy()
+        return score
 
     def _get_base_name(self) -> str:
         return "SHAP"

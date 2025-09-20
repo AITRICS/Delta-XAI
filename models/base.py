@@ -3,6 +3,9 @@ import abc
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import pdb
+
+from utils.utils import create_cur_and_prev_input
 
 
 class TorchModel(nn.Module, abc.ABC):
@@ -132,84 +135,118 @@ class PredictWrapper(nn.Module):
 
 
 class PredictionDifferenceWrapper(TorchModel):
-    def __init__(self, args, model):
-        super().__init__(42, 1, 64, 'cuda')
+    def __init__(self, args, model, window_size, time_difference, feature_size, num_states):
+        super().__init__(feature_size, num_states, 64, 'cuda')
         self.args = args
-        self.model = model
-        self.window_size = args.window_size  # look-back window size for predictions
-        self.td = args.num_last_timesteps  # time difference between predictions
+        self.single_model = model
+        self.window_size = window_size  # look-back window size for predictions
+        self.td = time_difference  # time difference between predictions
 
-    def encoding(self, input, mask, static=None, delta=None, timesteps=None, return_all=False):
-        return self.model.encoding(input, mask, static, delta, timesteps, return_all)
+    def forward(self, input, mask, static=None, delta=None, timesteps=None, return_all=False):
+        B, _, F = input.shape
+        
+        # Preallocate tensors for stacking
+        stacked_input = torch.zeros((2 * B, self.window_size, F), dtype=input.dtype, device=input.device)
+        stacked_mask = torch.zeros((2 * B, self.window_size, F), dtype=mask.dtype, device=mask.device)
+        
+        cur_x, prev_x = create_cur_and_prev_input(input, self.window_size, self.td)
+        cur_mask, prev_mask = create_cur_and_prev_input(mask, self.window_size, self.td)
+        
+        stacked_input[:B] = cur_x
+        stacked_input[B:] = prev_x
+
+        stacked_mask[:B] = cur_mask
+        stacked_mask[B:] = prev_mask
+
+        # Run prediction on stacked data
+        stacked_prob = self.single_model.predict(stacked_input, stacked_mask)
+        
+        # Calculate difference
+        cur_prob = stacked_prob[:B]
+        prev_prob = stacked_prob[B:]
+        
+        prob_diff = cur_prob - prev_prob
+        return prob_diff
 
     def predict(self, *args, **kwargs):
         return self.forward(*args, **kwargs)
 
-    def forward(self, input, mask, static=None, delta=None, timesteps=None, return_all=False):
-        print(f"{input.shape=}")
+    def encoding(self, input, mask, static=None, delta=None, timesteps=None, return_all=False):
+        return self.single_model.encoding(input, mask, static, delta, timesteps, return_all)
 
-        cur_input = input
-        prev_input = input[:, :-self.td]
-        if cur_input.shape[1] > self.window_size:
-            cur_input = cur_input[:, -self.window_size:]
-        else:
-            padding = cur_input[:, 0:1].repeat(1, self.window_size - cur_input.shape[1], 1)
-            cur_input = torch.cat([padding, cur_input], dim=1)
-        if prev_input.shape[1] > self.window_size:
-            prev_input = prev_input[:, :-self.window_size]
-        else:
-            padding = prev_input[:, 0:1].repeat(1, self.window_size - prev_input.shape[1], 1)
-            prev_input = torch.cat([padding, prev_input], dim=1)
 
-        cur_mask = mask
-        prev_mask = mask[:, :-self.td]
-        if cur_mask.shape[1] > self.window_size:
-            cur_mask = cur_mask[:, -self.window_size:]
-        else:
-            padding = cur_mask[:, 0:1].repeat(1, self.window_size - cur_mask.shape[1], 1)
-            cur_mask = torch.cat([padding, cur_mask], dim=1)
-        if prev_mask.shape[1] > self.window_size:
-            prev_mask = prev_mask[:, :-self.window_size]
-        else:
-            padding = prev_mask[:, 0:1].repeat(1, self.window_size - prev_mask.shape[1], 1)
-            prev_mask = torch.cat([padding, prev_mask], dim=1)
+class TimeXPredictionDifferenceWrapper(TorchModel):
+    def __init__(self, args, model):
+        super().__init__(42, 1, 64, 'cuda')
+        self.args = args
+        self.single_model = model
+        self.window_size = args.window_size  # look-back window size for predictions
+        self.td = args.time_difference  # time difference between predictions
 
-        # Process timesteps if provided
-        if timesteps is None:
-            timesteps = torch.linspace(0, 1, input.shape[1]).unsqueeze(0).repeat(input.size(0), 1).to(input.device)
-        timesteps = timesteps.unsqueeze(-1)
-        
-        cur_timesteps = timesteps
-        prev_timesteps = timesteps[:, :-self.td]
-        if cur_timesteps.shape[1] > self.window_size:
-            cur_timesteps = cur_timesteps[:, -self.window_size:]
-        else:
-            padding = cur_timesteps[:, 0:1].repeat(1, self.window_size - cur_timesteps.shape[1], 1)
-            cur_timesteps = torch.cat([padding, cur_timesteps], dim=1)
-        if prev_timesteps.shape[1] > self.window_size:
-            prev_timesteps = prev_timesteps[:, :-self.window_size]
-        else:
-            padding = prev_timesteps[:, 0:1].repeat(1, self.window_size - prev_timesteps.shape[1], 1)
-            prev_timesteps = torch.cat([padding, prev_timesteps], dim=1)
+    def forward(self, input, time, captum_input=False, get_embedding=False, get_agg_embed=False):
+        #if timesteps is None:
+        #    timesteps = torch.linspace(0, 1, input.shape[1]).unsqueeze(0).repeat(input.size(0), 1).to(input.device)
+        #timesteps = timesteps.unsqueeze(-1)
 
-        # import pdb; pdb.set_trace()
+        cur_input = input[:, -self.window_size:].clone()
+        #cur_timesteps = timesteps.clone()
+        #if cur_input.shape[1] > self.window_size:
+        #    cur_input = cur_input[:, -self.window_size:]
+        #    cur_timesteps = cur_timesteps[:, -self.window_size:]
 
-        # Stack current and previous data
+        prev_input = input[:, -(self.window_size+self.td):-self.td, :].clone()
+        #prev_input = input.clone()
+        #prev_input[:, self.td:, :] = input[:, :-self.td, :]
+        #prev_timesteps = timesteps.clone()
+        #prev_timesteps[:, self.td:, :] = timesteps[:, :-self.td, :]
+        #if prev_input.shape[1] > self.window_size:
+        #    prev_input = prev_input[:, :-self.window_size]
+        #     prev_mask = prev_mask[:, :-self.window_size]
+        #     prev_timesteps = prev_timesteps[:, :-self.window_size]
         stacked_input = torch.cat([cur_input, prev_input], dim=0)
-        stacked_mask = torch.cat([cur_mask, prev_mask], dim=0)
-        stacked_timesteps = torch.cat([cur_timesteps, prev_timesteps], dim=0)
+        #stacked_timesteps = torch.cat([cur_timesteps, prev_timesteps], dim=0)
 
-        # Forward through model in parallel
-        stacked_prob = self.activation(self.model(stacked_input, stacked_mask, stacked_timesteps))
-
-        # Split the output back into current and previous
+        #stacked_prob = self.single_model.predict(stacked_input, stacked_mask, stacked_timesteps)
         batch_size = cur_input.size(0)
-        cur_prob = stacked_prob[:batch_size]
-        prev_prob = stacked_prob[batch_size:]
-        
-        # Calculate the difference
-        prob_diff = cur_prob - prev_prob
-        return prob_diff
+        if get_embedding:
+            pred, emb = self.single_model(stacked_input, None, get_embedding=get_embedding)
+            if emb.shape[0] != batch_size * 2:
+                emb = emb.transpose(0, 1)
+            if len(emb.shape) != 2:
+                emb = emb.reshape(emb.shape[0], -1)
+                
+            cur_emb = emb[:batch_size]
+            prev_emb = emb[batch_size:]
+            emb_diff = cur_emb - prev_emb
+            #emb_diff = torch.cat([prev_emb, cur_emb], dim=1)
+        elif get_agg_embed:
+            pred, agg_emb, emb = self.single_model(stacked_input, None, get_agg_embed=get_agg_embed)
+            cur_agg_emb = agg_emb[:batch_size]
+            prev_agg_emb = agg_emb[batch_size:]
+            agg_emb_diff = cur_agg_emb - prev_agg_emb
+            emb = emb.transpose(1, 0)[:, :, :cur_input.size(2)]
+            cur_emb = emb[:batch_size]
+            prev_emb = emb[batch_size:]
+            emb_diff = cur_emb - prev_emb
+        else:
+            pred = self.single_model(stacked_input, None, get_embedding=get_embedding)
+
+        cur_pred = pred[:batch_size]
+        prev_pred = pred[batch_size:]
+        pred_diff = cur_pred - prev_pred
+
+        if get_embedding:
+            return pred_diff, emb_diff
+        elif get_agg_embed:
+            return pred_diff, agg_emb_diff, emb_diff
+        else:
+            return pred_diff
+
+    def predict(self, *args, **kwargs):
+        return self.forward(*args, **kwargs)
+
+    def encoding(self, input, mask, static=None, delta=None, timesteps=None, return_all=False):
+        return self.single_model.encoding(input, mask, static, delta, timesteps, return_all)
 
 
 class EnsembleModel(TorchModel):

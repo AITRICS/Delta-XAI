@@ -1,291 +1,260 @@
 from __future__ import annotations
 
-from typing import Dict, Tuple
+from typing import Dict, Tuple, List
 
 import numpy as np
-import torch
+import pandas as pd
 
 
 class Masker:
-    """
-    A class used to compute performance drop using different masking methods.
-    """
-
     def __init__(
         self,
-        top: int | float,
+        top_points: int | float,
+        top_ratio: int | float,
+        use_top_points: bool,
         absolutize: bool,
-        num_last_timesteps: int | None = None,
+        substitution: str = "carry_forward",
     ):
-        self.top = top
-        self.absolutize = absolutize
-        self.num_last_timesteps = num_last_timesteps
-        self.select_top = True
-        self.mask_value = 0
+        self.top_points     = top_points
+        self.top_ratio      = top_ratio
+        self.use_top_points = use_top_points
+        self.absolutize     = absolutize
+        self.substitution   = substitution  # "carry_forward", "zero", or "mean"
+        self.select_top     = True
+        self.mask_value     = 0
 
-        self.start_masked_count = None
-        self.all_masked_count = None
-        self.feature_masked = None
+        print(f"{substitution=}")
 
-    def get_name(self):
-        if self.num_last_timesteps is not None:
-            last_ts_suffix = f"_last{self.num_last_timesteps}"
+        # to be filled by precompute_rankings()
+        self.inst_rankings_top: Dict[int, np.ndarray] = {}
+        self.inst_rankings_bottom: Dict[int, np.ndarray] = {}
+
+        # patient‐level rankings if you use macro_mask
+        self.macro_rankings_top: Dict[int, Dict[int, np.ndarray]] = {}
+        self.macro_rankings_bottom: Dict[int, Dict[int, np.ndarray]] = {}
+
+        # tracking how many were masked
+        self.start_masked_count: Dict[int, np.ndarray] = {}
+        self.all_masked_count:   Dict[int, np.ndarray] = {}
+
+    def get_name(self) -> str:
+        return f"top{self.top_points}_{self.top_ratio}_{self.use_top_points}"
+
+    def precompute_rankings(
+        self,
+        importances: Dict[int, np.ndarray],
+        x: np.ndarray,
+        mask: np.ndarray,
+        pids: np.ndarray,
+        intervals: np.ndarray,
+        select_top: bool,
+    ) -> None:
+        B, T, F = x.shape
+        N = T * F
+
+        # --------- k selection (unchanged) ---------
+        if self.use_top_points:
+            max_k = min(int(self.top_points), N)
         else:
-            last_ts_suffix = "_allts"
+            max_k = int(np.ceil(self.top_ratio * N))
 
-        return f"top{self.top}{last_ts_suffix}"
+        # ============================================================
+        # INSTANCE‐LEVEL partial‐sort (AS-IS — unchanged logic)
+        # ============================================================
+        for cv, imp in importances.items():
+            scores = np.abs(imp) if self.absolutize else imp.copy()
+            observed = mask > 0
 
-    # def mask(
-    #     self,
-    #     x: np.ndarray,
-    #     mask: np.ndarray,
-    #     importances: Dict[int, np.ndarray],
-    # ) -> Tuple[Dict[int, np.ndarray], Dict[int, np.ndarray], Dict[int, np.ndarray]]:
-    #     new_xs = {}
-    #     new_masks = {}
-    #     importance_masks = {}
-    #     self.start_masked_count = {}
-    #     self.all_masked_count = {}
+            if not select_top:
+                scores = -scores
+                # Set unobserved points to -inf to exclude them from top rankings
+                scores[~observed] = float("-inf")
 
-    #     if isinstance(x, torch.Tensor):
-    #         x = x.cpu().numpy()
-    #     if isinstance(mask, torch.Tensor):
-    #         mask = mask.cpu().numpy()
+            flat = scores.reshape(B, -1)  # (B, N)
+            # pick top‐max_k unsorted
+            idx_unsorted = np.argpartition(-flat, max_k - 1, axis=1)[:, :max_k]  # (B, max_k)
+            # now sort those top‐max_k
+            topk_scores = np.take_along_axis(flat, idx_unsorted, axis=1)
+            order = np.argsort(-topk_scores, axis=1)
 
-    #     batch_size, seq_len, feat_dim = x.shape
-    #     for cv, importance_scores in importances.items():
-    #         new_x = x.copy()
-    #         new_mask = mask.copy()
-    #         full_importance_mask = np.zeros((batch_size, seq_len, feat_dim))
-    #         if self.num_last_timesteps is not None:
-    #             timesteps = []
-    #             for i in range(min(self.num_last_timesteps, seq_len)):
-    #                 timesteps.append(seq_len - 1 - i)
-    #             if not timesteps:
-    #                 timesteps = [seq_len - 1]
-    #         else:
-    #             timesteps = list(range(seq_len))
+            if select_top:
+                self.inst_rankings_top[cv] = np.take_along_axis(idx_unsorted, order, axis=1)
+            else:
+                self.inst_rankings_bottom[cv] = np.take_along_axis(idx_unsorted, order, axis=1)
 
-    #         observed_mask_all = mask[:, timesteps, :] > 0
-    #         observed_points_count_all = np.sum(observed_mask_all, axis=(1, 2))
+        # ============================================================
+        # NEW MACRO RANKINGS (per prediction point, aggregated per pid)
+        #   - vectorized: no loops over B
+        #   - aggregate mean over overlapping (pid, absolute-time) points
+        #   - project aggregated means back to each (b,t), then rank per-instance
+        # ============================================================
+        intervals_int = np.floor(intervals).astype(int)        # (B,)
+        t_idx = np.arange(T)[None, :]                          # (1, T)
+        abs_time = intervals_int[:, None] - (T - 1 - t_idx)    # (B, T), can be negative; that's fine
 
-    #         all_ts_scores = importance_scores[:, timesteps, :]
-    #         if self.absolutize:
-    #             all_ts_scores = np.abs(all_ts_scores)
+        # Flatten keys for grouping by (pid, abs_time)
+        BT = B * T
+        pids_flat = np.repeat(pids.astype(np.int64), T)        # (BT,)
+        abs_flat = abs_time.ravel().astype(np.int64)           # (BT,)
+        keys_flat = np.stack([pids_flat, abs_flat], axis=1)    # (BT, 2)
 
-    #         flattened_scores = all_ts_scores.reshape(batch_size, -1)
-    #         flattened_observed = observed_mask_all.reshape(batch_size, -1)
+        # import pdb; pdb.set_trace()
 
-    #         for b in range(batch_size):
-    #             instance_scores = flattened_scores[b].copy()
-    #             instance_observed = flattened_observed[b]
-                
-    #             if self.select_top:
-    #                 # Original logic for masking top points
-    #                 valid_scores = instance_scores[instance_observed]
-    #                 valid_indices = np.where(instance_observed)[0]
-    #                 if len(valid_scores) == 0:
-    #                     continue
+        # Unique groups and inverse map: group_id[b*t + t] in [0..G-1]
+        unique_keys, group_id = np.unique(keys_flat, axis=0, return_inverse=True)  # group_id: (BT,)
+        G = unique_keys.shape[0]
 
-    #                 if isinstance(self.top, float):
-    #                     max_to_mask = np.ceil(self.top * len(valid_scores)).astype(int)
-    #                 else:
-    #                     max_to_mask = self.top
-    #                 max_to_mask = min(max_to_mask, len(valid_scores))
+        for cv, imp in importances.items():
+            # Base scores (optionally absolutized)
+            scores = np.abs(imp) if self.absolutize else imp.copy()   # (B, T, F)
+            observed = (mask > 0)                                     # (B, T, F)
 
-    #                 sorted_indices = np.argsort(-valid_scores)
-    #                 to_mask_indices = valid_indices[sorted_indices[:max_to_mask]]
-    #             else:
-    #                 missing_indices = np.where(~instance_observed)[0]
-    #                 valid_scores = instance_scores[instance_observed]
-    #                 valid_indices = np.where(instance_observed)[0]
-    #                 if len(valid_scores) > 0:  # Only if we have observed points
-    #                     if isinstance(self.top, float):
-    #                         num_to_mask = np.ceil(self.top * len(valid_scores)).astype(int)
-    #                     else:
-    #                         num_to_mask = self.top
-    #                     num_to_mask = min(num_to_mask, len(valid_scores))
-                        
-    #                     sorted_indices = np.argsort(valid_scores)  # Sort in ascending order
-    #                     lowest_observed_indices = valid_indices[sorted_indices[:num_to_mask]]
-                        
-    #                     # Combine missing and lowest observed indices
-    #                     to_mask_indices = np.concatenate([missing_indices, lowest_observed_indices])
-    #                 else:
-    #                     to_mask_indices = missing_indices
+            # Exclude unobserved and exact zeros (to match prior "exclude zeros" behavior)
+            scores_flat = scores.reshape(BT, F).astype(float)         # (BT, F)
+            observed_flat = observed.reshape(BT, F)
+            valid_flat = observed_flat & np.isfinite(scores_flat)
+            if True:  # keep this branch if you want zeros excluded
+                valid_flat &= (scores_flat != 0)
 
-    #             for idx in to_mask_indices:
-    #                 t_idx = timesteps[idx // feat_dim]
-    #                 f_idx = idx % feat_dim
+            # Prepare values: set invalid entries to 0 for accumulation
+            values_flat = np.where(valid_flat, scores_flat, 0.0)
 
-    #                 if t_idx == 0:
-    #                     new_x[b, 0, f_idx] = self.mask_value
-    #                 else:
-    #                     new_x[b, t_idx, f_idx] = new_x[b, t_idx - 1, f_idx]
+            # --------- Aggregate sums and counts per (group_id, feature) WITHOUT looping over B ---------
+            sums = np.zeros((G, F), dtype=float)
+            cnts = np.zeros((G, F), dtype=float)
 
-    #                 new_mask[b, t_idx, f_idx] = 0
-    #                 full_importance_mask[b, t_idx, f_idx] = 1
+            # Add values per group row-wise (each row adds its feature vector)
+            np.add.at(sums, group_id, values_flat)
+            np.add.at(cnts, group_id, valid_flat.astype(float))
 
-    #         new_xs[cv] = new_x
-    #         new_masks[cv] = new_mask
-    #         importance_masks[cv] = full_importance_mask
+            # import pdb; pdb.set_trace()
 
-    #         self.start_masked_count[cv] = full_importance_mask
-    #         self.all_masked_count[cv] = full_importance_mask
+            # Means per (group, feature)
+            with np.errstate(invalid='ignore', divide='ignore'):
+                means = sums / cnts   # NaN where cnt==0
 
-    #     return new_xs, new_masks, importance_masks
+            # --------- Project pid-level means back to each (b,t) by group_id ---------
+            means_bt = means[group_id, :]                  # (BT, F)
+            cnts_bt  = cnts[group_id, :]                   # (BT, F)
+            aggregated = means_bt.reshape(B, T, F)         # (B, T, F)
+            counts_agg = cnts_bt.reshape(B, T, F)          # (B, T, F)
+
+            # Valid macro positions: observed in this instance and aggregated count > 0 and finite mean
+            valid_macro = (mask > 0) & (counts_agg > 0) & np.isfinite(aggregated)
+
+            # --------- Per-instance macro top/bottom-k on aggregated scores ---------
+            flat_vals = aggregated.reshape(B, -1)          # (B, N)
+            flat_valid = valid_macro.reshape(B, -1)        # (B, N)
+            vals = flat_vals.copy()
+
+            if select_top:
+                vals[~flat_valid] = -np.inf
+                idx_unsorted = np.argpartition(-vals, max_k - 1, axis=1)[:, :max_k]
+                picked = np.take_along_axis(vals, idx_unsorted, axis=1)
+                order = np.argsort(-picked, axis=1)
+                self.macro_rankings_top[cv] = np.take_along_axis(idx_unsorted, order, axis=1)
+            else:
+                vals[~flat_valid] = np.inf
+                idx_unsorted = np.argpartition(vals, max_k - 1, axis=1)[:, :max_k]
+                picked = np.take_along_axis(vals, idx_unsorted, axis=1)
+                order = np.argsort(picked, axis=1)
+                self.macro_rankings_bottom[cv] = np.take_along_axis(idx_unsorted, order, axis=1)
 
     def mask(
         self,
         x: np.ndarray,
         mask: np.ndarray,
         importances: Dict[int, np.ndarray],
+        macro=False,
     ) -> Tuple[Dict[int, np.ndarray], Dict[int, np.ndarray], Dict[int, np.ndarray]]:
         """
-        Optimized version of the mask function that uses vectorized operations
-        and parallel processing for batch items to significantly improve performance.
+        Instance‐level masking using only the precomputed top‐k indices,
+        and pandas for carry‐forward fill.
         """
-        # Convert torch tensors to numpy if needed
-        if isinstance(x, torch.Tensor):
-            x = x.cpu().numpy()
-        if isinstance(mask, torch.Tensor):
-            mask = mask.cpu().numpy()
+        B, T, F = x.shape
+        N = T * F
 
-        batch_size, seq_len, feat_dim = x.shape
-        
-        # Initialize result dictionaries
-        new_xs = {}
-        new_masks = {}
-        importance_masks = {}
-        self.start_masked_count = {}
-        self.all_masked_count = {}
+        # pre‐allocate scratch buffers
+        new_x    = x.astype(float)             # single copy
+        new_m    = mask.copy()                 # single copy
+        fm       = np.zeros((B, T, F), bool)
 
-        # Pre-calculate timesteps once (outside the loop)
-        if self.num_last_timesteps is not None:
-            timesteps = list(range(max(0, seq_len - self.num_last_timesteps), seq_len))
-            if not timesteps:
-                timesteps = [seq_len - 1]
-        else:
-            timesteps = list(range(seq_len))
-        
-        timesteps_array = np.array(timesteps)
-        
-        # Process each importance score set
-        for cv, importance_scores in importances.items():
-            # Create copies only once
-            new_x = x.copy()
-            new_mask = mask.copy()
-            full_importance_mask = np.zeros((batch_size, seq_len, feat_dim), dtype=bool)
+        # precompute per‐sample means if needed
+        if self.substitution == "mean":
+            obs   = mask > 0
+            tmp   = np.where(obs, x, np.nan)
+            means = np.nanmean(tmp, axis=1)      # (B, F)
+            means = np.nan_to_num(means, nan=self.mask_value)
+
+        out_xs, out_ms, out_fm = {}, {}, {}
+
+        for cv, imp in importances.items():
+            # Initialize drop mask
+            drop = np.zeros((B, T, F), bool)
             
-            # Extract the relevant timesteps for observed mask and scores
-            observed_mask_all = mask[:, timesteps, :] > 0
-            all_ts_scores = importance_scores[:, timesteps, :]
+            # When select_top is False, first mask all unobserved points
+            if not self.select_top:
+                drop = mask == 0
             
-            if self.absolutize:
-                all_ts_scores = np.abs(all_ts_scores)
-            
-            # Reshape for easier batch processing
-            flattened_scores = all_ts_scores.reshape(batch_size, -1)
-            flattened_observed = observed_mask_all.reshape(batch_size, -1)
-            
-            # Function to process a single batch item
-            def process_batch_item(b):
-                instance_scores = flattened_scores[b]
-                instance_observed = flattened_observed[b]
-                
-                # Return empty arrays if no observed points
-                if not np.any(instance_observed):
-                    return [], [], [], np.zeros((seq_len, feat_dim), dtype=bool)
-                
-                valid_indices = np.where(instance_observed)[0]
-                valid_scores = instance_scores[valid_indices]
-                
-                # Calculate how many points to mask
-                if isinstance(self.top, float):
-                    num_to_mask = int(np.ceil(self.top * len(valid_scores)))
-                else:
-                    num_to_mask = min(self.top, len(valid_scores))
-                
-                # Determine indices to mask based on strategy
+            # Then apply masking to observed points based on importance rankings
+            if macro:
                 if self.select_top:
-                    # Select highest importance scores
-                    sorted_indices = np.argsort(-valid_scores)
-                    to_mask_flat_indices = valid_indices[sorted_indices[:num_to_mask]]
+                    ranked = self.macro_rankings_top[cv]       # (B, max_k)
                 else:
-                    # Select lowest importance scores and include missing points
-                    missing_indices = np.where(~instance_observed)[0]
-                    
-                    if len(valid_scores) > 0:
-                        sorted_indices = np.argsort(valid_scores)  # Ascending order
-                        lowest_observed_indices = valid_indices[sorted_indices[:num_to_mask]]
-                        to_mask_flat_indices = np.concatenate([missing_indices, lowest_observed_indices])
-                    else:
-                        to_mask_flat_indices = missing_indices
+                    ranked = self.macro_rankings_bottom[cv]    # (B, max_k)
+            else:
+                if self.select_top:
+                    ranked = self.inst_rankings_top[cv]       # (B, max_k)
+                else:
+                    ranked = self.inst_rankings_bottom[cv]    # (B, max_k)
                 
-                # Convert flat indices to time and feature indices
-                t_indices = timesteps_array[to_mask_flat_indices // feat_dim]
-                f_indices = to_mask_flat_indices % feat_dim
-                
-                # Create batch indices array
-                batch_indices = np.full(len(t_indices), b, dtype=int)
-                
-                # Create importance mask for this batch item
-                batch_importance_mask = np.zeros((seq_len, feat_dim), dtype=bool)
-                for t_idx, f_idx in zip(t_indices, f_indices):
-                    batch_importance_mask[t_idx, f_idx] = True
-                    
-                return batch_indices, t_indices, f_indices, batch_importance_mask
+            # Compute total number of points to mask
+            if self.use_top_points:
+                k = min(int(self.top_points), N)
+            else:
+                k = int(np.ceil(self.top_ratio * N))
             
-            # Process all batch items in parallel
-            from concurrent.futures import ThreadPoolExecutor
+            if k > 0:
+                # Apply topk to each sample
+                topk = ranked[:, :k]  # (B, k)
+                # Convert to indices in 3D space
+                b_indices = np.repeat(np.arange(B)[:, None], topk.shape[1], axis=1)
+                t_indices = (topk // F) 
+                f_indices = (topk % F)
+                drop[b_indices, t_indices, f_indices] = True
+
+            # Apply mask
+            new_m[:] = mask
+            new_m[drop] = 0
+            fm[:]      = drop
+            new_x[:]   = x
             
-            # Use ThreadPoolExecutor for parallelization
-            # Note: ProcessPoolExecutor could be used for CPU-bound tasks, but has more overhead for serialization
-            with ThreadPoolExecutor() as executor:
-                results = list(executor.map(process_batch_item, range(batch_size)))
-            
-            # Unpack results and combine them
-            all_batch_indices = []
-            all_time_indices = []
-            all_feat_indices = []
-            
-            for b, (batch_indices, t_indices, f_indices, batch_importance_mask) in enumerate(results):
-                all_batch_indices.extend(batch_indices)
-                all_time_indices.extend(t_indices)
-                all_feat_indices.extend(f_indices)
-                full_importance_mask[b] = batch_importance_mask
-            
-            # Vectorized masking using collected indices
-            if all_batch_indices:  # Only proceed if we have points to mask
-                batch_indices = np.array(all_batch_indices)
-                time_indices = np.array(all_time_indices)
-                feat_indices = np.array(all_feat_indices)
-                
-                # Set mask values to 0 in one operation
-                new_mask[batch_indices, time_indices, feat_indices] = 0
-                
-                # Handle the x values - special case for t_idx=0
-                zero_time_mask = time_indices == 0
-                if np.any(zero_time_mask):
-                    # For t_idx=0, set to mask_value
-                    zero_b = batch_indices[zero_time_mask]
-                    zero_f = feat_indices[zero_time_mask]
-                    new_x[zero_b, 0, zero_f] = self.mask_value
-                
-                # For t_idx>0, use values from previous timestep
-                nonzero_time_mask = ~zero_time_mask
-                if np.any(nonzero_time_mask):
-                    nonzero_b = batch_indices[nonzero_time_mask]
-                    nonzero_t = time_indices[nonzero_time_mask]
-                    nonzero_f = feat_indices[nonzero_time_mask]
-                    new_x[nonzero_b, nonzero_t, nonzero_f] = new_x[nonzero_b, nonzero_t - 1, nonzero_f]
-            
-            # Store results
-            new_xs[cv] = new_x
-            new_masks[cv] = new_mask
-            importance_masks[cv] = full_importance_mask
-            
-            self.start_masked_count[cv] = full_importance_mask
-            self.all_masked_count[cv] = full_importance_mask
-        
-        return new_xs, new_masks, importance_masks
+            if self.substitution == "carry_forward":
+                # mark masked as nan
+                new_x[drop] = np.nan
+                # efficient pandas forward‐fill: reshape to (B*F, T) for batch processing
+                x_reshaped = new_x.transpose(0, 2, 1).reshape(-1, T)  # (B*F, T)
+                df = pd.DataFrame(x_reshaped)
+                filled = df.ffill(axis=1).fillna(self.mask_value).values
+                new_x[:] = filled.reshape(B, F, T).transpose(0, 2, 1)
+
+            elif self.substitution == "zero":
+                new_x[:] = x
+                new_x[drop] = self.mask_value
+
+            elif self.substitution == "mean":
+                new_x[:] = x
+                mexp = means[:, None, :]
+                new_x[drop] = mexp[drop]
+
+            else:
+                raise ValueError(f"Unknown substitution: {self.substitution}")
+
+            # 4) store results
+            out_xs[cv] = new_x.copy().astype(x.dtype)
+            out_ms[cv] = new_m.copy().astype(mask.dtype)
+            out_fm[cv] = fm.copy().astype(int)
+            self.start_masked_count[cv] = out_fm[cv].copy()
+            self.all_masked_count[cv]   = out_fm[cv].copy()
+
+        return out_xs, out_ms, out_fm

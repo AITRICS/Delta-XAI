@@ -12,7 +12,7 @@ class GT(BaseExplainer):
     def _initialize_explainer(self) -> None:
         pass
 
-    def attribute(self, input) -> np.ndarray:
+    def attribute(self, input) -> torch.Tensor:
         self.base_model.eval()
         self.base_model.zero_grad()
 
@@ -26,7 +26,7 @@ class GT(BaseExplainer):
         num_steps = int(self.top)
         current_x = x.clone()
         
-        last_t_start = t_len - self.config.num_last_timesteps
+        last_t_start = t_len - self.config.time_difference
         num_t_f_pairs = (t_len - last_t_start) * n_features
         
         # Pre-compute mappings from linear indices to t,f coordinates
@@ -109,7 +109,7 @@ class GT(BaseExplainer):
             else:
                 break
             
-        return score.cpu().numpy()
+        return score
 
     def _get_base_name(self) -> str:
         return "GT"

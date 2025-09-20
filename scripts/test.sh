@@ -1,284 +1,441 @@
 run_main_table() {
+    # data
+    # data_list="mimic3o physionet19"
+    data_list="physionet19"
+    # data_list="physionet19"
     cv=0
-    num_ensemble=1
-    # seed_list="0 1 2 3 4"
-    seed_list="0"
-    
-    data_list="mimic3o physionet19"
+
+    # model
+    # modeltype_list="LSTM Transformer CNN"
     modeltype_list="LSTM"
-    # explainer_list="LIME GradSHAP IG DeepLIFT FO AFO FIT WinIT DeltaSHAP"
-    # explainer_dataset_pairs="TIMING:mimic3o DeltaSHAP:physionet19 GradSHAP:mimic3o GradSHAP:physionet19"
-    # explainer_dataset_pairs="NashIG:mimic3o NashIG:physionet19"
-    # explainer_dataset_pairs="TIMING:mimic3o TIMING:physionet19 IG:mimic3o IG:physionet19 DeepLIFT:mimic3o DeepLIFT:physionet19"
-    # explainer_dataset_pairs="ProIG:mimic3o ProIG:physionet19 IG:mimic3o IG:physionet19 DeepLIFT:mimic3o DeepLIFT:physionet19"
-    # explainer_dataset_pairs="ProIG:mimic3o IG:mimic3o HisIG:mimic3o ProIG:physionet19 IG:physionet19 HisIG:physionet19"
-    explainer_dataset_pairs="IG:mimic3o"
-    # explainer_dataset_pairs="ProIG:mimic3o IG:mimic3o HisIG:mimic3o"
-    # explainer_dataset_pairs="HisIG:mimic3o"
-    # explainer_dataset_pairs="GT:mimic3o GT:physionet19"
-    # explainer_dataset_pairs="IG:mimic3o"
-    # explainer_dataset_pairs="GT:mimic3o IG:mimic3o DeepLIFT:mimic3o TIMING:mimic3o"
-    # explainer_dataset_pairs="TIMING:mimic3o TIMING:physionet19"
-    num_max_jobs=6
-    
-    # for pair in ${explainer_dataset_pairs}; do
-    #     explainer=$(echo $pair | cut -d':' -f1)
-    #     target_dataset=$(echo $pair | cut -d':' -f2)
-        
-    #     for modeltype in ${modeltype_list}; do
-    #         for data in ${data_list}; do
-    #             # Skip if this dataset doesn't match the target dataset for this explainer
-    #             if [ "$data" != "$target_dataset" ]; then
-    #                 continue
-    #             fi
-                
-    #             ckptpath=ckpt/${modeltype}/${data}/model.best.pth.tar
-    #             datapath=data/${data}
-    #             for seed in ${seed_list}; do
-    #                 wait_n
-    #                 i=$((i + 1))
-                    
-    #                 # CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m run \
-    #                 CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m run \
-    #                 --eval \
-    #                 --cv ${cv} \
-    #                 --data ${data} \
-    #                 --testbs 1000 \
-    #                 --explainerseed ${seed} \
-    #                 --datapath ${datapath} \
-    #                 --modeltype ${modeltype} \
-    #                 --numensemble ${num_ensemble} \
-    #                 --ckptpath ${ckptpath} \
-    #                 --explainer ${explainer} \
-    #                 --num_last_timesteps 3 \
-    #                 --outpath output/${modeltype}_${data}_${explainer}_${seed} \
-    #                 --vis False \
-    #                 2>&1
-    #             done
-    #         done
-    #     done
-    # done
-    
-    for pair in ${explainer_dataset_pairs}; do
-        explainer=$(echo $pair | cut -d':' -f1)
-        target_dataset=$(echo $pair | cut -d':' -f2)
+    # modeltype_list="CNN"
+    # modeltype_list="Transformer"
 
+    # explainer
+    # explainer_list="LIME GradSHAP IG DeepLIFT FO AFO FIT WinIT TIMING"
+    # explainer_list="Dynamask Extrmask ContraLSP TimeX TimeXPP"
+    # explainer_list="ContraLSP"
+    # explainer_list="AFO TIMING SWING"
+    explainer_list="TimeXPP"
+    # explainer_list="IG"
+    # explainer_list="SWINGSINGLEFIXED"
+    # explainer_list="WinIT"
+
+    swing_n_samples=50
+
+    # evaluation
+    num_samples_per_instance=5
+    time_difference=1
+    top_points=50
+    top_ratio=0.01
+    use_top_points=True
+    #seed_list="0 1 2 3 4"
+    seed_list="0"
+    # run
+    num_max_jobs=5
+    i=0
+
+    for seed in ${seed_list}; do
         for modeltype in ${modeltype_list}; do
-            for data in ${data_list}; do
-                # Skip if this dataset doesn't match the target dataset for this explainer
-                if [ "$data" != "$target_dataset" ]; then
-                    continue
-                fi
-
-                ckptpath=ckpt/${modeltype}/${data}/model.best.pth.tar
-                datapath=data/${data}
-                for seed in ${seed_list}; do
+            for explainer in ${explainer_list}; do
+                for data in ${data_list}; do
+                    ckptpath=ckpt/${data}/${modeltype}/model.best.pth.tar
+                    datapath=data/${data}
                     wait_n
-                    i=$((i + 1))
 
-                    # CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m run \
                     CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m run \
-                    --eval \
-                    --cv ${cv} \
-                    --data ${data} \
-                    --testbs 250 \
-                    --explainerseed ${seed} \
-                    --datapath ${datapath} \
-                    --modeltype ${modeltype} \
-                    --numensemble ${num_ensemble} \
-                    --ckptpath ${ckptpath} \
-                    --explainer ${explainer} \
-                    --num_last_timesteps 20 \
-                    --top 5 \
-                    --outpath output/${modeltype}_${data}_${explainer}_${seed} \
-                    --vis False \
-                    --num_vis 30 \
-                    2>&1
+                        --eval \
+                        --cv ${cv} \
+                        --data ${data} \
+                        --testbs 200 \
+                        --explainerseed ${seed} \
+                        --datapath ${datapath} \
+                        --num_samples_per_instance ${num_samples_per_instance} \
+                        --time_difference ${time_difference} \
+                        --modeltype ${modeltype} \
+                        --ckptpath ${ckptpath} \
+                        --ckpt_save_path explainer_ckpt/${explainer}/${data}/${modeltype} \
+                        --explainer ${explainer} \
+                        --swing_n_samples ${swing_n_samples} \
+                        --num_samples_per_instance ${num_samples_per_instance} \
+                        --time_difference ${time_difference} \
+                        --top_points ${top_points} \
+                        --top_ratio ${top_ratio} \
+                        --use_top_points ${use_top_points} \
+                        --explainer ${explainer} \
+                        --outpath output/${modeltype}_${data}_${explainer}_${seed}_samples_${num_samples_per_instance}_td_${time_difference}_top_points_${top_points}_top_ratio_${top_ratio}_use_top_points_${use_top_points} \
+                        --vis False \
+                        --num_vis 150 \
+                        2>&1
+
+                    i=$((i + 1))
                 done
             done
         done
     done
 }
 
-ablation_study() {
+ablation_and_hparam() {
+    # data
+    data_list="mimic3o"
     cv=0
-    num_ensemble=1
-    
-    data=mimic3o
-    modeltype=LSTM
-    explainer=DeltaSHAP
-    seed_list="0 1 2 3 4"
-    
-    deltashap_n_samples=25
-    deltashap_normalize=True
-    deltashap_baseline=carryforward
-    
-    ckptpath=ckpt/${modeltype}/${data}/model.best.pth.tar
-    datapath=data/${data}
-    
-    # standard
-    for seed in ${seed_list}; do
-        CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m run \
-        --eval \
-        --cv ${cv} \
-        --data ${data} \
-        --testbs 250 \
-        --explainerseed ${seed} \
-        --datapath ${datapath} \
-        --modeltype ${modeltype} \
-        --numensemble ${num_ensemble} \
-        --ckptpath ${ckptpath} \
-        --explainer ${explainer} \
-        --deltashap_n_samples ${deltashap_n_samples} \
-        --deltashap_normalize ${deltashap_normalize} \
-        --deltashap_baseline ${deltashap_baseline} \
-        --outpath output/${modeltype}_${data}_${explainer}_${seed}_${deltashap_n_samples}_${deltashap_normalize}_${deltashap_baseline} \
-        --vis False \
-        2>&1
-        wait_n
-        i=$((i + 1))
-    done
-    
-    deltashap_n_samples_list="1 10 100"
-    deltashap_normalize=True
-    deltashap_baseline=carryforward
-    for deltashap_n_samples in ${deltashap_n_samples_list}; do
-        for seed in ${seed_list}; do
-            CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m run \
-            --eval \
-            --cv ${cv} \
-            --data ${data} \
-            --testbs 250 \
-            --explainerseed ${seed} \
-            --datapath ${datapath} \
-            --modeltype ${modeltype} \
-            --numensemble ${num_ensemble} \
-            --ckptpath ${ckptpath} \
-            --explainer ${explainer} \
-            --deltashap_n_samples ${deltashap_n_samples} \
-            --deltashap_normalize ${deltashap_normalize} \
-            --deltashap_baseline ${deltashap_baseline} \
-            --outpath output/${modeltype}_${data}_${explainer}_${seed}_${deltashap_n_samples}_${deltashap_normalize}_${deltashap_baseline} \
-            --vis False \
-            2>&1
-            wait_n
-            i=$((i + 1))
+
+    # model
+    modeltype_list="LSTM"
+
+    # evaluation
+    num_samples_per_instance=5
+    time_difference=24 # 1
+    top_points=50
+    top_ratio=0.01
+    use_top_points=True
+
+    # seed_list="0 1 2 3 4"
+    seed_list="0"
+
+    # explainer
+    explainer_list="SWING"
+
+    swing_overall_path_list="near far" # far
+
+    swing_baseline=carry_forward
+    swing_path=dual
+    swing_n_samples=50
+    swing_td=1
+    for swing_overall_path in ${swing_overall_path_list}; do
+        for modeltype in ${modeltype_list}; do
+            for explainer in ${explainer_list}; do
+                for data in ${data_list}; do
+                    ckptpath=ckpt/${data}/${modeltype}/model.best.pth.tar
+                    datapath=data/${data}
+                    for seed in ${seed_list}; do
+                        wait_n
+
+                        CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m run \
+                            --eval \
+                            --cv ${cv} \
+                            --data ${data} \
+                            --testbs 128 \
+                            --explainerseed ${seed} \
+                            --datapath ${datapath} \
+                            --num_samples_per_instance ${num_samples_per_instance} \
+                            --time_difference ${time_difference} \
+                            --modeltype ${modeltype} \
+                            --ckptpath ${ckptpath} \
+                            --ckpt_save_path explainer_ckpt/${explainer}/${data} \
+                            --top_points ${top_points} \
+                            --top_ratio ${top_ratio} \
+                            --use_top_points ${use_top_points} \
+                            --explainer ${explainer} \
+                            --swing_baseline ${swing_baseline} \
+                            --swing_path ${swing_path} \
+                            --swing_n_samples ${swing_n_samples} \
+                            --swing_td ${swing_td} \
+                            --swing_overall_path ${swing_overall_path} \
+                            --outpath output/${modeltype}_${data}_${explainer}_${swing_overall_path}_${swing_baseline}_${swing_path}_${swing_n_samples}_${swing_td}_${seed}_samples_${num_samples_per_instance}_td_${time_difference}_top_points_${top_points}_top_ratio_${top_ratio}_use_top_points_${use_top_points} \
+                            --vis False \
+                            --num_vis 10 \
+                            2>&1 &
+
+                            i=$((i + 1))
+                    done
+                done
+            done
         done
     done
-    
-    deltashap_n_samples=25
-    deltashap_normalize=True
-    deltashap_baseline_list="zero"
-    for deltashap_baseline in ${deltashap_baseline_list}; do
-        for seed in ${seed_list}; do
-            CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m run \
-            --eval \
-            --cv ${cv} \
-            --data ${data} \
-            --testbs 250 \
-            --explainerseed ${seed} \
-            --datapath ${datapath} \
-            --modeltype ${modeltype} \
-            --numensemble ${num_ensemble} \
-            --ckptpath ${ckptpath} \
-            --explainer ${explainer} \
-            --deltashap_n_samples ${deltashap_n_samples} \
-            --deltashap_normalize ${deltashap_normalize} \
-            --deltashap_baseline ${deltashap_baseline} \
-            --outpath output/${modeltype}_${data}_${explainer}_${seed}_${deltashap_n_samples}_${deltashap_normalize}_${deltashap_baseline} \
-            --vis False \
-            2>&1
-            wait_n
-            i=$((i + 1))
-        done
-    done
-    
-    deltashap_n_samples=25
-    deltashap_normalize_list="False"
-    deltashap_baseline=carryforward
-    for deltashap_normalize in ${deltashap_normalize_list}; do
-        for seed in ${seed_list}; do
-            CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m run \
-            --eval \
-            --cv ${cv} \
-            --data ${data} \
-            --testbs 250 \
-            --explainerseed ${seed} \
-            --datapath ${datapath} \
-            --modeltype ${modeltype} \
-            --numensemble ${num_ensemble} \
-            --ckptpath ${ckptpath} \
-            --explainer ${explainer} \
-            --deltashap_n_samples ${deltashap_n_samples} \
-            --deltashap_normalize ${deltashap_normalize} \
-            --deltashap_baseline ${deltashap_baseline} \
-            --outpath output/${modeltype}_${data}_${explainer}_${seed}_${deltashap_n_samples}_${deltashap_normalize}_${deltashap_baseline} \
-            --vis False \
-            2>&1
-            wait_n
-            i=$((i + 1))
-        done
-    done
-    
-    deltashap_n_samples_list="100"
-    deltashap_normalize=True
-    deltashap_baseline=carryforward
-    for deltashap_n_samples in ${deltashap_n_samples_list}; do
-        for seed in ${seed_list}; do
-            CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m run \
-            --eval \
-            --cv ${cv} \
-            --data ${data} \
-            --testbs 250 \
-            --explainerseed ${seed} \
-            --datapath ${datapath} \
-            --modeltype ${modeltype} \
-            --numensemble ${num_ensemble} \
-            --ckptpath ${ckptpath} \
-            --explainer ${explainer} \
-            --deltashap_n_samples ${deltashap_n_samples} \
-            --deltashap_normalize ${deltashap_normalize} \
-            --deltashap_baseline ${deltashap_baseline} \
-            --outpath output/${modeltype}_${data}_${explainer}_${seed}_${deltashap_n_samples}_${deltashap_normalize}_${deltashap_baseline} \
-            --vis False \
-            2>&1
-            wait_n
-            i=$((i + 1))
-        done
-    done
+
+    swing_overall_path=dual
+
+    # swing_baseline=zero
+    # swing_path=linear
+    # swing_n_samples=50
+    # swing_td=1
+    # for modeltype in ${modeltype_list}; do
+    #     for explainer in ${explainer_list}; do
+    #         for data in ${data_list}; do
+    #             ckptpath=ckpt/${data}/${modeltype}/model.best.pth.tar
+    #             datapath=data/${data}
+    #             for seed in ${seed_list}; do
+    #                 wait_n
+
+    #                 CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m run \
+    #                     --eval \
+    #                     --cv ${cv} \
+    #                     --data ${data} \
+    #                     --testbs 128 \
+    #                     --explainerseed ${seed} \
+    #                     --datapath ${datapath} \
+    #                     --num_samples_per_instance ${num_samples_per_instance} \
+    #                     --time_difference ${time_difference} \
+    #                     --modeltype ${modeltype} \
+    #                     --ckptpath ${ckptpath} \
+    #                     --ckpt_save_path explainer_ckpt/${explainer}/${data} \
+    #                     --top_points ${top_points} \
+    #                     --top_ratio ${top_ratio} \
+    #                     --use_top_points ${use_top_points} \
+    #                     --explainer ${explainer} \
+    #                     --swing_baseline ${swing_baseline} \
+    #                     --swing_path ${swing_path} \
+    #                     --swing_n_samples ${swing_n_samples} \
+    #                     --swing_td ${swing_td} \
+    #                     --outpath output/${modeltype}_${data}_${explainer}_${swing_baseline}_${swing_path}_${swing_n_samples}_${swing_td}_${seed}_samples_${num_samples_per_instance}_td_${time_difference}_top_points_${top_points}_top_ratio_${top_ratio}_use_top_points_${use_top_points} \
+    #                     --vis False \
+    #                     --num_vis 10 \
+    #                     2>&1
+
+    #                 i=$((i + 1))
+    #             done
+    #         done
+    #     done
+    # done
+
+    # swing_baseline=carry_forward
+    # swing_path=dual
+    # swing_n_samples=50
+    # swing_td=1
+
+    # # swing_path_list="linear old new dual"
+    # swing_path_list="old"
+    # # swing_path_list="linear new"
+    # for modeltype in ${modeltype_list}; do
+    #     for explainer in ${explainer_list}; do
+    #         for data in ${data_list}; do
+    #             ckptpath=ckpt/${data}/${modeltype}/model.best.pth.tar
+    #             datapath=data/${data}
+    #             for seed in ${seed_list}; do
+    #                 wait_n
+
+    #                 for swing_path in ${swing_path_list}; do
+    #                     CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m run \
+    #                         --eval \
+    #                         --cv ${cv} \
+    #                         --data ${data} \
+    #                         --testbs 128 \
+    #                         --explainerseed ${seed} \
+    #                         --datapath ${datapath} \
+    #                         --num_samples_per_instance ${num_samples_per_instance} \
+    #                         --time_difference ${time_difference} \
+    #                         --modeltype ${modeltype} \
+    #                         --ckptpath ${ckptpath} \
+    #                         --ckpt_save_path explainer_ckpt/${explainer}/${data} \
+    #                         --top_points ${top_points} \
+    #                         --top_ratio ${top_ratio} \
+    #                         --use_top_points ${use_top_points} \
+    #                         --explainer ${explainer} \
+    #                         --swing_baseline ${swing_baseline} \
+    #                         --swing_path ${swing_path} \
+    #                         --swing_n_samples ${swing_n_samples} \
+    #                         --swing_td ${swing_td} \
+    #                         --outpath output/${modeltype}_${data}_${explainer}_${swing_baseline}_${swing_path}_${swing_n_samples}_${swing_td}_${seed}_samples_${num_samples_per_instance}_td_${time_difference}_top_points_${top_points}_top_ratio_${top_ratio}_use_top_points_${use_top_points} \
+    #                         --vis False \
+    #                         --num_vis 10 \
+    #                         2>&1 &
+
+    #                     i=$((i + 1))
+    #                 done
+    #             done
+    #         done
+    #     done
+    # done
+
+    # swing_baseline=carry_forward
+    # swing_path=dual
+    # swing_n_samples=50
+    # swing_td=1
+
+    # # swing_n_samples_list="10 20 30 50 100"
+    # swing_n_samples_list="10 20"
+    # for modeltype in ${modeltype_list}; do
+    #     for explainer in ${explainer_list}; do
+    #         for data in ${data_list}; do
+    #             ckptpath=ckpt/${data}/${modeltype}/model.best.pth.tar
+    #             datapath=data/${data}
+
+    #             for seed in ${seed_list}; do
+    #                 for swing_n_samples in ${swing_n_samples_list}; do
+    #                     wait_n
+
+    #                     CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m run \
+    #                         --eval \
+    #                         --cv ${cv} \
+    #                         --data ${data} \
+    #                         --testbs 128 \
+    #                         --explainerseed ${seed} \
+    #                         --datapath ${datapath} \
+    #                         --num_samples_per_instance ${num_samples_per_instance} \
+    #                         --time_difference ${time_difference} \
+    #                         --modeltype ${modeltype} \
+    #                         --ckptpath ${ckptpath} \
+    #                         --ckpt_save_path explainer_ckpt/${explainer}/${data} \
+    #                         --top_points ${top_points} \
+    #                         --top_ratio ${top_ratio} \
+    #                         --use_top_points ${use_top_points} \
+    #                         --explainer ${explainer} \
+    #                         --swing_baseline ${swing_baseline} \
+    #                         --swing_path ${swing_path} \
+    #                         --swing_n_samples ${swing_n_samples} \
+    #                         --swing_td ${swing_td} \
+    #                         --outpath output/${modeltype}_${data}_${explainer}_${swing_baseline}_${swing_path}_${swing_n_samples}_${swing_td}_${seed}_samples_${num_samples_per_instance}_td_${time_difference}_top_points_${top_points}_top_ratio_${top_ratio}_use_top_points_${use_top_points} \
+    #                         --vis False \
+    #                         --num_vis 10 \
+    #                     2>&1 &
+
+    #                     i=$((i + 1))
+    #                 done
+    #             done
+    #         done
+    #     done
+    # done
+
+    # swing_baseline=carry_forward
+    # swing_path=dual
+    # swing_n_samples=50
+    # swing_td=1
+
+    # # swing_td_list="0 1 2 3 5 10"
+    # swing_td_list="3 4"
+    # for modeltype in ${modeltype_list}; do
+    #     for explainer in ${explainer_list}; do
+    #         for data in ${data_list}; do
+    #             ckptpath=ckpt/${data}/${modeltype}/model.best.pth.tar
+    #             datapath=data/${data}
+
+    #             for seed in ${seed_list}; do
+    #                 for swing_td in ${swing_td_list}; do
+    #                     wait_n
+
+    #                     CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m run \
+    #                     --eval \
+    #                     --cv ${cv} \
+    #                     --data ${data} \
+    #                     --testbs 128 \
+    #                     --explainerseed ${seed} \
+    #                     --datapath ${datapath} \
+    #                     --num_samples_per_instance ${num_samples_per_instance} \
+    #                     --time_difference ${time_difference} \
+    #                     --modeltype ${modeltype} \
+    #                     --ckptpath ${ckptpath} \
+    #                     --ckpt_save_path explainer_ckpt/${explainer}/${data} \
+    #                     --top_points ${top_points} \
+    #                     --top_ratio ${top_ratio} \
+    #                     --use_top_points ${use_top_points} \
+    #                     --explainer ${explainer} \
+    #                     --swing_baseline ${swing_baseline} \
+    #                     --swing_path ${swing_path} \
+    #                     --swing_n_samples ${swing_n_samples} \
+    #                     --swing_td ${swing_td} \
+    #                     --outpath output/${modeltype}_${data}_${explainer}_${swing_baseline}_${swing_path}_${swing_n_samples}_${swing_td}_${seed}_samples_${num_samples_per_instance}_td_${time_difference}_top_points_${top_points}_top_ratio_${top_ratio}_use_top_points_${use_top_points} \
+    #                     --vis False \
+    #                     --num_vis 10 \
+    #                     2>&1 &
+
+    #                     i=$((i + 1))
+    #                 done
+    #             done
+    #         done
+    #     done
+    # done
+
+    # seed_list="0"
+
+    # swing_baseline=zero
+    # swing_path=dual
+    # swing_n_samples=50
+    # swing_td=1
+
+    # for modeltype in ${modeltype_list}; do
+    #     for explainer in ${explainer_list}; do
+    #         for data in ${data_list}; do
+    #             ckptpath=ckpt/${data}/${modeltype}/model.best.pth.tar
+    #             datapath=data/${data}
+    #             for seed in ${seed_list}; do
+    #                 wait_n
+
+    #                 CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m run \
+    #                 --eval \
+    #                 --cv ${cv} \
+    #                 --data ${data} \
+    #                 --testbs 128 \
+    #                 --explainerseed ${seed} \
+    #                 --datapath ${datapath} \
+    #                 --num_samples_per_instance ${num_samples_per_instance} \
+    #                 --time_difference ${time_difference} \
+    #                 --modeltype ${modeltype} \
+    #                 --ckptpath ${ckptpath} \
+    #                 --ckpt_save_path explainer_ckpt/${explainer}/${data} \
+    #                 --top_points ${top_points} \
+    #                 --top_ratio ${top_ratio} \
+    #                 --use_top_points ${use_top_points} \
+    #                 --explainer ${explainer} \
+    #                 --swing_baseline ${swing_baseline} \
+    #                 --swing_path ${swing_path} \
+    #                 --swing_n_samples ${swing_n_samples} \
+    #                 --swing_td ${swing_td} \
+    #                 --outpath output/${modeltype}_${data}_${explainer}_${swing_baseline}_${swing_path}_${swing_n_samples}_${swing_td}_${seed}_samples_${num_samples_per_instance}_td_${time_difference}_top_points_${top_points}_top_ratio_${top_ratio}_use_top_points_${use_top_points} \
+    #                 --vis False \
+    #                 --num_vis 10 \
+    #                 2>&1 &
+
+    #                 i=$((i + 1))
+    #             done
+    #         done
+    #     done
+    # done
 }
 
 vis() {
-    cv=0
+    # data
+    # data_list="mimic3o physionet19"
     data_list="mimic3o"
+    # data_list="physionet19"
+    cv=0
+
+    # model
     modeltype_list="LSTM"
-    explainer_list="DeltaSHAP"
+    explainer_list="SWING SWINGOLD TIMING LIME GradSHAP IG DeepLIFT FO AFO FIT WinIT Dynamask Extrmask ContraLSP TimeX TimeXPP"
+
+    # evaluation
+    num_samples_per_instance=5
+    time_difference=1
+    top_points=50
+    top_ratio=0.01
+    use_top_points=True
     seed_list="0"
-    vis_dir="plots/ieee_access"
-    
-    for explainer in ${explainer_list}; do
+    num_max_jobs=5
+    i=0
+
+    for seed in ${seed_list}; do
         for modeltype in ${modeltype_list}; do
-            for data in ${data_list}; do
-                ckptpath=ckpt/${modeltype}/${data}/model.best.pth.tar
-                datapath=data/${data}
-                for seed in ${seed_list}; do
-                    CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m run \
-                    --eval \
-                    --cv ${cv} \
-                    --data ${data} \
-                    --testbs 1000 \
-                    --explainerseed ${seed} \
-                    --datapath ${datapath} \
-                    --modeltype ${modeltype} \
-                    --ckptpath ${ckptpath} \
-                    --explainer ${explainer} \
-                    --outpath output/${modeltype}_${data}_${explainer}_${seed} \
-                    --top 25 \
-                    --vis True \
-                    --num_vis 200 \
-                    --vis_dir ${vis_dir} \
-                    2>&1
+            for explainer in ${explainer_list}; do
+                for data in ${data_list}; do
+                    ckptpath=ckpt/${data}/${modeltype}/model.best.pth.tar
+                    datapath=data/${data}
                     wait_n
+
+                    CUDA_VISIBLE_DEVICES=${GPUS[i % ${NUM_GPUS}]} CUBLAS_WORKSPACE_CONFIG=:4096:8 python -m run \
+                        --eval \
+                        --cv ${cv} \
+                        --data ${data} \
+                        --testbs 10 \
+                        --explainerseed ${seed} \
+                        --datapath ${datapath} \
+                        --num_samples_per_instance ${num_samples_per_instance} \
+                        --time_difference ${time_difference} \
+                        --modeltype ${modeltype} \
+                        --ckptpath ${ckptpath} \
+                        --ckpt_save_path explainer_ckpt/${explainer}/${data}/${modeltype} \
+                        --explainer ${explainer} \
+                        --num_samples_per_instance ${num_samples_per_instance} \
+                        --time_difference ${time_difference} \
+                        --top_points ${top_points} \
+                        --top_ratio ${top_ratio} \
+                        --use_top_points ${use_top_points} \
+                        --explainer ${explainer} \
+                        --outpath output/${modeltype}_${data}_${explainer}_${seed}_samples_${num_samples_per_instance}_td_${time_difference}_top_points_${top_points}_top_ratio_${top_ratio}_use_top_points_${use_top_points} \
+                        --vis True \
+                        --num_vis 10 \
+                        2>&1
+
                     i=$((i + 1))
                 done
             done
@@ -296,9 +453,8 @@ wait_n() {
 
 GPUS=(0 1 2 3 4 5 6 7)
 NUM_GPUS=${#GPUS[@]}
-i=0
-num_max_jobs=5
+num_max_jobs=20
 
-run_main_table
-# ablation_study
-# vis
+# run_main_table
+# ablation_and_hparam
+vis

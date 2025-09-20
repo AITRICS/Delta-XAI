@@ -6,6 +6,7 @@ import contextlib
 import io
 
 import numpy as np
+import torch
 from pytorch_lightning import Trainer
 from pytorch_lightning.utilities.rank_zero import rank_zero_only
 from tint.attr import DynaMask
@@ -14,49 +15,30 @@ from explainer.base import BaseExplainer, ExplainerConfig
 
 
 class Dynamask(BaseExplainer):
-    """
-    The explainer for Dynamask method using the tint library implementation.
-    Dynamask learns a mask that identifies the most important features in time series data.
-    """
-
     def __init__(self, config: ExplainerConfig):
         super().__init__(config)
         self.explainer = None
         self.trainer = None
 
-        # Default parameters
-        self.max_epochs = 1000
+        self.max_epochs = 200
         self.keep_ratio = list(np.arange(0.1, 0.7, 0.1))
         self.size_reg_factor_init = 0.1
         self.size_reg_factor_dilation = 10000
         self.time_reg_factor = 0.0
-        self.batch_size = 100
         self.return_best_ratio = True
         self.perturbation = "fade_moving_average"
         self.deletion_mode = True
 
-        # Update parameters from config if available
         if hasattr(self.config, "additional_args") and self.config.additional_args:
             for key, value in self.config.additional_args.items():
                 if hasattr(self, key):
                     setattr(self, key, value)
 
     def _initialize_explainer(self) -> None:
-        """Initialize the Dynamask explainer and trainer"""
         self.explainer = DynaMask(self.base_model.predict)
-
-        # Create trainer once
-        if self.device.type == "cuda":
-            accelerator = "gpu"
-            device_id = [self.device.index] if self.device.index is not None else [0]
-        else:
-            accelerator = "cpu"
-            device_id = 1
-
         self.trainer = Trainer(
             max_epochs=self.max_epochs,
-            accelerator=accelerator,
-            devices=device_id,
+            accelerator="gpu",
             logger=False,
             enable_checkpointing=False,
             enable_progress_bar=False,
@@ -98,7 +80,7 @@ class Dynamask(BaseExplainer):
             # Restore original rank_zero_only
             rank_zero_only.__code__ = original_rank_zero_only.__code__
 
-    def attribute(self, input) -> np.ndarray:
+    def attribute(self, input) -> torch.Tensor:
         """
         Generate Dynamask attributions for time series data.
 
@@ -115,9 +97,6 @@ class Dynamask(BaseExplainer):
 
         # Unpack input
         x, mask = input[0], input[1]
-        x = x.to(self.device)
-
-        # Generate attributions with suppressed output
         with self.suppress_output():
             attribution_result = self.explainer.attribute(
                 x,
@@ -134,8 +113,7 @@ class Dynamask(BaseExplainer):
             attributions = attribution_result
 
         self.cleanup_attribution()
-
-        return attributions.detach().cpu().numpy()
+        return attributions
 
     def _get_base_name(self) -> str:
         return "Dynamask"

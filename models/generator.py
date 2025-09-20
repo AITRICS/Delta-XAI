@@ -5,6 +5,9 @@ import dataclasses
 import logging
 import pathlib
 from time import time
+import multiprocessing as mp
+from functools import partial
+import torch.multiprocessing as torch_mp
 
 import numpy as np
 import torch
@@ -280,8 +283,7 @@ class IndividualFeatureGenerator(torch.nn.Module):
             return reparam_samples, mu
 
     def run_one_epoch(
-        self, dataloader: DataLoader, run_train: bool, optimizer=None
-    ) -> float:
+        self, dataloader: DataLoader, run_train: bool, optimizer=None) -> float:
         """
         Run one epoch of training or inference.
 
@@ -447,6 +449,106 @@ class FeatureGenerator(BaseFeatureGenerator):
         seconds = torch.stack(seconds, dim=3)  # (t, bs, window, f)
         return firsts, seconds
 
+    def _train_feature_chunk(
+        self,
+        start_feature,
+        end_feature,
+        train_loader,
+        valid_loader,
+        num_epochs,
+        default_params,
+        device_id,
+        result_queue
+    ):
+        """Train a chunk of features in a separate process"""
+        try:
+            # Set the device for this process
+            if torch.cuda.is_available():
+                # Cycle through available GPUs if we have more processes than GPUs
+                num_gpus = torch.cuda.device_count()
+                actual_device_id = device_id % num_gpus
+                device = torch.device(f'cuda:{actual_device_id}')
+                torch.cuda.set_device(device)
+            else:
+                device = torch.device('cpu')
+            
+            print(f"Process {device_id} using device: {device}")
+            
+            for feature_idx in range(start_feature, end_feature):
+                # Create a new model instance for this feature
+                generator_model = IndividualFeatureGenerator(
+                    feature_size=self.feature_size,
+                    feature_index=feature_idx,
+                    device=device,
+                    gen_path=self.gen_path,
+                    hidden_size=self.hidden_size,
+                    prediction_size=self.prediction_size,
+                    conditional=self.conditional,
+                    data=self.data,
+                )
+                
+                # Move model to device immediately after creation
+                generator_model = generator_model.to(device)
+                
+                # Create optimizer
+                parameters = generator_model.parameters()
+                optimizer = torch.optim.Adam(
+                    parameters,
+                    lr=default_params["lr"],
+                    weight_decay=default_params["weight_decay"],
+                )
+
+                train_loss_trend = np.zeros(num_epochs + 1)
+                valid_loss_trend = np.zeros(num_epochs + 1)
+                best_loss = 1000000
+                best_epoch = -1
+
+                for epoch in range(num_epochs + 1):
+                    # Ensure data is on the correct device
+                    def move_to_device(batch):
+                        if isinstance(batch, (tuple, list)):
+                            return [b.to(device) if torch.is_tensor(b) else b for b in batch]
+                        return batch.to(device) if torch.is_tensor(batch) else batch
+
+                    # Create device-specific data loaders
+                    train_loader_device = [(move_to_device(batch[0]),) for batch in train_loader]
+                    valid_loader_device = [(move_to_device(batch[0]),) for batch in valid_loader]
+
+                    generator_model.run_one_epoch(train_loader_device, True, optimizer)
+                    train_loss = generator_model.run_one_epoch(train_loader_device, False, None)
+                    valid_loss = generator_model.run_one_epoch(valid_loader_device, False, None)
+                    
+                    train_loss_trend[epoch] = train_loss
+                    valid_loss_trend[epoch] = valid_loss
+
+                    if self.verbose and epoch % self.verbose_eval == 0:
+                        print(f"\nEpoch {epoch}")
+                        print(f"Generator Training Loss   ===> {train_loss}")
+                        print(f"Generator Validation Loss ===> {valid_loss}")
+
+                    if self.early_stopping:
+                        if valid_loss < best_loss:
+                            best_loss = valid_loss
+                            best_epoch = epoch
+                            # Save model state dict to CPU before saving
+                            state_dict = {k: v.cpu() for k, v in generator_model.state_dict().items()}
+                            torch.save(
+                                state_dict,
+                                str(generator_model._get_model_file_name()),
+                            )
+                            if self.verbose:
+                                print(f"save ckpt:in epoch {epoch}")
+
+                print(f"***** Training feature {feature_idx} *****")
+                print(f"Validation loss: {valid_loss_trend[-1]}")
+                
+                # Put results in queue
+                result_queue.put((feature_idx, train_loss_trend, valid_loss_trend, best_epoch))
+                
+        except Exception as e:
+            print(f"Error in process {device_id}: {str(e)}")
+            raise
+
     def train_generator(
         self,
         train_loader: DataLoader,
@@ -455,7 +557,7 @@ class FeatureGenerator(BaseFeatureGenerator):
         **kwargs,
     ) -> GeneratorTrainingResults:
         """
-        Train the generator.
+        Train the generator using multiprocessing for parallel training.
 
         Args:
             train_loader:
@@ -469,65 +571,91 @@ class FeatureGenerator(BaseFeatureGenerator):
         Returns:
             The training results for the generator.
         """
+        # Specify which features to train (only 25, 26, 27)
+        # feature_indices = [0, 1, 2]
+        feature_indices = list(range(self.feature_size))
+        
+        # Initialize arrays for all features, but we'll only fill the specified indices
         train_loss_trends = np.zeros((self.feature_size, num_epochs + 1))
         valid_loss_trends = np.zeros((self.feature_size, num_epochs + 1))
         best_epochs = np.zeros(self.feature_size, dtype=int)
 
-        for feature_to_predict, generator_model in enumerate(self.models):
-            tic = time()
+        print(f"{(self.gen_path / 'feature_generator')=}")
 
-            generator_model.to(self.device)
+        # Overwrite default learning parameters if values are passed
+        default_params = {
+            "lr": 0.0001,
+            "weight_decay": 1e-3,
+            "generator_type": "RNN_generator",
+        }
+        for k, v in kwargs.items():
+            if k in default_params.keys():
+                default_params[k] = v
 
-            # Overwrite default learning parameters if values are passed
-            default_params = {
-                "lr": 0.0001,
-                "weight_decay": 1e-3,
-                "generator_type": "RNN_generator",
-            }
-            for k, v in kwargs.items():
-                if k in default_params.keys():
-                    default_params[k] = v
+        # Set up multiprocessing
+        torch_mp.set_start_method('spawn', force=True)
+        
+        # Use one process per feature
+        num_processes = len(feature_indices)
+        print(f"Using {num_processes} processes to train features {feature_indices}")
 
-            parameters = generator_model.parameters()
-            optimizer = torch.optim.Adam(
-                parameters,
-                lr=default_params["lr"],
-                weight_decay=default_params["weight_decay"],
+        # Create processes manually instead of using Pool
+        processes = []
+        result_queue = mp.Queue()
+        
+        # Create one process for each feature index
+        for i, feature_idx in enumerate(feature_indices):
+            p = mp.Process(
+                target=self._train_single_feature,
+                args=(
+                    feature_idx,
+                    train_loader,
+                    valid_loader,
+                    num_epochs,
+                    default_params,
+                    i % torch.cuda.device_count(),  # Distribute across available GPUs
+                    result_queue
+                )
             )
+            processes.append(p)
+            p.start()
 
-            best_loss = 1000000
-            best_epoch = -1
-            for epoch in range(num_epochs + 1):
-                generator_model.run_one_epoch(train_loader, True, optimizer)
-                train_loss = generator_model.run_one_epoch(train_loader, False, None)
-                valid_loss = generator_model.run_one_epoch(valid_loader, False, None)
-                train_loss_trends[feature_to_predict, epoch] = train_loss
-                valid_loss_trends[feature_to_predict, epoch] = valid_loss
+        # Collect results
+        for _ in range(len(feature_indices)):
+            feature_idx, train_loss, valid_loss, best_epoch = result_queue.get()
+            train_loss_trends[feature_idx] = train_loss
+            valid_loss_trends[feature_idx] = valid_loss
+            best_epochs[feature_idx] = best_epoch
 
-                if self.verbose and epoch % self.verbose_eval == 0:
-                    self.log.info(f"\nEpoch {epoch}")
-                    self.log.info(f"Generator Training Loss   ===> {train_loss}")
-                    self.log.info(f"Generator Validation Loss ===> {valid_loss}")
+        # Wait for all processes to complete
+        for p in processes:
+            p.join()
 
-                if self.early_stopping:
-                    if valid_loss < best_loss:
-                        best_loss = valid_loss
-                        best_epoch = epoch
-                        torch.save(
-                            generator_model.state_dict(),
-                            str(generator_model._get_model_file_name()),
-                        )
-                        if self.verbose:
-                            self.log.info(f"save ckpt:in epoch {epoch}")
-
-            self.log.info(f"***** Training feature {feature_to_predict} *****")
-            self.log.info(
-                f"Validation loss: {valid_loss_trends[feature_to_predict, -1]} "
-                f"Time elapsed: {time() - tic}"
-            )
-            best_epochs[feature_to_predict] = best_epoch
         return GeneratorTrainingResults(
             self.get_name(), train_loss_trends, valid_loss_trends, best_epochs
+        )
+        
+    def _train_single_feature(
+        self,
+        feature_idx,
+        train_loader,
+        valid_loader,
+        num_epochs,
+        params,
+        device_id,
+        result_queue
+    ):
+        """Train a single feature and put results in the queue."""
+        # Use the existing _train_feature_chunk method but with start_feature = end_feature - 1
+        self._train_feature_chunk(
+            feature_idx,  # start_feature
+            feature_idx + 1,  # end_feature (exclusive)
+            train_loader,
+            valid_loader,
+            num_epochs,
+            params,
+            device_id,
+            result_queue
         )
 
     def test_generator(self, test_loader, **kwargs) -> float:

@@ -3,16 +3,11 @@ import torch
 import torch.nn as nn
 from captum.attr import DeepLift
 
-from explainer.base import BaseExplainer, ExplainerConfig
+from explainer.base import BaseExplainer
 
 
 class DeepLIFT(BaseExplainer):
-    def __init__(self, config: ExplainerConfig):
-        super().__init__(config)
-        self.explainer = None
-
     def _initialize_explainer(self) -> None:
-        # Wrap the predict method in a module if it's a function
         class ModelWrapper(nn.Module):
             def __init__(self, predict_func):
                 super().__init__()
@@ -24,21 +19,17 @@ class DeepLIFT(BaseExplainer):
         wrapped_model = ModelWrapper(self.base_model.predict)
         self.explainer = DeepLift(wrapped_model)
 
-    def attribute(self, input) -> np.ndarray:
+    def attribute(self, input) -> torch.Tensor:
         self.setup_attribution()
-
         x, mask = input[0], input[1]
-        x = x.to(self.device)
-        baseline = self.create_baseline(x)
-
-        score = self.explainer.attribute(
-            x,
-            baselines=baseline,
-            additional_forward_args=(mask,),
-        )
+        baseline = torch.zeros_like(x)
+        
+        predictions = self.base_model.predict(x, mask)
+        target_classes = predictions.argmax(dim=1)
+        score = self.explainer.attribute(x, baselines=baseline, target=target_classes, additional_forward_args=(mask,))
 
         self.cleanup_attribution()
-        return score.detach().cpu().numpy()
+        return score
 
     def _get_base_name(self) -> str:
         return "DeepLIFT"

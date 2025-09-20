@@ -4,6 +4,7 @@ import random
 import abc
 import os
 import pathlib
+import pdb
 import pickle
 from typing import List
 
@@ -103,6 +104,8 @@ class DeltaXAIDataset(abc.ABC):
             torch.Tensor(test_mask),
         )
 
+        print(f"{test_data.shape=}")
+
         kf = KFold(n_splits=5)
         train_loaders = []
         valid_loaders = []
@@ -150,8 +153,10 @@ class DeltaXAIDataset(abc.ABC):
         Return the total number of CV
         """
         if self.train_loaders is None:
-            return 0
-        return len(self.train_loaders)
+            return 1  # Always at least 1 CV
+        if isinstance(self.train_loaders, list):
+            return max(1, len(self.train_loaders))  # Ensure at least 1
+        return 1  # Default to 1 for non-list loaders
 
     def cv_to_use(self) -> List[int]:
         """
@@ -461,6 +466,8 @@ class Mimic3o(DeltaXAIDataset):
         self,
         args,
         data_path,
+        time_difference=1,
+        num_samples_per_instance=5,
         batch_size=100,
         testbs=None,
         deterministic=False,
@@ -478,6 +485,8 @@ class Mimic3o(DeltaXAIDataset):
         self.args = args
         self.feature_size = 42
         self.num_timesteps = 48
+        self.num_test_timesteps = 48 + time_difference
+        self.num_max_samples = num_samples_per_instance
 
     def __len__(self):
         return len(self._data_list)
@@ -500,100 +509,295 @@ class Mimic3o(DeltaXAIDataset):
         return "mimic3o"
 
     def load_data(self):
-        if self.args.get("vis", False):
+        if self.args.get("vis", False): # For visualization
             mini_data_path = os.path.join(self.data_path, "test_debug.pkl")
-            if os.path.exists(mini_data_path):
-                with open(mini_data_path, 'rb') as f:
-                    test_data_pkl = pickle.load(f)
-            else:
-                with open(os.path.join(self.data_path, "test.pkl"), 'rb') as _f:
-                    test_data_pkl = pickle.load(_f)
+            # if os.path.exists(mini_data_path):
+            #     with open(mini_data_path, 'rb') as f:
+            #         test_data_pkl = pickle.load(f)
+            # else:
+            with open(os.path.join(self.data_path, "test.pkl"), 'rb') as _f:
+                test_data_pkl = pickle.load(_f)
 
-                pids = np.array(test_data_pkl['pid'])
-                data = np.array(test_data_pkl['data'])
-                mask = np.array(test_data_pkl['mask'])
-                labels = np.array(test_data_pkl['label'])
+            data = np.array(test_data_pkl['data'])[:, -self.num_test_timesteps:]
+            mask = np.array(test_data_pkl['mask'])[:, -self.num_test_timesteps:]
+            pids = np.array(test_data_pkl['pid'])
+            intervals = np.array(test_data_pkl['interval'])
+            labels = np.array(test_data_pkl['label'])
 
-                positive_indices = np.where(labels == 1)[0][:self.args["num_vis"]]
-                negative_indices = np.where(labels == 0)[0][:self.args["num_vis"]]
-                selected_indices = np.concatenate((positive_indices, negative_indices))
+            positive_indices = np.where(labels == 1)[0][:self.args["num_vis"]]
+            negative_indices = np.where(labels == 0)[0][:self.args["num_vis"]]
+            selected_indices = np.concatenate((positive_indices, negative_indices))
 
-                mini_data = {
-                    'pid': pids[selected_indices],
-                    'data': data[selected_indices],
-                    'mask': mask[selected_indices],
-                    'label': labels[selected_indices],
-                }            
-                with open(mini_data_path, 'wb') as f:
-                    pickle.dump(mini_data, f)
-                test_data_pkl = mini_data
+            mini_data = {
+                'data': data[selected_indices],
+                'mask': mask[selected_indices],
+                'pid': pids[selected_indices],
+                'interval': intervals[selected_indices],
+                'label': labels[selected_indices],
+            }            
+            with open(mini_data_path, 'wb') as f:
+                pickle.dump(mini_data, f)
+            test_data_pkl = mini_data
 
-            test_data_list = np.array(test_data_pkl['data'])
-            test_mask_list = np.array(test_data_pkl['mask'])
+            test_data_list = np.array(test_data_pkl['data'], dtype=np.float32)[:, -self.num_test_timesteps:]
+            test_mask_list = np.array(test_data_pkl['mask'], dtype=np.float32)[:, -self.num_test_timesteps:]
             test_pid_list = np.array(test_data_pkl['pid'])
-            test_label_list = np.array(test_data_pkl['label'])
+            test_interval_list = np.array(test_data_pkl['interval'], dtype=np.int32)
+            test_label_list = np.array(test_data_pkl['label'], dtype=np.int32)
             self.test_loader = DataLoader(
-                TensorDataset(torch.Tensor(test_data_list), torch.Tensor(test_mask_list), torch.Tensor(test_pid_list), torch.Tensor(test_label_list)),
+                TensorDataset(
+                    torch.Tensor(test_data_list),
+                    torch.Tensor(test_mask_list),
+                    torch.IntTensor(test_pid_list),
+                    torch.Tensor(test_interval_list),
+                    torch.Tensor(test_label_list),
+                ),
                 batch_size=self.testbs if self.testbs is not None else len(test_data_list),
                 shuffle=False
             )    
-            self.train_loaders = self.valid_loaders = [self.test_loader]
+            #self.train_loaders = self.valid_loaders = [self.test_loader] * self.num_cv()
+            self.train_mu = torch.zeros(self.num_timesteps, self.feature_size)
+            self.train_std = torch.ones(self.num_timesteps, self.feature_size)
         else:
-            test_data_pkl = pickle.load(open(os.path.join(self.data_path, "test.pkl"), 'rb'))
+            print(f"111")
 
-            test_data_list = np.array(test_data_pkl['data'])
-            test_mask_list = np.array(test_data_pkl['mask'])
-            test_pid_list = np.array(test_data_pkl['pid'])
-            test_label_list = np.array(test_data_pkl['label'])
+            test_pkl_cache_path = os.path.join(self.data_path, f"test_data_cache_{self.num_max_samples}_{self.num_test_timesteps}.pkl")
+            test_pkl_path = os.path.join(self.data_path, "test.pkl")
+
+            print(f"222")
+
+            # import pdb; pdb.set_trace()
+
+            if os.path.exists(test_pkl_cache_path):
+                with open(test_pkl_cache_path, 'rb') as f:
+                    test_data_pkl = pickle.load(f)
+            else:
+                with open(test_pkl_path, 'rb') as f:
+                    test_data_pkl = pickle.load(f)
+
+                # Process and sample the data
+                test_data_list = np.array(test_data_pkl['data'])[:, -self.num_test_timesteps:]
+                test_mask_list = np.array(test_data_pkl['mask'])[:, -self.num_test_timesteps:]
+                test_pid_list = np.array(test_data_pkl['pid'])
+                
+                # Randomly assign test interval values
+                np.random.seed(self.seed if self.seed else 42)
+                test_interval_list = np.random.randint(0, self.num_test_timesteps, size=len(test_data_pkl['data']))
+                
+                test_label_list = np.array(test_data_pkl['label'])
+                
+                # Randomly sample points for each patient
+                unique_pids = np.unique(test_pid_list)
+                sampled_indices = []
+                
+                for pid in unique_pids:
+                    patient_indices = np.where(test_pid_list == pid)[0]
+                    if len(patient_indices) > self.num_max_samples:
+                        np.random.seed(self.seed + int(pid) if self.seed else int(pid))
+                        sampled_patient_indices = np.random.choice(patient_indices, self.num_max_samples, replace=False)
+                    else:
+                        sampled_patient_indices = patient_indices
+                    sampled_indices.extend(sampled_patient_indices)
+                
+                sampled_indices = np.array(sampled_indices)
+                sampled_indices.sort()
+                
+                # Apply sampling to all data arrays
+                test_data_list = test_data_list[sampled_indices]
+                test_mask_list = test_mask_list[sampled_indices]
+                test_pid_list = test_pid_list[sampled_indices]
+                test_interval_list = test_interval_list[sampled_indices]
+                test_label_list = test_label_list[sampled_indices]
+                
+                # Save the processed data to cache
+                processed_data = {
+                    'data': test_data_list,
+                    'mask': test_mask_list,
+                    'pid': test_pid_list,
+                    'interval': test_interval_list,
+                    'label': test_label_list
+                }
+                with open(test_pkl_cache_path, 'wb') as f:
+                    pickle.dump(processed_data, f)
+                    
+                # Update test_data_pkl to use the processed data
+                test_data_pkl = processed_data
+                
+                print(f"333 {test_data_list.shape=}")
             
-            print(F"{test_data_list.shape=}")
-            
+            # If data was loaded from cache, extract the arrays
+            if 'data' in test_data_pkl:
+                test_data_list = test_data_pkl['data'][:, -self.num_test_timesteps:]
+                test_mask_list = test_data_pkl['mask'][:, -self.num_test_timesteps:]
+                test_pid_list = test_data_pkl['pid']
+                test_interval_list = test_data_pkl['interval']
+                test_label_list = test_data_pkl['label']
+            else:
+                # Handle older cache format if necessary
+                print(f"111 {np.array(test_data_pkl['data']).shape=}")
+                test_data_list = np.array(test_data_pkl['data'])[:, -self.num_test_timesteps:]
+                test_mask_list = np.array(test_data_pkl['mask'])[:, -self.num_test_timesteps:]
+                test_pid_list = np.array(test_data_pkl['pid'])
+                np.random.seed(self.seed if self.seed else 42)
+                test_interval_list = np.random.randint(0, self.num_test_timesteps, size=len(test_data_pkl['data']))
+                test_label_list = np.array(test_data_pkl['label'])
+                print(f"222 {test_data_list.shape=}")
+
+            print(f"333")
+
             self.test_loader = DataLoader(
-                TensorDataset(torch.Tensor(test_data_list), torch.Tensor(test_mask_list), torch.Tensor(test_pid_list), torch.Tensor(test_label_list)),
+                TensorDataset(
+                    torch.Tensor(test_data_list),
+                    torch.Tensor(test_mask_list),
+                    torch.IntTensor(test_pid_list),
+                    torch.Tensor(test_interval_list),
+                    torch.Tensor(test_label_list)
+                ),
                 batch_size=self.testbs if self.testbs is not None else len(test_data_list),
                 shuffle=False
             )
 
-            # Load train and validation data if needed
-            if self.args.get("train", False) or self.args.get("traingen", False) or "afo" in self.args.get("explainer", []):
-                # Load training data
-                train_path = os.path.join(self.data_path, "train.pkl")
+            # Determine what loaders we need based on explainer types and existing generators
+            need_train_loader = self.args.get("train", False) or self.args.get("traingen", False) or self.args.get("trainood", False)
+            need_valid_loader = need_train_loader
+
+            print(f"444")
+            
+            # Check for different explainer types
+            has_afo = "AFO" in self.args.get("explainer", [])
+            has_fit_winit = set(["FIT", "WinIT"]).intersection(self.args.get("explainer", []))
+            
+            # AFO always needs train loader (but not valid loader)
+            if has_afo:
+                need_train_loader = True
+            
+            # For FIT/WinIT, check if generators already exist
+            if has_fit_winit and not need_train_loader:
+                generator_exists = False
+                base_path = pathlib.Path(self.args["ckptpath"]).parent.parent
+                feature_size = self.feature_size
+                fit_gen_path = base_path / "joint_generator" / f"len_{feature_size}.pt"
+                winit_feature_path_list = [base_path / "feature_generator" / f"feature_{i}_len_10_cond_False.pt" for i in range(feature_size)]
+                if ("FIT" in self.args["explainer"] and fit_gen_path.exists()) or ("WinIT" in self.args["explainer"] and all(winit_feature_path.exists() for winit_feature_path in winit_feature_path_list)):
+                    generator_exists = True
+
+                # Only need train/valid loaders if generators don't exist
+                if not generator_exists:
+                    need_train_loader = True
+                    need_valid_loader = True
+
+            print(f"555")
+
+            if need_train_loader:
+                train_path = os.path.join(self.data_path, "train.pkl") # used in training process
+
                 with open(train_path, 'rb') as f:
                     train_data_pkl = pickle.load(f)
 
-                train_data = np.array(train_data_pkl['data'])
-                train_mask = np.array(train_data_pkl['mask'])
+                train_data = np.array(train_data_pkl['data'])[:, -self.num_timesteps:]
+                train_mask = np.array(train_data_pkl['mask'])[:, -self.num_timesteps:]
+
+                print(f"{train_data.shape=}")
+                print(f"{train_data.shape=}")
+
                 train_pid = np.array(train_data_pkl['pid'])
+                train_intervals = np.array(train_data_pkl['interval'])
                 train_labels = np.array(train_data_pkl['label'])
-                
-                self.train_loaders = [
-                    DataLoader(
-                        TensorDataset(torch.Tensor(train_data), torch.Tensor(train_mask), torch.IntTensor(train_pid), torch.Tensor(train_labels)),
+                if 'TimeX' in self.args.get("explainer", []) or 'TimeXPP' in self.args.get("explainer", []):
+                    self.train_mu = torch.Tensor(np.mean(train_data, 0))
+                    self.train_std = torch.Tensor(np.std(train_data, 0))
+
+                    class CustomTensorDataset(TensorDataset):
+                        def __getitem__(self, index):
+                            items = super().__getitem__(index)
+                            items = [items[idx] for idx in range(len(items))] + [torch.tensor(index).long()]
+                            return items
+
+                    self.train_loaders = DataLoader(
+                        CustomTensorDataset(
+                            torch.Tensor(train_data),
+                            torch.Tensor(train_mask),
+                            torch.IntTensor(train_pid),
+                            torch.Tensor(train_intervals),
+                            torch.Tensor(train_labels)
+                        ),
                         batch_size=self.batch_size,
                         shuffle=True
                     )
-                ]
+                else:
+                    self.train_loaders = [DataLoader(
+                        TensorDataset(
+                            torch.Tensor(train_data),
+                            torch.Tensor(train_mask),
+                            torch.IntTensor(train_pid),
+                            torch.Tensor(train_intervals),
+                            torch.Tensor(train_labels)
+                        ),
+                        batch_size=self.batch_size,
+                        shuffle=True
+                    ) for _ in range(self.num_cv())]
+            else:
+                # train_path = os.path.join(self.data_path, "train.pkl")
+                # with open(train_path, 'rb') as f:
+                #     train_data_pkl = pickle.load(f)
 
-                # Load validation data
+                # train_data = np.array(train_data_pkl['data'])
+                self.train_loaders = None
+                self.train_mu = torch.zeros(self.num_timesteps, self.feature_size)
+                self.train_std = torch.ones(self.num_timesteps, self.feature_size)
+
+            print(f"666")
+
+            if need_valid_loader:
                 valid_path = os.path.join(self.data_path, "val.pkl")
                 with open(valid_path, 'rb') as f:
                     valid_data_pkl = pickle.load(f)
 
-                valid_data = np.array(valid_data_pkl['data'])
-                valid_mask = np.array(valid_data_pkl['mask'])
+                valid_data = np.array(valid_data_pkl['data'])[:, -self.num_timesteps:]
+                valid_mask = np.array(valid_data_pkl['mask'])[:, -self.num_timesteps:]
                 valid_pid = np.array(valid_data_pkl['pid'])
+                valid_intervals = np.array(valid_data_pkl['interval'])
                 valid_labels = np.array(valid_data_pkl['label'])
                 
-                self.valid_loaders = [
-                    DataLoader(
-                        TensorDataset(torch.Tensor(valid_data), torch.Tensor(valid_mask), torch.IntTensor(valid_pid), torch.Tensor(valid_labels)),
-                        batch_size=self.batch_size,
-                        shuffle=False
-                    )
-                ]
+                self.valid_loaders = [DataLoader(
+                    TensorDataset(
+                        torch.Tensor(valid_data),
+                        torch.Tensor(valid_mask),
+                        torch.IntTensor(valid_pid),
+                        torch.Tensor(valid_intervals),
+                        torch.Tensor(valid_labels)
+                    ),
+                    batch_size=self.batch_size,
+                    shuffle=False
+                ) for _ in range(self.num_cv())]
             else:
-                self.train_loaders = None
                 self.valid_loaders = None
+                self.train_mu = torch.zeros(self.num_timesteps, self.feature_size)
+                self.train_std = torch.ones(self.num_timesteps, self.feature_size)
+
+            print(f"777")
+
+        # Get distinct PIDs and count instances
+        unique_pids = np.unique(test_pid_list)
+        print(f"Number of distinct PIDs: {len(unique_pids)}")
+        print(f"Total number of instances: {len(test_pid_list)}")
+
+        # Count instances for each PID
+        # pid_counts = {}
+        # for pid in test_pid_list:
+        #     pid_counts[pid] = pid_counts.get(pid, 0) + 1
+
+        # print("\nInstances per PID:")
+        # for pid, count in sorted(pid_counts.items()):
+        #     print(f"PID {pid}: {count} instances", end=" ")
+
+        # Make sure we have a valid CV structure
+        if self.train_loaders is not None:
+            if isinstance(self.train_loaders, list) and len(self.train_loaders) == 0:
+                # Create at least one CV fold if none exist
+                self.train_loaders = [self.train_loaders[0]]
+                if self.valid_loaders is not None:
+                    self.valid_loaders = [self.valid_loaders[0]]
 
 
 class Physionet19(Mimic3o):
@@ -605,6 +809,8 @@ class Physionet19(Mimic3o):
         self,
         args,
         data_path,
+        time_difference=1,
+        num_samples_per_instance=5,
         batch_size=100,
         testbs=None,
         deterministic=False,
@@ -614,15 +820,16 @@ class Physionet19(Mimic3o):
         super().__init__(
             args,
             data_path=data_path,
+            time_difference=time_difference,
+            num_samples_per_instance=num_samples_per_instance,
             batch_size=batch_size,
             testbs=testbs,
             deterministic=deterministic,
             cv_to_use=cv_to_use,
             seed=seed,
         )
-        # Override feature size and timesteps if different from Mimic3o
         self.feature_size = 40  # Update if different
-        self.num_timesteps = 48  # Update if different
+
 
     @property
     def data_type(self) -> str:
@@ -632,257 +839,245 @@ class Physionet19(Mimic3o):
         return "physionet19"
 
 
-class VitalCareData(abc.ABC):
+class SimulatedStateo(Mimic3o):
+    """
+    SimulatedStateo dataset class that inherits from Mimic3o since they share the same structure.
+    Only overrides necessary attributes and methods.
+    """
     def __init__(
         self,
         args,
-        data_path: pathlib.Path,
-        batch_size: int,
-        testbs: int | None,
-        deterministic: bool,
-        cv_to_use: List[int] | int | None,
-        seed: int | None,
+        data_path,
+        time_difference=1,
+        num_samples_per_instance=5,
+        batch_size=100,
+        testbs=None,
+        deterministic=False,
+        cv_to_use=None,
+        seed=None
     ):
-        super().__init__()
-        self.args = args
-        self.data_path = data_path
-        self.train_path = os.path.join(data_path, "..", "svrc_train.pkl")
-        self.test_path = os.path.join(data_path, "pos_set_samples")
-
-        self.median_list = [
-            1.0,
-            1.0,
-            0.008,
-            0.035,
-            0.04,
-            0.3,
-            0.52857143,
-            0.28,
-            0.28,
-            0.45,
-            0.07,
-            0.24,
-            0.00166667,
-        ]
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
-
-        self.train_loaders = None
-        self.train_loaders = None
-        self.valid_loaders = None
-        self.test_loader = None
-        self.feature_size = None
-
-        self.seed = seed
-        self.batch_size = batch_size
-        self.testbs = testbs
-        self._cv_to_use = cv_to_use
-
-        # Set random seeds
-        torch.set_printoptions(precision=8)
-        np.random.seed(seed)
-        torch.manual_seed(seed)
-        torch.use_deterministic_algorithms(True, warn_only=True)
-        if torch.cuda.is_available():
-            torch.cuda.manual_seed(seed)
-            torch.backends.cudnn.deterministic = True
-
-        self.load_data()
-
-    def load_data(self) -> None:
-        import pickle
-        import os
-        import numpy as np
-        import torch
-        from torch.utils.data import TensorDataset, DataLoader
-        import pandas as pd
-
-        # Get test data from all test files
-        test_paths = []
-        for file in os.listdir(self.test_path):
-            test_paths.append(os.path.join(self.test_path, file))
-
-        test_dicts = []
-        for test_path in test_paths:
-            with open(test_path, "rb") as f:
-                test_dicts.append(pickle.load(f))
-
-        # Initialize arrays for raw data
-        all_pids = []
-        all_last_v = []
-        all_last_ti = []
-        all_last_ty = []
-        all_rest_v = []
-        all_rest_ti = []
-        all_rest_ty = []
-        all_labels = []
-        all_ages = []
-
-        for i, test_dict in enumerate(test_dicts):
-            # if i >= 5:
-            #     break
-
-            # Extend lists with data
-            all_pids.extend(test_dict["pid"])
-            all_last_v.extend(test_dict["last_v"])
-            all_last_ti.extend(test_dict["last_ti"])
-            all_last_ty.extend(test_dict["last_ty"])
-            all_rest_v.extend(test_dict["rest_v"])
-            all_rest_ti.extend(test_dict["rest_ti"])
-            all_rest_ty.extend(test_dict["rest_ty"])
-            all_labels.extend(test_dict["label"])
-            all_ages.extend(test_dict["age"])
-
-        # Convert lists to tensors
-        all_last_v = torch.tensor(np.array(all_last_v))
-        all_last_ti = torch.tensor(np.array(all_last_ti))
-        all_last_ty = torch.tensor(np.array(all_last_ty))
-        all_rest_v = torch.tensor(np.array(all_rest_v))
-        all_rest_ti = torch.tensor(np.array(all_rest_ti))
-        all_rest_ty = torch.tensor(np.array(all_rest_ty))
-
-        # Convert raw data to processed arrays using convert2arr
-        data_curr, data_prev, mask_curr, mask_prev = self.convert2arr(
-            all_last_v, all_last_ti, all_last_ty, all_rest_v, all_rest_ti, all_rest_ty
+        super().__init__(
+            args,
+            data_path=data_path,
+            time_difference=time_difference,
+            num_samples_per_instance=num_samples_per_instance,
+            batch_size=batch_size,
+            testbs=testbs,
+            deterministic=deterministic,
+            cv_to_use=cv_to_use,
+            seed=seed,
         )
-
-        # Create test TensorDataset with the masks from convert2arr
-        test_dataset = TensorDataset(
-            data_curr,  # Current data
-            data_prev,  # Previous data
-            mask_curr,  # Current data mask from convert2arr
-            mask_prev,  # Previous data mask from convert2arr
-            torch.tensor(all_ages, dtype=torch.float32),  # Static features (age)
-            torch.tensor(all_labels, dtype=torch.float32),  # Labels as float32
-        )
-
-        # Create test loader
-        testbs = self.testbs if self.testbs is not None else len(test_dataset)
-        self.test_loader = DataLoader(test_dataset, batch_size=testbs, shuffle=False)
-
-        # Set data dimensions
-        self.feature_size = 18
-        self.num_timesteps = 49
-
-    def get_name(self) -> str:
-        return "VitalCare"
+        self.feature_size = 3  # Update if different
+        self.num_timesteps = 100  # Update if different
+        self.num_test_timesteps = 100 + time_difference
+        self.num_max_samples = num_samples_per_instance
+        
+        print(F"{self.num_test_timesteps=}")
+        print(F"{self.num_max_samples=}")
+        
+    @property
+    def num_classes(self) -> int:
+        return 1
 
     @property
     def data_type(self) -> str:
-        return "time_series"
+        return "stateo"
+
+    def get_name(self) -> str:
+        return "stateo"
+
+
+class SimulatedSwitchFeatureo(Mimic3o):
+    """
+    SimulatedSwitchFeatureo dataset class that inherits from Mimic3o since they share the same structure.
+    Only overrides necessary attributes and methods.
+    """
+    def __init__(
+        self,
+        args,
+        data_path,
+        time_difference=1,
+        num_samples_per_instance=5,
+        batch_size=100,
+        testbs=None,
+        deterministic=False,
+        cv_to_use=None,
+        seed=None
+    ):
+        super().__init__(
+            args,
+            data_path=data_path,
+            time_difference=time_difference,
+            num_samples_per_instance=num_samples_per_instance,
+            batch_size=batch_size,
+            testbs=testbs,
+            deterministic=deterministic,
+            cv_to_use=cv_to_use,
+            seed=seed,
+        )
+        self.feature_size = 3  # Update if different
+        self.num_timesteps = 50  # Update if different
+        self.num_test_timesteps = 50 + time_difference
+        self.num_max_samples = num_samples_per_instance
 
     @property
     def num_classes(self) -> int:
-        return 2
+        return 1
 
-    def cv_to_use(self) -> List[int]:
-        return self._cv_to_use
+    @property
+    def data_type(self) -> str:
+        return "switch_featureo"
 
-    def get_train_loader(self, cv: int) -> DataLoader | None:
-        return super().get_train_loader(cv)
+    def get_name(self) -> str:
+        return "switch_featureo"
 
-    def get_valid_loader(self, cv: int) -> DataLoader | None:
-        return super().get_valid_loader(cv)
 
-    def get_test_loader(self) -> DataLoader | None:
-        return super().get_test_loader()
+class SimulatedSpikeo(Mimic3o):
+    """
+    SimulatedSpikeo dataset class that inherits from Mimic3o since they share the same structure.
+    Only overrides necessary attributes and methods.
+    """
+    def __init__(
+        self,
+        args,
+        data_path,
+        time_difference=1,
+        num_samples_per_instance=5,
+        batch_size=100,
+        testbs=None,
+        deterministic=False,
+        cv_to_use=None,
+        seed=None
+    ):
+        super().__init__(
+            args,
+            data_path=data_path,
+            time_difference=time_difference,
+            num_samples_per_instance=num_samples_per_instance,
+            batch_size=batch_size,
+            testbs=testbs,
+            deterministic=deterministic,
+            cv_to_use=cv_to_use,
+            seed=seed,
+        )
+        self.feature_size = 3  # Update if different
+        self.num_timesteps = 40  # Update if different
+        self.num_test_timesteps = 40 + time_difference
+        self.num_max_samples = num_samples_per_instance
+        
+    @property
+    def num_classes(self) -> int:
+        return 1
 
-    def convert2arr(self, last_v, last_ti, last_ty, rest_v, rest_ti, rest_ty):
-        batch_size = len(last_v)
+    @property
+    def data_type(self) -> str:
+        return "spikeo"
 
-        data_curr = np.zeros((batch_size, 49, 18))
-        data_prev = np.zeros((batch_size, 49, 18))
-        mask_curr = np.zeros((batch_size, 49, 18))
-        mask_prev = np.zeros((batch_size, 49, 18))
+    def get_name(self) -> str:
+        return "spikeo"
 
-        for idx in range(batch_size):
-            lv, lti, lty = last_v[idx], last_ti[idx], last_ty[idx]
-            mask = lty != -1
-            lv, lti, lty = lv[mask], lti[mask], lty[mask]
 
-            rv, rti, rty = rest_v[idx], rest_ti[idx], rest_ty[idx]
-            mask = rty != -1
-            rv, rti, rty = rv[mask], rti[mask], rty[mask]
+class SimulatedDelayedSpikeo(Mimic3o):
+    """
+    SimulatedDelayedSpikeo dataset class that inherits from Mimic3o since they share the same structure.
+    Only overrides necessary attributes and methods.
+    """
+    def __init__(
+        self,
+        args,
+        data_path,
+        time_difference=1,
+        num_samples_per_instance=5,
+        batch_size=100,
+        testbs=None,
+        deterministic=False,
+        cv_to_use=None,
+        seed=None
+    ):
+        super().__init__(
+            args,
+            data_path=data_path,
+            time_difference=time_difference,
+            num_samples_per_instance=num_samples_per_instance,
+            batch_size=batch_size,
+            testbs=testbs,
+            deterministic=deterministic,
+            cv_to_use=cv_to_use,
+            seed=seed,
+        )
+        self.feature_size = 3  # Update if different
+        self.num_timesteps = 40  # Update if different
+        self.num_test_timesteps = 40 + time_difference
+        self.num_max_samples = num_samples_per_instance
+        
+    @property
+    def num_classes(self) -> int:
+        return 1
 
-            np_arr_frame = np.full((73, 18), np.nan)
-            mask_frame = np.zeros((73, 18))  # Track original data points
+    @property
+    def data_type(self) -> str:
+        return "delayed_spikeo"
 
-            rv_np = rv.cpu().numpy()
-            rti_np = rti.cpu().numpy().astype(int)
-            rty_np = rty.cpu().numpy().astype(int)
+    def get_name(self) -> str:
+        return "delayed_spikeo"
 
-            valid_indices = rti_np < 73
-            np_arr_frame[rti_np[valid_indices], rty_np[valid_indices]] = rv_np[
-                valid_indices
-            ]
-            mask_frame[rti_np[valid_indices], rty_np[valid_indices]] = (
-                1  # Mark valid data points
-            )
-            pre_arr = np_arr_frame[: max(rti_np) + 1]
-            pre_mask = mask_frame[: max(rti_np) + 1]
 
-            if len(lti) > 0:
-                lv_np = lv.cpu().numpy()
-                lti_np = lti.cpu().numpy().astype(int)
-                lty_np = lty.cpu().numpy().astype(int)
-                valid_indices = lti_np < 73
-                np_arr_frame[lti_np[valid_indices], lty_np[valid_indices]] = lv_np[
-                    valid_indices
-                ]
-                mask_frame[lti_np[valid_indices], lty_np[valid_indices]] = (
-                    1  # Mark valid data points
-                )
-            post_arr = np_arr_frame[: max(lti_np) + 1]
-            post_mask = mask_frame[: max(lti_np) + 1]
+class SimulatedActivityo(Mimic3o):
+    """
+    SimulatedActivityo dataset class that inherits from Mimic3o since they share the same structure.
+    Only overrides necessary attributes and methods.
+    """
+    def __init__(
+        self,
+        args,
+        data_path,
+        time_difference=1,
+        num_samples_per_instance=5,
+        batch_size=100,
+        testbs=None,
+        deterministic=False,
+        cv_to_use=None,
+        seed=None
+    ):
+        super().__init__(
+            args,
+            data_path=data_path,
+            time_difference=time_difference,
+            num_samples_per_instance=num_samples_per_instance,
+            batch_size=batch_size,
+            testbs=testbs,
+            deterministic=deterministic,
+            cv_to_use=cv_to_use,
+            seed=seed,
+        )
+        self.feature_size = 12  # Update if different
+        self.num_timesteps = 50  # Update if different
+        self.num_test_timesteps = 50 + time_difference
+        self.num_max_samples = num_samples_per_instance
+        
+    @property
+    def num_classes(self) -> int:
+        return 7
 
-            if len(pre_arr) < 49:
-                pre_arr = np.concatenate(
-                    (pre_arr, np.full((49 - len(pre_arr), 18), np.nan))
-                )
-                pre_mask = np.concatenate(
-                    (pre_mask, np.zeros((49 - len(pre_mask), 18)))
-                )
-            if len(post_arr) < 49:
-                post_arr = np.concatenate(
-                    (post_arr, np.full((49 - len(post_arr), 18), np.nan))
-                )
-                post_mask = np.concatenate(
-                    (post_mask, np.zeros((49 - len(post_mask), 18)))
-                )
+    @property
+    def data_type(self) -> str:
+        return "activityo"
 
-            pre_arr = (
-                pd.DataFrame(pre_arr)
-                .fillna(method="ffill")
-                .fillna(method="bfill")
-                .values[-49:]
-            )
-            post_arr = (
-                pd.DataFrame(post_arr)
-                .fillna(method="ffill")
-                .fillna(method="bfill")
-                .values[-49:]
-            )
+    def get_name(self) -> str:
+        return "activityo"
 
-            # Keep original masks after truncating to last 49 timesteps
-            pre_mask = pre_mask[-49:]
-            post_mask = post_mask[-49:]
 
-            for i, v in enumerate(self.median_list):
-                # Update masks where median imputation is applied
-                pre_mask[:, i + 5][np.isnan(pre_arr[:, i + 5])] = 0
-                post_mask[:, i + 5][np.isnan(post_arr[:, i + 5])] = 0
+# class Boilero:
+#     pass
 
-                pre_arr[:, i + 5][np.isnan(pre_arr[:, i + 5])] = v
-                post_arr[:, i + 5][np.isnan(post_arr[:, i + 5])] = v
 
-            data_curr[idx] = post_arr
-            data_prev[idx] = pre_arr
-            mask_curr[idx] = post_mask
-            mask_prev[idx] = pre_mask
+# class Epilepsyo:
+#     pass
 
-        data_prev = torch.tensor(data_prev, dtype=torch.float32).to(self.device)
-        data_curr = torch.tensor(data_curr, dtype=torch.float32).to(self.device)
-        mask_prev = torch.tensor(mask_prev, dtype=torch.float32).to(self.device)
-        mask_curr = torch.tensor(mask_curr, dtype=torch.float32).to(self.device)
 
-        # return mask_prev, data_prev, mask_curr, data_curr
-        return data_curr, data_prev, mask_curr, mask_prev
+# class Freezero:
+#     pass
+
+
+# class Wafero:
+#     pass
