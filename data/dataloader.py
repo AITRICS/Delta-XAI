@@ -561,11 +561,12 @@ class Mimic3o(DeltaXAIDataset):
         else:
             print(f"111")
 
-            test_pkl_cache_path = os.path.join(self.data_path, f"test_data_cache_{self.num_max_samples}_{self.num_test_timesteps}.pkl")
+            test_pkl_cache_path = os.path.join(self.data_path, f"test_data_cache_{self.num_max_samples}_{self.num_test_timesteps}_{self.seed}.pkl")
             test_pkl_path = os.path.join(self.data_path, "test.pkl")
 
             print(f"222")
-
+            print(f"{test_pkl_cache_path=}")
+            print(f"{self.num_test_timesteps=}")
             # import pdb; pdb.set_trace()
 
             if os.path.exists(test_pkl_cache_path):
@@ -581,9 +582,14 @@ class Mimic3o(DeltaXAIDataset):
                 test_pid_list = np.array(test_data_pkl['pid'])
                 
                 # Randomly assign test interval values
-                np.random.seed(self.seed if self.seed else 42)
+                np.random.seed(self.seed)
+                print(f"{self.seed=}")
+                print(f"{np.array(test_data_pkl['data']).shape=}")
+
                 test_interval_list = np.random.randint(0, self.num_test_timesteps, size=len(test_data_pkl['data']))
-                
+
+                # import pdb; pdb.set_trace()
+
                 test_label_list = np.array(test_data_pkl['label'])
                 
                 # Randomly sample points for each patient
@@ -593,10 +599,10 @@ class Mimic3o(DeltaXAIDataset):
                 for pid in unique_pids:
                     patient_indices = np.where(test_pid_list == pid)[0]
                     if len(patient_indices) > self.num_max_samples:
-                        np.random.seed(self.seed + int(pid) if self.seed else int(pid))
                         sampled_patient_indices = np.random.choice(patient_indices, self.num_max_samples, replace=False)
                     else:
                         sampled_patient_indices = patient_indices
+                    print(f"{pid=} {sampled_patient_indices=}")
                     sampled_indices.extend(sampled_patient_indices)
                 
                 sampled_indices = np.array(sampled_indices)
@@ -634,14 +640,12 @@ class Mimic3o(DeltaXAIDataset):
                 test_label_list = test_data_pkl['label']
             else:
                 # Handle older cache format if necessary
-                print(f"111 {np.array(test_data_pkl['data']).shape=}")
                 test_data_list = np.array(test_data_pkl['data'])[:, -self.num_test_timesteps:]
                 test_mask_list = np.array(test_data_pkl['mask'])[:, -self.num_test_timesteps:]
                 test_pid_list = np.array(test_data_pkl['pid'])
                 np.random.seed(self.seed if self.seed else 42)
                 test_interval_list = np.random.randint(0, self.num_test_timesteps, size=len(test_data_pkl['data']))
                 test_label_list = np.array(test_data_pkl['label'])
-                print(f"222 {test_data_list.shape=}")
 
             print(f"333")
 

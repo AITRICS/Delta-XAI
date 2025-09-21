@@ -106,7 +106,7 @@ class Params:
         data = self.argdict["data"]
         testbs = self.argdict["testbs"]
         data_path = self.argdict["datapath"]
-        data_seed = self.argdict["dataseed"]
+        data_seed = self.argdict["explainerseed"]
         cv_to_use = self.argdict["cv"]
         print(f"{self.argdict=}")
         kwargs = {

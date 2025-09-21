@@ -375,9 +375,7 @@ class ModelTrainer:
         self.model.load_state_dict(checkpoint["model_state"])
         self.model = self.model.to(self.device)
 
-        if train:
-            pass
-        else:
+        if not train:
             self.model = PredictionDifferenceWrapper(
                 self.args, 
                 self.model,
