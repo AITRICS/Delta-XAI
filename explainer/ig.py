@@ -50,12 +50,9 @@ class NaiveIG(BaseExplainer):
             additional_forward_args=(mask, None, False),
             n_samples=n_samples,
         )
-<<<<<<< HEAD
         # print(f"{self.base_model.predict(x, mask).reshape(-1)=}")
         # print(f"{self.base_model.predict(baseline, mask).reshape(-1)=}")
         # print(f"{score.sum(dim=(1, 2)).reshape(-1)=}")
-=======
->>>>>>> 89f80d2a0b946d039541816cf22cc7e49b903f12
 
         self.cleanup_attribution()
         return score

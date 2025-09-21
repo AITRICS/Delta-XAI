@@ -22,11 +22,12 @@ class BoxPlotter:
     A class for plotting various box plots as plotExampleBox in FIT repo.
     """
 
-    def __init__(self, dataset, plot_path, num_to_plot=20, explainer_name=""):
+    def __init__(self, dataset, plot_path, num_to_plot=20, explainer_name="", time_difference=1):
         self.dataset = dataset
         self.plot_path = plot_path
         self.num_to_plot = num_to_plot
         self.explainer_name = explainer_name
+        self.time_difference = time_difference
         testset = list(dataset.test_loader.dataset)
         self.x_test = torch.stack([x[0] for x in testset]).cpu().numpy()
         self.y_test = torch.stack([x[1] for x in testset]).cpu().numpy()
@@ -333,6 +334,26 @@ class BoxPlotter:
         # Set memory-efficient backend
         plt.switch_backend("Agg")
 
+        # Calculate time steps: T2 (current) is last time step, T1 (previous) based on time_difference
+        T2 = None  # Current time step (last)
+        T1 = None  # Previous time step
+        
+        # Determine time steps from data shape
+        for cv, importance_unaggregated in _inputs.items():
+            if importance_unaggregated is not None and len(importance_unaggregated) > 0:
+                sample_data = importance_unaggregated[0]
+                if torch.is_tensor(sample_data):
+                    sample_data = sample_data.cpu().numpy()
+                
+                if sample_data.ndim >= 2:
+                    time_steps = sample_data.shape[0]  # Assuming time is first dimension
+                    T2 = time_steps - 1  # Last time step (0-indexed)
+                    T1 = max(0, T2 - self.time_difference)  # Previous time step
+                break
+
+        # if input_name != "Original_Input":
+        #     import pdb; pdb.set_trace()
+
         # Helper function to safely transpose arrays
         def safe_transpose(arr, axes=(0, 2, 1)):
             if arr is None:
@@ -354,6 +375,8 @@ class BoxPlotter:
         times_new_roman_subtitle = FontProperties(fname=font_path, size=SUBTITLE_SIZE)
         times_new_roman_label = FontProperties(fname=font_path, size=LABEL_SIZE)
 
+        # Use matplotlib's built-in math text renderer (no LaTeX installation required)
+        plt.rcParams['mathtext.default'] = 'regular'
         plt.rcParams["figure.max_open_warning"] = False
 
         base_path = pathlib.Path(str(self.plot_path))  # Convert to Path object
@@ -385,9 +408,20 @@ class BoxPlotter:
                             fontproperties=times_new_roman_label,
                             fontsize=20,
                         )
+                        
+                        # Create x-axis labels with T1 and T2 markers
+                        x_labels = []
+                        for col in range(num_cols):
+                            # if col == T1:
+                            #     x_labels.append(f"{col}" + r" ($T_1$)")
+                            # elif col == T2:
+                            #     x_labels.append(f"{col}" + r" ($T_2$)")
+                            # else:
+                            x_labels.append(str(col))
+                        
                         ax.set_xticks(range(num_cols))
                         ax.set_xticklabels(
-                            range(num_cols),
+                            x_labels,
                             fontproperties=times_new_roman_label,
                             fontsize=20,
                             rotation=90,
@@ -399,42 +433,46 @@ class BoxPlotter:
                            else importance_unaggregated[i]
                     data = np.asarray(data, dtype=np.float32)
                     _cmap = "RdBu_r"
+                    
+                    # Calculate T1 and T2 time steps for the entire sample
+                    num_rows, num_cols = data.shape
+                    T2 = num_cols - 1  # Current time step (last column, 0-indexed)
+                    T1 = max(0, T2 - self.time_difference)  # Previous time step
 
                     if input_name != "Original_Input":
-                                                    # Check if all attributions are non-negative
-                            if np.all(data >= 0):
-                                # For non-negative attributions, map to symmetric range for RdBu_r
-                                # This maps [0, max] to [-max, max] so that:
-                                # 0 -> blue, max/2 -> white, max -> red
-                                data_max = float(np.max(data))
-                                if data_max > 0:
-                                    # Map [0, max] to [-max, max] for proper RdBu_r coloring
-                                    mapped_data = 2 * data - data_max
-                                else:
-                                    mapped_data = data
-                                
-                                im = ax.imshow(
-                                    mapped_data,
-                                    cmap=_cmap,
-                                    interpolation='nearest',
-                                    aspect='auto',
-                                    vmin=-data_max,
-                                    vmax=data_max,
-                                )
-                            else:
-                                # Original symmetric handling for mixed positive/negative attributions
-                                abs_max = float(np.max(np.abs(data)))
-                                vmin = -abs_max
-                                vmax = abs_max
+                        if 'Dynamask' in input_name or 'Extrmask' in input_name or 'ContraLSP' in input_name or 'TimeX' in input_name or 'TimeXPP' in input_name:
+                            # For non-negative attributions, center colormap at mean value
+                            data_mean = float(np.mean(data))
+                            data_max = float(np.max(data))
+                            data_min = float(np.min(data))
+                            
+                            # Calculate symmetric range around mean
+                            max_deviation = max(data_max - data_mean, data_mean - data_min)
+                            vmin = data_mean - max_deviation
+                            vmax = data_mean + max_deviation
+                            
+                            im = ax.imshow(
+                                data,
+                                cmap=_cmap,
+                                interpolation='nearest',
+                                aspect='auto',
+                                vmin=vmin,
+                                vmax=vmax,
+                            )
+                        else:
+                            # Original symmetric handling for mixed positive/negative attributions
+                            abs_max = float(np.max(np.abs(data)))
+                            vmin = -abs_max
+                            vmax = abs_max
 
-                                im = ax.imshow(
-                                    data,
-                                    cmap=_cmap,
-                                    interpolation='nearest',
-                                    aspect='auto',
-                                    vmin=vmin,
-                                    vmax=vmax,
-                                )
+                            im = ax.imshow(
+                                data,
+                                cmap=_cmap,
+                                interpolation='nearest',
+                                aspect='auto',
+                                vmin=vmin,
+                                vmax=vmax,
+                            )
                     else:
                         im = ax.imshow(
                             data,
@@ -466,6 +504,29 @@ class BoxPlotter:
                     for spine in ax.spines.values():
                         spine.set_visible(True)
                         spine.set_linewidth(1.5)
+
+                    # Add T₁ and T₂ labels at the top of the plot with LaTeX formatting
+                    # Position them above the corresponding columns (negative y to be above the plot)
+                    # import matplotlib as mpl
+                    # mpl.rcParams.update({
+                    #     "text.usetex": False,     # don't call system LaTeX
+                    #     "mathtext.fontset": "cm", # Computer Modern math fonts
+                    #     "font.family": "serif",   # match the general LaTeX serif feel
+                    # })
+                    # ax.text(T1, -2, r'$T_1$', fontsize=20, ha='center', va='top', rotation=90, usetex=True)
+                    # ax.text(T2, -2, r'$T_2$', fontsize=20, ha='center', va='top', rotation=90, usetex=True)
+
+                    # import matplotlib
+                    # matplotlib.rcParams['text.usetex'] = True
+                    # matplotlib.rcParams['text.latex.preamble'] = r'\usepackage{amsmath}'
+
+                    # import matplotlib as mpl
+                    # mpl.rcParams.update({
+                    #     "text.usetex": False,      # make sure this is False
+                    #     "mathtext.default": "regular",  # render normal text normally
+                    # })
+                    # ax.text(T1, -2, r'$T_1$', fontsize=20, ha='center', va='top', rotation=90)
+                    # ax.text(T2, -2, r'$T_2$', fontsize=20, ha='center', va='top', rotation=90)
 
                     plt.tight_layout(rect=[0, 0, 1, 0.95])
 

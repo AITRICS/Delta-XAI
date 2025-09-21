@@ -509,35 +509,37 @@ class Mimic3o(DeltaXAIDataset):
         return "mimic3o"
 
     def load_data(self):
+        print(f"{self.args.get('vis', False)=}")
+
         if self.args.get("vis", False): # For visualization
             mini_data_path = os.path.join(self.data_path, "test_debug.pkl")
-            # if os.path.exists(mini_data_path):
-            #     with open(mini_data_path, 'rb') as f:
-            #         test_data_pkl = pickle.load(f)
-            # else:
-            with open(os.path.join(self.data_path, "test.pkl"), 'rb') as _f:
-                test_data_pkl = pickle.load(_f)
+            if os.path.exists(mini_data_path):
+                with open(mini_data_path, 'rb') as f:
+                    test_data_pkl = pickle.load(f)
+            else:
+                with open(os.path.join(self.data_path, "test.pkl"), 'rb') as _f:
+                    test_data_pkl = pickle.load(_f)
 
-            data = np.array(test_data_pkl['data'])[:, -self.num_test_timesteps:]
-            mask = np.array(test_data_pkl['mask'])[:, -self.num_test_timesteps:]
-            pids = np.array(test_data_pkl['pid'])
-            intervals = np.array(test_data_pkl['interval'])
-            labels = np.array(test_data_pkl['label'])
+                data = np.array(test_data_pkl['data'])[:, -self.num_test_timesteps:]
+                mask = np.array(test_data_pkl['mask'])[:, -self.num_test_timesteps:]
+                pids = np.array(test_data_pkl['pid'])
+                intervals = np.array(test_data_pkl['interval'])
+                labels = np.array(test_data_pkl['label'])
 
-            positive_indices = np.where(labels == 1)[0][:self.args["num_vis"]]
-            negative_indices = np.where(labels == 0)[0][:self.args["num_vis"]]
-            selected_indices = np.concatenate((positive_indices, negative_indices))
+                positive_indices = np.where(labels == 1)[0][:self.args["num_vis"]]
+                negative_indices = np.where(labels == 0)[0][:self.args["num_vis"]]
+                selected_indices = np.concatenate((positive_indices, negative_indices))
 
-            mini_data = {
-                'data': data[selected_indices],
-                'mask': mask[selected_indices],
-                'pid': pids[selected_indices],
-                'interval': intervals[selected_indices],
-                'label': labels[selected_indices],
-            }            
-            with open(mini_data_path, 'wb') as f:
-                pickle.dump(mini_data, f)
-            test_data_pkl = mini_data
+                mini_data = {
+                    'data': data[selected_indices],
+                    'mask': mask[selected_indices],
+                    'pid': pids[selected_indices],
+                    'interval': intervals[selected_indices],
+                    'label': labels[selected_indices],
+                }            
+                with open(mini_data_path, 'wb') as f:
+                    pickle.dump(mini_data, f)
+                test_data_pkl = mini_data
 
             test_data_list = np.array(test_data_pkl['data'], dtype=np.float32)[:, -self.num_test_timesteps:]
             test_mask_list = np.array(test_data_pkl['mask'], dtype=np.float32)[:, -self.num_test_timesteps:]
@@ -583,8 +585,6 @@ class Mimic3o(DeltaXAIDataset):
                 
                 # Randomly assign test interval values
                 np.random.seed(self.seed)
-                print(f"{self.seed=}")
-                print(f"{np.array(test_data_pkl['data']).shape=}")
 
                 test_interval_list = np.random.randint(0, self.num_test_timesteps, size=len(test_data_pkl['data']))
 
@@ -602,7 +602,6 @@ class Mimic3o(DeltaXAIDataset):
                         sampled_patient_indices = np.random.choice(patient_indices, self.num_max_samples, replace=False)
                     else:
                         sampled_patient_indices = patient_indices
-                    print(f"{pid=} {sampled_patient_indices=}")
                     sampled_indices.extend(sampled_patient_indices)
                 
                 sampled_indices = np.array(sampled_indices)
@@ -661,125 +660,125 @@ class Mimic3o(DeltaXAIDataset):
                 shuffle=False
             )
 
-            # Determine what loaders we need based on explainer types and existing generators
-            need_train_loader = self.args.get("train", False) or self.args.get("traingen", False) or self.args.get("trainood", False)
-            need_valid_loader = need_train_loader
+        # Determine what loaders we need based on explainer types and existing generators
+        need_train_loader = self.args.get("train", False) or self.args.get("traingen", False) or self.args.get("trainood", False)
+        need_valid_loader = need_train_loader
 
-            print(f"444")
-            
-            # Check for different explainer types
-            has_afo = "AFO" in self.args.get("explainer", [])
-            has_fit_winit = set(["FIT", "WinIT"]).intersection(self.args.get("explainer", []))
-            
-            # AFO always needs train loader (but not valid loader)
-            if has_afo:
+        print(f"444")
+        
+        # Check for different explainer types
+        has_afo = "AFO" in self.args.get("explainer", [])
+        has_fit_winit = set(["FIT", "WinIT"]).intersection(self.args.get("explainer", []))
+        
+        # AFO always needs train loader (but not valid loader)
+        if has_afo:
+            need_train_loader = True
+        
+        # For FIT/WinIT, check if generators already exist
+        if has_fit_winit and not need_train_loader:
+            generator_exists = False
+            base_path = pathlib.Path(self.args["ckptpath"]).parent.parent
+            feature_size = self.feature_size
+            fit_gen_path = base_path / "joint_generator" / f"len_{feature_size}.pt"
+            winit_feature_path_list = [base_path / "feature_generator" / f"feature_{i}_len_10_cond_False.pt" for i in range(feature_size)]
+            if ("FIT" in self.args["explainer"] and fit_gen_path.exists()) or ("WinIT" in self.args["explainer"] and all(winit_feature_path.exists() for winit_feature_path in winit_feature_path_list)):
+                generator_exists = True
+
+            # Only need train/valid loaders if generators don't exist
+            if not generator_exists:
                 need_train_loader = True
-            
-            # For FIT/WinIT, check if generators already exist
-            if has_fit_winit and not need_train_loader:
-                generator_exists = False
-                base_path = pathlib.Path(self.args["ckptpath"]).parent.parent
-                feature_size = self.feature_size
-                fit_gen_path = base_path / "joint_generator" / f"len_{feature_size}.pt"
-                winit_feature_path_list = [base_path / "feature_generator" / f"feature_{i}_len_10_cond_False.pt" for i in range(feature_size)]
-                if ("FIT" in self.args["explainer"] and fit_gen_path.exists()) or ("WinIT" in self.args["explainer"] and all(winit_feature_path.exists() for winit_feature_path in winit_feature_path_list)):
-                    generator_exists = True
+                need_valid_loader = True
 
-                # Only need train/valid loaders if generators don't exist
-                if not generator_exists:
-                    need_train_loader = True
-                    need_valid_loader = True
+        print(f"555")
 
-            print(f"555")
+        if need_train_loader:
+            train_path = os.path.join(self.data_path, "train.pkl") # used in training process
 
-            if need_train_loader:
-                train_path = os.path.join(self.data_path, "train.pkl") # used in training process
+            with open(train_path, 'rb') as f:
+                train_data_pkl = pickle.load(f)
 
-                with open(train_path, 'rb') as f:
-                    train_data_pkl = pickle.load(f)
+            train_data = np.array(train_data_pkl['data'])[:, -self.num_timesteps:]
+            train_mask = np.array(train_data_pkl['mask'])[:, -self.num_timesteps:]
 
-                train_data = np.array(train_data_pkl['data'])[:, -self.num_timesteps:]
-                train_mask = np.array(train_data_pkl['mask'])[:, -self.num_timesteps:]
+            print(f"{train_data.shape=}")
+            print(f"{train_data.shape=}")
 
-                print(f"{train_data.shape=}")
-                print(f"{train_data.shape=}")
+            train_pid = np.array(train_data_pkl['pid'])
+            train_intervals = np.array(train_data_pkl['interval'])
+            train_labels = np.array(train_data_pkl['label'])
+            if 'TimeX' in self.args.get("explainer", []) or 'TimeXPP' in self.args.get("explainer", []):
+                self.train_mu = torch.Tensor(np.mean(train_data, 0))
+                self.train_std = torch.Tensor(np.std(train_data, 0))
 
-                train_pid = np.array(train_data_pkl['pid'])
-                train_intervals = np.array(train_data_pkl['interval'])
-                train_labels = np.array(train_data_pkl['label'])
-                if 'TimeX' in self.args.get("explainer", []) or 'TimeXPP' in self.args.get("explainer", []):
-                    self.train_mu = torch.Tensor(np.mean(train_data, 0))
-                    self.train_std = torch.Tensor(np.std(train_data, 0))
+                class CustomTensorDataset(TensorDataset):
+                    def __getitem__(self, index):
+                        items = super().__getitem__(index)
+                        items = [items[idx] for idx in range(len(items))] + [torch.tensor(index).long()]
+                        return items
 
-                    class CustomTensorDataset(TensorDataset):
-                        def __getitem__(self, index):
-                            items = super().__getitem__(index)
-                            items = [items[idx] for idx in range(len(items))] + [torch.tensor(index).long()]
-                            return items
-
-                    self.train_loaders = DataLoader(
-                        CustomTensorDataset(
-                            torch.Tensor(train_data),
-                            torch.Tensor(train_mask),
-                            torch.IntTensor(train_pid),
-                            torch.Tensor(train_intervals),
-                            torch.Tensor(train_labels)
-                        ),
-                        batch_size=self.batch_size,
-                        shuffle=True
-                    )
-                else:
-                    self.train_loaders = [DataLoader(
-                        TensorDataset(
-                            torch.Tensor(train_data),
-                            torch.Tensor(train_mask),
-                            torch.IntTensor(train_pid),
-                            torch.Tensor(train_intervals),
-                            torch.Tensor(train_labels)
-                        ),
-                        batch_size=self.batch_size,
-                        shuffle=True
-                    ) for _ in range(self.num_cv())]
-            else:
-                # train_path = os.path.join(self.data_path, "train.pkl")
-                # with open(train_path, 'rb') as f:
-                #     train_data_pkl = pickle.load(f)
-
-                # train_data = np.array(train_data_pkl['data'])
-                self.train_loaders = None
-                self.train_mu = torch.zeros(self.num_timesteps, self.feature_size)
-                self.train_std = torch.ones(self.num_timesteps, self.feature_size)
-
-            print(f"666")
-
-            if need_valid_loader:
-                valid_path = os.path.join(self.data_path, "val.pkl")
-                with open(valid_path, 'rb') as f:
-                    valid_data_pkl = pickle.load(f)
-
-                valid_data = np.array(valid_data_pkl['data'])[:, -self.num_timesteps:]
-                valid_mask = np.array(valid_data_pkl['mask'])[:, -self.num_timesteps:]
-                valid_pid = np.array(valid_data_pkl['pid'])
-                valid_intervals = np.array(valid_data_pkl['interval'])
-                valid_labels = np.array(valid_data_pkl['label'])
-                
-                self.valid_loaders = [DataLoader(
-                    TensorDataset(
-                        torch.Tensor(valid_data),
-                        torch.Tensor(valid_mask),
-                        torch.IntTensor(valid_pid),
-                        torch.Tensor(valid_intervals),
-                        torch.Tensor(valid_labels)
+                self.train_loaders = DataLoader(
+                    CustomTensorDataset(
+                        torch.Tensor(train_data),
+                        torch.Tensor(train_mask),
+                        torch.IntTensor(train_pid),
+                        torch.Tensor(train_intervals),
+                        torch.Tensor(train_labels)
                     ),
                     batch_size=self.batch_size,
-                    shuffle=False
-                ) for _ in range(self.num_cv())]
+                    shuffle=True
+                )
             else:
-                self.valid_loaders = None
-                self.train_mu = torch.zeros(self.num_timesteps, self.feature_size)
-                self.train_std = torch.ones(self.num_timesteps, self.feature_size)
+                self.train_loaders = [DataLoader(
+                    TensorDataset(
+                        torch.Tensor(train_data),
+                        torch.Tensor(train_mask),
+                        torch.IntTensor(train_pid),
+                        torch.Tensor(train_intervals),
+                        torch.Tensor(train_labels)
+                    ),
+                    batch_size=self.batch_size,
+                    shuffle=True
+                ) for _ in range(self.num_cv())]
+        else:
+            # train_path = os.path.join(self.data_path, "train.pkl")
+            # with open(train_path, 'rb') as f:
+            #     train_data_pkl = pickle.load(f)
 
-            print(f"777")
+            # train_data = np.array(train_data_pkl['data'])
+            self.train_loaders = None
+            self.train_mu = torch.zeros(self.num_timesteps, self.feature_size)
+            self.train_std = torch.ones(self.num_timesteps, self.feature_size)
+
+        print(f"666")
+
+        if need_valid_loader:
+            valid_path = os.path.join(self.data_path, "val.pkl")
+            with open(valid_path, 'rb') as f:
+                valid_data_pkl = pickle.load(f)
+
+            valid_data = np.array(valid_data_pkl['data'])[:, -self.num_timesteps:]
+            valid_mask = np.array(valid_data_pkl['mask'])[:, -self.num_timesteps:]
+            valid_pid = np.array(valid_data_pkl['pid'])
+            valid_intervals = np.array(valid_data_pkl['interval'])
+            valid_labels = np.array(valid_data_pkl['label'])
+            
+            self.valid_loaders = [DataLoader(
+                TensorDataset(
+                    torch.Tensor(valid_data),
+                    torch.Tensor(valid_mask),
+                    torch.IntTensor(valid_pid),
+                    torch.Tensor(valid_intervals),
+                    torch.Tensor(valid_labels)
+                ),
+                batch_size=self.batch_size,
+                shuffle=False
+            ) for _ in range(self.num_cv())]
+        else:
+            self.valid_loaders = None
+            self.train_mu = torch.zeros(self.num_timesteps, self.feature_size)
+            self.train_std = torch.ones(self.num_timesteps, self.feature_size)
+
+        print(f"777")
 
         # Get distinct PIDs and count instances
         unique_pids = np.unique(test_pid_list)

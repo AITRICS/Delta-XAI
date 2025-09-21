@@ -470,7 +470,7 @@ class ExplanationRunner:
 
         for cv in self.dataset.cv_to_use():
             if explainer_name == "AFO":
-                explainer = ExplainerClass(config, self.dataset.train_loaders)
+                explainer = ExplainerClass(config, self.dataset.train_loaders[cv])
             elif explainer_name == "FIT":
                 # Check if generator exists first
                 generator_path = self._get_generator_path(cv) / "joint_generator" / f"len_{self.dataset.feature_size}.pt"
@@ -521,7 +521,7 @@ class ExplanationRunner:
                 explainer = ExplainerClass(config)
             elif explainer_name in ['TimeX', 'TimeXPP']:
                 default_transformer_args = transformer_default_args
-                default_abl_params = AblationParameters(archtype=args['archtype'])
+                default_abl_params = AblationParameters(archtype=args['archtype'].lower())
                 loss_weight_dict = {
                     "gsat": args['gsat_weight'],
                     "connect": args['connect_weight'],
@@ -1375,7 +1375,7 @@ class ExplanationRunner:
         mask_name: str = "",
     ) -> None:
         explainer_name = self.get_explainer_name()
-        plotter = BoxPlotter(self.dataset, self.out_path, num_to_plot, explainer_name)
+        plotter = BoxPlotter(self.dataset, self.out_path, num_to_plot, explainer_name, self.args["time_difference"])
 
         if self.importances is not None and x_other is not None:
             for aggregate_method in aggregate_methods:
@@ -1513,10 +1513,9 @@ class ExplanationRunner:
             dataset=self.dataset,
             plot_path=plot_path,
             num_to_plot=min(300, len(x_test)),  # Limit to 20 samples or dataset size
-            explainer_name=self.get_explainer_name()
+            explainer_name=self.get_explainer_name(),
+            time_difference=self.args["time_difference"]
         )
-        
-        orig_preds = {0: self.run_inference(self.dataset.test_loader).flatten()}
 
         plotter._plot_single_visualization(
             _inputs={0: x_test},
