@@ -1,7 +1,7 @@
 run_main_table() {
     # data
     # data_list="mimic3o physionet19"
-    data_list="physionet19"
+    data_list="mimic3o"
     # data_list="physionet19"
     cv=0
 
@@ -12,7 +12,7 @@ run_main_table() {
     # modeltype_list="Transformer"
 
     # explainer
-    # explainer_list="LIME GradSHAP IG DeepLIFT FO AFO FIT WinIT TIMING"
+    # explainer_list="GradSHAP IG DeepLIFT FO AFO FIT WinIT TIMING Dynamask Extrmask ContraLSP TimeX TimeXPP SWINGOLD SWING"
     # explainer_list="Dynamask Extrmask ContraLSP TimeX TimeXPP"
     # explainer_list="ContraLSP"
     # explainer_list="AFO TIMING SWING"
@@ -29,16 +29,16 @@ run_main_table() {
     top_points=50
     top_ratio=0.01
     use_top_points=True
-    #seed_list="0 1 2 3 4"
+    # seed_list="0 1 2 3 4"
     seed_list="0"
     # run
     num_max_jobs=5
     i=0
 
-    for seed in ${seed_list}; do
-        for modeltype in ${modeltype_list}; do
-            for explainer in ${explainer_list}; do
-                for data in ${data_list}; do
+    for modeltype in ${modeltype_list}; do
+        for explainer in ${explainer_list}; do
+            for data in ${data_list}; do
+                for seed in ${seed_list}; do
                     ckptpath=ckpt/${data}/${modeltype}/model.best.pth.tar
                     datapath=data/${data}
                     wait_n
@@ -47,7 +47,7 @@ run_main_table() {
                         --eval \
                         --cv ${cv} \
                         --data ${data} \
-                        --testbs 200 \
+                        --testbs 4000 \
                         --explainerseed ${seed} \
                         --datapath ${datapath} \
                         --num_samples_per_instance ${num_samples_per_instance} \
@@ -65,7 +65,6 @@ run_main_table() {
                         --explainer ${explainer} \
                         --outpath output/${modeltype}_${data}_${explainer}_${seed}_samples_${num_samples_per_instance}_td_${time_difference}_top_points_${top_points}_top_ratio_${top_ratio}_use_top_points_${use_top_points} \
                         --vis False \
-                        --num_vis 150 \
                         2>&1
 
                     i=$((i + 1))
@@ -75,6 +74,7 @@ run_main_table() {
     done
 }
 
+"""
 ablation_and_hparam() {
     # data
     data_list="mimic3o"
@@ -442,6 +442,7 @@ vis() {
         done
     done
 }
+"""
 
 wait_n() {
     background=($(jobs -p))
@@ -451,10 +452,10 @@ wait_n() {
     fi
 }
 
-GPUS=(0 1 2 3 4 5 6 7)
+GPUS=(0 1 2 3 4)
 NUM_GPUS=${#GPUS[@]}
-num_max_jobs=20
+num_max_jobs=5
 
-# run_main_table
+run_main_table
 # ablation_and_hparam
-vis
+# vis
