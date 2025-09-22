@@ -289,8 +289,42 @@ class BoxPlotter:
 
                         cbar = plt.colorbar(im, ax=ax)
                         cbar.ax.tick_params(labelsize=LABEL_SIZE)
+                        
+                        # Set Times New Roman for all colorbar text elements
                         for label in cbar.ax.get_yticklabels():
                             label.set_fontproperties(times_new_roman_label)
+                        
+                        # Configure scientific notation to use Times New Roman
+                        import matplotlib as mpl
+                        import matplotlib.ticker as ticker
+                        
+                        # Store original settings
+                        original_mathtext_fontset = mpl.rcParams.get('mathtext.fontset', 'dejavusans')
+                        original_mathtext_rm = mpl.rcParams.get('mathtext.rm', 'sans')
+                        
+                        # Set Times New Roman for math text (scientific notation)
+                        mpl.rcParams['mathtext.fontset'] = 'custom'
+                        mpl.rcParams['mathtext.rm'] = 'Times New Roman'
+                        mpl.rcParams['mathtext.it'] = 'Times New Roman:italic'
+                        mpl.rcParams['mathtext.bf'] = 'Times New Roman:bold'
+                        
+                        # Force the colorbar to use scientific notation with the new font
+                        formatter = ticker.ScalarFormatter(useMathText=True)
+                        cbar.ax.yaxis.set_major_formatter(formatter)
+                        
+                        # Set font for offset text and move it to the right
+                        cbar.ax.yaxis.offsetText.set_fontproperties(times_new_roman_label)
+                        
+                        # Move the scientific notation text to the right
+                        current_pos = cbar.ax.yaxis.offsetText.get_position()
+                        cbar.ax.yaxis.offsetText.set_position((current_pos[0] + 0.1, current_pos[1]))  # Adjust the 0.05 value as needed
+                        
+                        # Force redraw using the correct method
+                        plt.draw()
+                        
+                        # Restore original settings
+                        mpl.rcParams['mathtext.fontset'] = original_mathtext_fontset
+                        mpl.rcParams['mathtext.rm'] = original_mathtext_rm
 
                         for spine in ax.spines.values():
                             spine.set_visible(True)
@@ -392,6 +426,8 @@ class BoxPlotter:
                         title_name = 'Input'
                     elif input_name.endswith('TimeXPP'):
                         title_name = 'TimeX++'
+                    elif 'SWING' in input_name:
+                        title_name = 'SWING'
                     elif input_name.endswith('zero'):
                         title_name = input_name.split('_')[0]
                     else:
@@ -500,6 +536,38 @@ class BoxPlotter:
                     cbar.ax.tick_params(labelsize=LABEL_SIZE)
                     for label in cbar.ax.get_yticklabels():
                         label.set_fontproperties(times_new_roman_label)
+                    
+                    # Configure scientific notation to use Times New Roman
+                    import matplotlib as mpl
+                    import matplotlib.ticker as ticker
+                    
+                    # Store original settings
+                    original_mathtext_fontset = mpl.rcParams.get('mathtext.fontset', 'dejavusans')
+                    original_mathtext_rm = mpl.rcParams.get('mathtext.rm', 'sans')
+                    
+                    # Set Times New Roman for math text (scientific notation)
+                    mpl.rcParams['mathtext.fontset'] = 'custom'
+                    mpl.rcParams['mathtext.rm'] = 'Times New Roman'
+                    mpl.rcParams['mathtext.it'] = 'Times New Roman:italic'
+                    mpl.rcParams['mathtext.bf'] = 'Times New Roman:bold'
+                    
+                    # Force the colorbar to use scientific notation with the new font
+                    formatter = ticker.ScalarFormatter(useMathText=True)
+                    cbar.ax.yaxis.set_major_formatter(formatter)
+                    
+                    # Set font for offset text and move it to the right
+                    cbar.ax.yaxis.offsetText.set_fontproperties(times_new_roman_label)
+                    
+                    # Move the scientific notation text to the right
+                    current_pos = cbar.ax.yaxis.offsetText.get_position()
+                    cbar.ax.yaxis.offsetText.set_position((current_pos[0] + 0.05, current_pos[1]))  # Adjust the 0.05 value as needed
+                    
+                    # Force redraw using the correct method
+                    plt.draw()
+                    
+                    # Restore original settings
+                    mpl.rcParams['mathtext.fontset'] = original_mathtext_fontset
+                    mpl.rcParams['mathtext.rm'] = original_mathtext_rm
 
                     for spine in ax.spines.values():
                         spine.set_visible(True)

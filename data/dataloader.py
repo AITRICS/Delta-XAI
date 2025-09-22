@@ -510,11 +510,14 @@ class Mimic3o(DeltaXAIDataset):
 
     def load_data(self):
         print(f"{self.args.get('vis', False)=}")
-
+        # import pdb; pdb.set_trace()
+        # print(f"{self.args=}")
         if self.args.get("vis", False): # For visualization
-            mini_data_path = os.path.join(self.data_path, "test_debug.pkl")
-            if os.path.exists(mini_data_path):
-                with open(mini_data_path, 'rb') as f:
+            test_pkl_cache_path = os.path.join(self.data_path, f"test_data_cache_vis_{self.num_max_samples}_{self.num_test_timesteps}_{self.seed}_{self.args['num_vis']}.pkl")
+            # print(f"{os.path.exists(test_pkl_cache_path)=}")
+
+            if os.path.exists(test_pkl_cache_path):
+                with open(test_pkl_cache_path, 'rb') as f:
                     test_data_pkl = pickle.load(f)
             else:
                 with open(os.path.join(self.data_path, "test.pkl"), 'rb') as _f:
@@ -530,16 +533,16 @@ class Mimic3o(DeltaXAIDataset):
                 negative_indices = np.where(labels == 0)[0][:self.args["num_vis"]]
                 selected_indices = np.concatenate((positive_indices, negative_indices))
 
-                mini_data = {
+                test_data_pkl = {
                     'data': data[selected_indices],
                     'mask': mask[selected_indices],
                     'pid': pids[selected_indices],
                     'interval': intervals[selected_indices],
                     'label': labels[selected_indices],
                 }            
-                with open(mini_data_path, 'wb') as f:
-                    pickle.dump(mini_data, f)
-                test_data_pkl = mini_data
+                with open(test_pkl_cache_path, 'wb') as f:
+                    pickle.dump(test_data_pkl, f)
+                test_data_pkl = test_data_pkl
 
             test_data_list = np.array(test_data_pkl['data'], dtype=np.float32)[:, -self.num_test_timesteps:]
             test_mask_list = np.array(test_data_pkl['mask'], dtype=np.float32)[:, -self.num_test_timesteps:]
@@ -556,10 +559,7 @@ class Mimic3o(DeltaXAIDataset):
                 ),
                 batch_size=self.testbs if self.testbs is not None else len(test_data_list),
                 shuffle=False
-            )    
-            #self.train_loaders = self.valid_loaders = [self.test_loader] * self.num_cv()
-            self.train_mu = torch.zeros(self.num_timesteps, self.feature_size)
-            self.train_std = torch.ones(self.num_timesteps, self.feature_size)
+            )
         else:
             print(f"111")
 

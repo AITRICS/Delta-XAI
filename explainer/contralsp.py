@@ -42,7 +42,8 @@ class GateMaskNetwork(nn.Module):
         self.sigma = sigma
         self.n_epochs = n_epochs
 
-        self.mask = nn.Parameter(torch.zeros(input_size[1:]))
+        # Initialize mask for single instance only
+        self.mask = nn.Parameter(torch.zeros(input_size[1:]))  # Remove batch dimension
         hidden_size = input_size[-1]
         self.perturbation_net = nn.Sequential(
             RNN(
@@ -82,6 +83,15 @@ class GateMaskNet(LightningModule):
     def training_step(self, batch, batch_idx):
         x, y, baseline, target, additional_args = batch
         perturbed = self(x, baseline)
+        
+        # Handle additional_args properly
+        if additional_args is not None:
+            # Check if additional_args is a tuple of None values (from dataset creation)
+            if isinstance(additional_args, tuple) and all(arg is None for arg in additional_args):
+                additional_args = None
+            elif isinstance(additional_args, tuple) and len(additional_args) == 1:
+                additional_args = additional_args[0]
+        
         if additional_args is not None:
             original_pred = self.forward_func(x, additional_args)
             perturbed_pred = self.forward_func(perturbed, additional_args)
@@ -157,28 +167,71 @@ class GateMask(PerturbationAttribution):
                 additional_forward_args=additional_forward_args,
                 temporal_additional_forward_args=temporal_additional_forward_args,
             )
-        if mask_net is None:
-            mask_net = GateMaskNet(forward_func=self.forward_func)
 
-        mask_net.net.init(input_size=data.shape, batch_size=batch_size, win_size=win_size, sigma=sigma, n_epochs=trainer.max_epochs)
+        batch_size_actual = data.shape[0]
+        all_attributions = []
 
-        dataloader = DataLoader(
-            TensorDataset(
-                *(
-                    (data, data, baseline, target, *additional_forward_args)
-                    if additional_forward_args is not None
-                    else (data, data, baseline, target, None)
-                )
-            ),
-            batch_size=batch_size,
-            collate_fn=default_collate,
-        )
-        trainer.fit(mask_net, train_dataloaders=dataloader)
+        # Train separate mask for each instance
+        for i in range(batch_size_actual):
+            # Extract single instance
+            data_i = data[i:i+1]
+            baseline_i = baseline[i:i+1] if baseline is not None else torch.zeros_like(data_i)
+            
+            # Handle additional_forward_args properly
+            additional_forward_args_i = None
+            if additional_forward_args is not None:
+                if isinstance(additional_forward_args, tuple):
+                    # Extract the i-th element from each argument in the tuple
+                    additional_forward_args_i = tuple(
+                        arg[i:i+1] if torch.is_tensor(arg) and arg.shape[0] > i else arg
+                        for arg in additional_forward_args
+                    )
+                elif torch.is_tensor(additional_forward_args):
+                    # Single tensor case
+                    additional_forward_args_i = additional_forward_args[i:i+1]
+                else:
+                    # Non-tensor case, use as is
+                    additional_forward_args_i = additional_forward_args
 
-        mask_net.eval()
-        mask_net.to(data.device)
+            # Create new mask network for this instance
+            mask_net_i = GateMaskNet(forward_func=self.forward_func)
+            mask_net_i.net.init(
+                input_size=data_i.shape, 
+                batch_size=1, 
+                win_size=win_size, 
+                sigma=sigma, 
+                n_epochs=trainer.max_epochs
+            )
 
-        attributions = mask_net.net.representation(data)
+            # Create dataloader for single instance
+            if additional_forward_args_i is not None:
+                if isinstance(additional_forward_args_i, tuple):
+                    dataset_args = (data_i, data_i, baseline_i, target, *additional_forward_args_i)
+                else:
+                    dataset_args = (data_i, data_i, baseline_i, target, additional_forward_args_i)
+            else:
+                dataset_args = (data_i, data_i, baseline_i, target, None)
+                
+            dataloader_i = DataLoader(
+                TensorDataset(*dataset_args),
+                batch_size=1,
+                collate_fn=default_collate,
+            )
+            
+            # Train mask for this specific instance
+            trainer_i = copy.deepcopy(trainer)
+            trainer_i.fit(mask_net_i, train_dataloaders=dataloader_i)
+
+            mask_net_i.eval()
+            mask_net_i.to(data.device)
+
+            # Get attribution for this instance
+            attribution_i = mask_net_i.net.representation(data_i)
+            all_attributions.append(attribution_i)
+
+        # Combine attributions from all instances
+        attributions = torch.cat(all_attributions, dim=0)
+
         if return_temporal_attributions:
             attributions = attributions.reshape((-1, data.shape[1]) + data.shape[1:])
         attributions = (attributions,)
@@ -255,14 +308,12 @@ class ContraLSP(BaseExplainer):
         x, mask = input[0], input[1]
         baseline = torch.zeros_like(x)
 
-        mask_net = GateMaskNet(forward_func=self.base_model.predict)
         with self.suppress_output():
             attributions = self.explainer.attribute(
                 x,
                 baselines=baseline,
                 target=None,
                 trainer=self.trainer,
-                mask_net=mask_net,
                 batch_size=x.shape[0],
                 additional_forward_args=(mask,) if mask is not None else None,
                 win_size=self.win_size,
