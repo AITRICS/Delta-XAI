@@ -96,16 +96,16 @@ class SWING(BaseExplainer):
 
         ####################################################################################################
         ### For debugging
-        current_probs = self.base_model.single_model.predict(current_feature, current_mask)
-        previous_probs = self.base_model.single_model.predict(previous_feature, previous_mask)
-        current_target_probs = current_probs.gather(dim=1, index=target_classes.unsqueeze(1)).squeeze(1)
-        previous_target_probs = previous_probs.gather(dim=1, index=target_classes.unsqueeze(1)).squeeze(1)
-        expected_swing_sum = current_target_probs - previous_target_probs
+        # current_probs = self.base_model.single_model.predict(current_feature, current_mask)
+        # previous_probs = self.base_model.single_model.predict(previous_feature, previous_mask)
+        # current_target_probs = current_probs.gather(dim=1, index=target_classes.unsqueeze(1)).squeeze(1)
+        # previous_target_probs = previous_probs.gather(dim=1, index=target_classes.unsqueeze(1)).squeeze(1)
+        # expected_swing_sum = current_target_probs - previous_target_probs
 
-        print(f"Expected SWING sum (f(current) - f(previous)): {expected_swing_sum[:5]}")
-        print(f"{predictions.squeeze()[:5]=}")
-        print(f"{swing_attribution.sum(dim=(1,2))[:5]=}")
-        print("\n\n\n\n\n")
+        # print(f"Expected SWING sum (f(current) - f(previous)): {expected_swing_sum[:5]}")
+        # print(f"{predictions.squeeze()[:5]=}")
+        # print(f"{swing_attribution.sum(dim=(1,2))[:5]=}")
+        # print("\n\n\n\n\n")
         ####################################################################################################
 
         self.cleanup_attribution()

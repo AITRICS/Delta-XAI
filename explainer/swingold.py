@@ -90,19 +90,19 @@ class SWINGOLD(BaseExplainer):
             score[:, -self.base_model.window_size:, :] += (current_attribution + current_attribution2) / 2
             score[:, -self.base_model.window_size - self.base_model.td:-self.base_model.td, :] -= (previous_attribution + previous_attribution2) / 2
 
-        ####################################################################################################
-        ### Debugging code (commented out)
-        current_probs = self.base_model.single_model.predict(current_features, current_mask)
-        previous_probs = self.base_model.single_model.predict(previous_features, previous_mask)
-        current_target_probs = current_probs.gather(dim=1, index=target_classes.unsqueeze(1)).squeeze(1)
-        previous_target_probs = previous_probs.gather(dim=1, index=target_classes.unsqueeze(1)).squeeze(1)
-        expected_swing_sum = current_target_probs - previous_target_probs
+        # ####################################################################################################
+        # ### Debugging code (commented out)
+        # current_probs = self.base_model.single_model.predict(current_features, current_mask)
+        # previous_probs = self.base_model.single_model.predict(previous_features, previous_mask)
+        # current_target_probs = current_probs.gather(dim=1, index=target_classes.unsqueeze(1)).squeeze(1)
+        # previous_target_probs = previous_probs.gather(dim=1, index=target_classes.unsqueeze(1)).squeeze(1)
+        # expected_swing_sum = current_target_probs - previous_target_probs
 
-        print(f"Expected SWING sum (f(current) - f(previous)): {expected_swing_sum[:5]}")
-        print(f"{predictions.squeeze()[:5]=}")
-        print(f"{score.sum(dim=(1,2))[:5]=}")
-        print("\n\n\n\n\n")
-        ####################################################################################################
+        # print(f"Expected SWING sum (f(current) - f(previous)): {expected_swing_sum[:5]}")
+        # print(f"{predictions.squeeze()[:5]=}")
+        # print(f"{score.sum(dim=(1,2))[:5]=}")
+        # print("\n\n\n\n\n")
+        # ####################################################################################################
 
         self.cleanup_attribution()
         return score

@@ -5,15 +5,13 @@ import sys
 import contextlib
 import io
 import copy
-from typing import Callable, Any, Tuple
 
-import numpy as np
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 from pytorch_lightning import Trainer, LightningModule
 from pytorch_lightning.utilities.rank_zero import rank_zero_only
 from torch.utils.data import DataLoader
+from typing import Callable, Any, Tuple
 from captum.attr._utils.attribution import PerturbationAttribution
 from captum.log import log_usage
 from captum._utils.common import _format_baseline, _format_inputs, _format_output, _is_tuple, _validate_input
@@ -42,8 +40,8 @@ class GateMaskNetwork(nn.Module):
         self.sigma = sigma
         self.n_epochs = n_epochs
 
-        # Initialize mask for single instance only
-        self.mask = nn.Parameter(torch.zeros(input_size[1:]))  # Remove batch dimension
+        # Initialize mask with batch dimension included
+        self.mask = nn.Parameter(torch.zeros(input_size))  # Keep full input size including batch
         hidden_size = input_size[-1]
         self.perturbation_net = nn.Sequential(
             RNN(
@@ -58,16 +56,16 @@ class GateMaskNetwork(nn.Module):
     def forward(self, x, baseline=None):
         if baseline is None:
             baseline = torch.zeros_like(x)
-        mask = torch.sigmoid(self.mask)
-        expanded_mask = mask.expand_as(x)
+        # Use the mask directly without expansion since it now has batch dimension
+        mask = torch.sigmoid(self.mask[:x.shape[0]])  # Slice to match actual batch size
         perturbation = self.perturbation_net(x)
-        perturbed = expanded_mask * x + (1 - expanded_mask) * perturbation
+        perturbed = mask * x + (1 - mask) * perturbation
         return perturbed
 
     def representation(self, x):
-        mask = torch.sigmoid(self.mask)
-        expanded_mask = mask.expand_as(x)
-        return expanded_mask
+        # Use the mask directly without expansion since it now has batch dimension
+        mask = torch.sigmoid(self.mask[:x.shape[0]])  # Slice to match actual batch size
+        return mask
 
 
 class GateMaskNet(LightningModule):
@@ -129,6 +127,36 @@ class GateMaskNet(LightningModule):
 
 
 class GateMask(PerturbationAttribution):
+    """
+    Extremal masks.
+
+    This method extends the work of Fong et al. and Crabbé et al. by allowing
+    the perturbation function to be learnt. This is in addition to the learnt
+    mask. For instance, this perturbation function can be learnt with a RNN
+    while Crabbé et al. only consider fixed perturbations: Gaussian blur
+    and fade to moving average.
+
+    Args:
+        forward_func (callable): The forward function of the model or any
+            modification of it.
+
+    References:
+        #. `Learning Perturbations to Explain Time Series Predictions <https://arxiv.org/abs/2305.18840>`_
+        #. `Understanding Deep Networks via Extremal Perturbations and Smooth Masks <https://arxiv.org/abs/1910.08485>`_
+
+    Examples:
+        >>> import torch
+        >>> from tint.attr import ExtremalMask
+        >>> from tint.models import MLP
+        <BLANKLINE>
+        >>> inputs = torch.rand(8, 7, 5)
+        >>> data = torch.rand(32, 7, 5)
+        >>> mlp = MLP([5, 3, 1])
+        <BLANKLINE>
+        >>> explainer = ExtremalMask(mlp)
+        >>> attr = explainer.attribute(inputs)
+    """
+
     def __init__(self, forward_func: Callable) -> None:
         super().__init__(forward_func=forward_func)
 
@@ -140,27 +168,38 @@ class GateMask(PerturbationAttribution):
         target: TargetType = None,
         additional_forward_args: Any = None,
         trainer: Trainer = None,
-        mask_net = None,
+        mask_net: GateMaskNet = None,
         batch_size: int = 32,
         temporal_additional_forward_args: Tuple[bool] = None,
         return_temporal_attributions: bool = False,
         win_size: int = 5,
         sigma: float = 0.5,
     ) -> TensorOrTupleOfTensorsGeneric:
+
+        # Keeps track whether original input is a tuple or not before
+        # converting it into a tuple.
         is_inputs_tuple = _is_tuple(inputs)
         inputs = _format_inputs(inputs)
+
+        # Format and validate baselines
         baselines = _format_baseline(baselines, inputs)
         _validate_input(inputs, baselines)
 
+        # Init trainer if not provided
         if trainer is None:
             trainer = Trainer(max_epochs=100)
         else:
             trainer = copy.deepcopy(trainer)
 
-        assert len(inputs) == 1, "Multiple inputs are not accepted for this method"
+        # Assert only one input, as the Retain only accepts one
+        assert (
+            len(inputs) == 1
+        ), "Multiple inputs are not accepted for this method"
         data = inputs[0]
         baseline = baselines[0]
 
+        # If return temporal attr, we expand the input data
+        # and multiply it with a lower triangular mask
         if return_temporal_attributions:
             data, additional_forward_args, _ = _add_temporal_mask(
                 inputs=data,
@@ -168,73 +207,47 @@ class GateMask(PerturbationAttribution):
                 temporal_additional_forward_args=temporal_additional_forward_args,
             )
 
-        batch_size_actual = data.shape[0]
-        all_attributions = []
+        # Init MaskNet if not provided
+        if mask_net is None:
+            mask_net = GateMaskNet(forward_func=self.forward_func)
 
-        # Train separate mask for each instance
-        for i in range(batch_size_actual):
-            # Extract single instance
-            data_i = data[i:i+1]
-            baseline_i = baseline[i:i+1] if baseline is not None else torch.zeros_like(data_i)
-            
-            # Handle additional_forward_args properly
-            additional_forward_args_i = None
-            if additional_forward_args is not None:
-                if isinstance(additional_forward_args, tuple):
-                    # Extract the i-th element from each argument in the tuple
-                    additional_forward_args_i = tuple(
-                        arg[i:i+1] if torch.is_tensor(arg) and arg.shape[0] > i else arg
-                        for arg in additional_forward_args
-                    )
-                elif torch.is_tensor(additional_forward_args):
-                    # Single tensor case
-                    additional_forward_args_i = additional_forward_args[i:i+1]
-                else:
-                    # Non-tensor case, use as is
-                    additional_forward_args_i = additional_forward_args
+        # Init model
+        mask_net.net.init(input_size=data.shape, batch_size=batch_size, win_size=win_size,
+                          sigma=sigma, n_epochs=trainer.max_epochs)
 
-            # Create new mask network for this instance
-            mask_net_i = GateMaskNet(forward_func=self.forward_func)
-            mask_net_i.net.init(
-                input_size=data_i.shape, 
-                batch_size=1, 
-                win_size=win_size, 
-                sigma=sigma, 
-                n_epochs=trainer.max_epochs
-            )
+        # Prepare data
+        dataloader = DataLoader(
+            TensorDataset(
+                *(data, data, baseline, target, *additional_forward_args)
+                if additional_forward_args is not None
+                else (data, data, baseline, target, None)
+            ),
+            batch_size=batch_size,
+            collate_fn=default_collate,
+        )
 
-            # Create dataloader for single instance
-            if additional_forward_args_i is not None:
-                if isinstance(additional_forward_args_i, tuple):
-                    dataset_args = (data_i, data_i, baseline_i, target, *additional_forward_args_i)
-                else:
-                    dataset_args = (data_i, data_i, baseline_i, target, additional_forward_args_i)
-            else:
-                dataset_args = (data_i, data_i, baseline_i, target, None)
-                
-            dataloader_i = DataLoader(
-                TensorDataset(*dataset_args),
-                batch_size=1,
-                collate_fn=default_collate,
-            )
-            
-            # Train mask for this specific instance
-            trainer_i = copy.deepcopy(trainer)
-            trainer_i.fit(mask_net_i, train_dataloaders=dataloader_i)
+        # Fit model
+        trainer.fit(mask_net, train_dataloaders=dataloader)
 
-            mask_net_i.eval()
-            mask_net_i.to(data.device)
+        # Set model to eval mode and cast it to device
+        mask_net.eval()
+        mask_net.to(data.device)
 
-            # Get attribution for this instance
-            attribution_i = mask_net_i.net.representation(data_i)
-            all_attributions.append(attribution_i)
+        # Get attributions as mask representation
+        attributions = mask_net.net.representation(data)
+        # self.learn_sig = mask_net.net.refactor_mask(mask_net.net.mask, data)
+        # self.no_sig = mask_net.net.mask+0.5
 
-        # Combine attributions from all instances
-        attributions = torch.cat(all_attributions, dim=0)
-
+        # Reshape representation if temporal attributions
         if return_temporal_attributions:
-            attributions = attributions.reshape((-1, data.shape[1]) + data.shape[1:])
+            attributions = attributions.reshape(
+                (-1, data.shape[1]) + data.shape[1:]
+            )
+
+        # Reshape as a tuple
         attributions = (attributions,)
+
+        # Format attributions and return
         return _format_output(is_inputs_tuple, attributions)
 
 
