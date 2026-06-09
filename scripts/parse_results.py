@@ -909,3 +909,565 @@ def main():
 if __name__ == "__main__":
     main()
 """
+
+# %%
+import csv
+modeltype="LSTM"
+data_list = ["stateo", "switch_featureo"]
+explainer_list = ["SWING", "SWINGOLD", "IG", "DeepLIFT", "AFO", "WinIT", "TIMING"]
+seed_list = ["0", "1", "2", "3", "4"]
+num_samples_per_instance = 5
+time_difference = 1
+top_points = 50
+top_ratio = 0.01
+use_top_points = True
+
+not_exist_list = []
+
+for data in data_list:
+    for explainer in explainer_list:
+        for seed in seed_list:
+            filename = f"../output/{modeltype}_{data}_{explainer}_{seed}_samples_{num_samples_per_instance}_td_{time_difference}_top_points_{top_points}_top_ratio_{top_ratio}_use_top_points_{use_top_points}/{data}/results.csv"
+            print(f"{filename=} {os.path.exists(filename)=}")
+            if not os.path.exists(filename):
+                not_exist_list.append(filename)
+                continue
+            with open(filename, "r") as f:
+                reader = csv.reader(f)
+                for row in reader:
+                    print(row)
+
+# %%
+print(not_exist_list)
+
+modeltype="LSTM"
+data_list = ["activityo"]
+explainer_list = ["SWING", "SWINGOLD", "IG", "DeepLIFT", "AFO", "WinIT", "TIMING"]
+seed_list = ["0", "1", "2", "3", "4"]
+num_samples_per_instance = 200
+time_difference = 1
+top_points = 50
+top_ratio = 0.01
+use_top_points = True
+
+not_exist_list = []
+
+for data in data_list:
+    for explainer in explainer_list:
+        for seed in seed_list:
+            filename = f"../output/{modeltype}_{data}_{explainer}_{seed}_samples_{num_samples_per_instance}_td_{time_difference}_top_points_{top_points}_top_ratio_{top_ratio}_use_top_points_{use_top_points}/{data}/results.csv"
+            print(f"{filename=} {os.path.exists(filename)=}")
+            if not os.path.exists(filename):
+                not_exist_list.append(filename)
+                continue
+            with open(filename, "r") as f:
+                reader = csv.reader(f)
+                for row in reader:
+                    print(row)
+
+# %%
+import pandas as pd
+
+def aggregate_results_over_seeds():
+    """Simple aggregation over seeds with mean and standard error."""
+    
+    # Configuration (same as your existing code)
+    modeltype = "LSTM"
+    data_list = ["stateo", "switch_featureo", "delayed_spikeo", "spikeo"]
+    explainer_list = ["SWING", "SWINGOLD", "IG", "DeepLIFT", "AFO", "WinIT", "TIMING"]
+    seed_list = ["0", "1", "2", "3", "4"]
+    num_samples_per_instance = 5
+    time_difference = 1
+    top_points = 50
+    top_ratio = 0.01
+    use_top_points = True
+    
+    all_data = []
+    
+    # Collect all results
+    for data in data_list:
+        for explainer in explainer_list:
+            for seed in seed_list:
+                filename = f"../output/{modeltype}_{data}_{explainer}_{seed}_samples_{num_samples_per_instance}_td_{time_difference}_top_points_{top_points}_top_ratio_{top_ratio}_use_top_points_{use_top_points}/{data}/results.csv"
+                
+                if os.path.exists(filename):
+                    df = pd.read_csv(filename)
+                    df['data'] = data
+                    df['explainer'] = explainer
+                    df['seed'] = seed
+                    all_data.append(df)
+    
+    if not all_data:
+        print("No data found")
+        return
+    
+    # Combine all results
+    combined_df = pd.concat(all_data, ignore_index=True)
+    
+    # Define all metrics to aggregate
+    metrics = [
+        'Prediction Difference', 
+        'Area Under Prediction Difference', 
+        'Macro Prediction Difference', 
+        'Area Under Macro Prediction Difference', 
+        'Prediction Preservation', 
+        'Area Under Prediction Preservation', 
+        'Macro Prediction Preservation', 
+        'Area Under Macro Prediction Preservation', 
+        'Correlation Coefficient in All Importances', 
+        'Correlation Coefficient in Top Importances', 
+        'Correlation Coefficient in Bottom Importances', 
+        'Avg. Mask Count', 
+        'Elapsed Real Time', 
+        'Peak Memory'
+    ]
+    
+    # Group by data and explainer, calculate mean and SE
+    summary_data = []
+    for (data, explainer), group in combined_df.groupby(['data', 'explainer']):
+        row = {'Dataset': data, 'Explainer': explainer}
+        
+        for metric in metrics:
+            if metric in group.columns:
+                values = group[metric].dropna()
+                if len(values) > 0:
+                    mean_val = values.mean()
+                    se_val = values.std() / (len(values) ** 0.5) if len(values) > 1 else 0
+                    
+                    # Format: multiply small values by 1000 for readability (except time/memory/count metrics)
+                    if metric in ["Correlation Coefficient in All Importances", "Correlation Coefficient in Top Importances", "Correlation Coefficient in Bottom Importances", "Elapsed Real Time", "Peak Memory", "Avg. Mask Count"]:
+                        row[metric] = f"{mean_val:.2f}±{se_val:.2f}"
+                    else:
+                        row[metric] = f"{mean_val*1000:.2f}±{se_val*1000:.2f}"
+        
+        summary_data.append(row)
+    
+    # Create and display summary
+    summary_df = pd.DataFrame(summary_data)
+    
+    # Sort by explainer in specified order
+    explainer_order = ["IG", "DeepLIFT", "AFO", "WinIT", "TIMING", "SWINGOLD", "SWING"]
+    summary_df['Explainer'] = pd.Categorical(summary_df['Explainer'], categories=explainer_order, ordered=True)
+    summary_df = summary_df.sort_values(['Dataset', 'Explainer']).reset_index(drop=True)
+    
+    print("\nSUMMARY AGGREGATED OVER SEEDS:")
+    print(summary_df.to_csv(index=False))
+    
+    # Save results
+    summary_df.to_csv("aggregated_summary.csv", index=False)
+    combined_df.to_csv("all_raw_results.csv", index=False)
+    
+    return summary_df
+
+# For activityo dataset (different num_samples_per_instance)
+def aggregate_activityo():
+    modeltype = "LSTM"
+    data_list = ["activityo"]
+    explainer_list = ["SWING", "SWINGOLD", "IG", "DeepLIFT", "AFO", "WinIT", "TIMING"]
+    seed_list = ["0", "1", "2", "3", "4"]
+    num_samples_per_instance = 200  # Different for activityo
+    time_difference = 1
+    top_points = 50
+    top_ratio = 0.01
+    use_top_points = True
+    
+    all_data = []
+    
+    for data in data_list:
+        for explainer in explainer_list:
+            for seed in seed_list:
+                filename = f"../output/{modeltype}_{data}_{explainer}_{seed}_samples_{num_samples_per_instance}_td_{time_difference}_top_points_{top_points}_top_ratio_{top_ratio}_use_top_points_{use_top_points}/{data}/results.csv"
+                
+                if os.path.exists(filename):
+                    df = pd.read_csv(filename)
+                    df['data'] = data
+                    df['explainer'] = explainer
+                    df['seed'] = seed
+                    all_data.append(df)
+    
+    if all_data:
+        combined_df = pd.concat(all_data, ignore_index=True)
+        
+        # All metrics
+        metrics = [
+            'Prediction Difference', 
+            'Area Under Prediction Difference', 
+            'Macro Prediction Difference', 
+            'Area Under Macro Prediction Difference', 
+            'Prediction Preservation', 
+            'Area Under Prediction Preservation', 
+            'Macro Prediction Preservation', 
+            'Area Under Macro Prediction Preservation', 
+            'Correlation Coefficient in All Importances', 
+            'Correlation Coefficient in Top Importances', 
+            'Correlation Coefficient in Bottom Importances', 
+            'Avg. Mask Count', 
+            'Elapsed Real Time', 
+            'Peak Memory'
+        ]
+        
+        summary_data = []
+        for (data, explainer), group in combined_df.groupby(['data', 'explainer']):
+            row = {'Dataset': data, 'Explainer': explainer}
+            
+            for metric in metrics:
+                if metric in group.columns:
+                    values = group[metric].dropna()
+                    if len(values) > 0:
+                        mean_val = values.mean()
+                        se_val = values.std() / (len(values) ** 0.5) if len(values) > 1 else 0
+                        
+                        if metric in ["Correlation Coefficient in All Importances", "Correlation Coefficient in Top Importances", "Correlation Coefficient in Bottom Importances", "Elapsed Real Time", "Peak Memory", "Avg. Mask Count"]:
+                            row[metric] = f"{mean_val:.2f}±{se_val:.2f}"
+                        else:
+                            row[metric] = f"{mean_val*1000:.2f}±{se_val*1000:.2f}"
+            
+            summary_data.append(row)
+        
+        summary_df = pd.DataFrame(summary_data)
+        
+        # Sort by explainer in specified order
+        explainer_order = ["IG", "DeepLIFT", "AFO", "WinIT", "TIMING", "SWINGOLD", "SWING"]
+        summary_df['Explainer'] = pd.Categorical(summary_df['Explainer'], categories=explainer_order, ordered=True)
+        summary_df = summary_df.sort_values(['Dataset', 'Explainer']).reset_index(drop=True)
+        
+        print("\nACTIVITYO SUMMARY AGGREGATED OVER SEEDS:")
+        print(summary_df.to_csv(index=False))
+        
+        summary_df.to_csv("activityo_aggregated_summary.csv", index=False)
+
+aggregate_results_over_seeds()
+aggregate_activityo()
+
+# %%
+import pandas as pd
+
+# Helper function to find result files with multiple naming patterns
+def find_result_file(base_path):
+    """Find results.csv or results (1).csv, results (2).csv, etc."""
+    # Try exact filename first
+    if os.path.exists(base_path):
+        return base_path
+    
+    # Try numbered variations
+    for i in range(1, 10):
+        alt_path = base_path.replace("results.csv", f"results ({i}).csv")
+        if os.path.exists(alt_path):
+            return alt_path
+    
+    return None
+
+# For ablation study experiments (output/iclr/ path)
+def aggregate_ablation_studies():
+    """Parse ablation study experiments with different configurations."""
+    
+    modeltype = "LSTM"
+    data_list = ["mimic3o"]
+    seed_list = ["0", "1", "2", "3", "4"]
+    num_samples_per_instance = 5
+    time_difference = 24
+    top_points = 50
+    top_ratio = 0.01
+    use_top_points = True
+    
+    all_data = []
+    
+    # 1. Overall path ablation (near/far)
+    explainer_list = ["SWING"]
+    swing_overall_path_list = ["near", "far"]
+    swing_baseline = "carry_forward"
+    swing_path = "dual"
+    swing_n_samples = 50
+    swing_td = 1
+    
+    print("Checking overall path ablation files...")
+    for swing_overall_path in swing_overall_path_list:
+        for data in data_list:
+            for explainer in explainer_list:
+                for seed in seed_list:
+                    base_filename = f"../output/iclr/{modeltype}_{data}_{explainer}_{swing_overall_path}_{swing_baseline}_{swing_path}_{swing_n_samples}_{swing_td}_{seed}_samples_{num_samples_per_instance}_td_{time_difference}_top_points_{top_points}_top_ratio_{top_ratio}_use_top_points_{use_top_points}/{data}/results.csv"
+                    
+                    filename = find_result_file(base_filename)
+                    if filename:
+                        df = pd.read_csv(filename)
+                        df['data'] = data
+                        df['explainer'] = explainer
+                        df['seed'] = seed
+                        df['config_type'] = 'overall_path'
+                        df['config_value'] = swing_overall_path
+                        all_data.append(df)
+                        print(f"Found overall_path={swing_overall_path}, seed={seed}: {filename}")
+                    else:
+                        print(f"Missing overall_path={swing_overall_path}, seed={seed}: {base_filename}")
+    
+    # 2. Baseline ablation (zero + linear)
+    swing_baseline = "zero"
+    swing_path = "linear"
+    swing_n_samples = 50
+    swing_td = 1
+    
+    print("Checking baseline ablation files...")
+    for data in data_list:
+        for explainer in explainer_list:
+            for seed in seed_list:
+                base_filename = f"../output/iclr/{modeltype}_{data}_{explainer}_{swing_baseline}_{swing_path}_{swing_n_samples}_{swing_td}_{seed}_samples_{num_samples_per_instance}_td_{time_difference}_top_points_{top_points}_top_ratio_{top_ratio}_use_top_points_{use_top_points}/{data}/results.csv"
+                
+                filename = find_result_file(base_filename)
+                if filename:
+                    df = pd.read_csv(filename)
+                    df['data'] = data
+                    df['explainer'] = explainer
+                    df['seed'] = seed
+                    df['config_type'] = 'baseline'
+                    df['config_value'] = f"{swing_baseline}_{swing_path}"
+                    all_data.append(df)
+                    print(f"Found baseline={swing_baseline}_{swing_path}, seed={seed}: {filename}")
+                else:
+                    print(f"Missing baseline={swing_baseline}_{swing_path}, seed={seed}: {base_filename}")
+    
+    # 3. Path ablation (linear, old, new, dual)
+    swing_baseline = "carry_forward"
+    swing_path_list = ["linear", "old", "new", "dual"]
+    swing_n_samples = 50
+    swing_td = 1
+    
+    print("Checking path ablation files...")
+    for swing_path in swing_path_list:
+        for data in data_list:
+            for explainer in explainer_list:
+                for seed in seed_list:
+                    base_filename = f"../output/iclr/{modeltype}_{data}_{explainer}_{swing_baseline}_{swing_path}_{swing_n_samples}_{swing_td}_{seed}_samples_{num_samples_per_instance}_td_{time_difference}_top_points_{top_points}_top_ratio_{top_ratio}_use_top_points_{use_top_points}/{data}/results.csv"
+                    
+                    filename = find_result_file(base_filename)
+                    if filename:
+                        df = pd.read_csv(filename)
+                        df['data'] = data
+                        df['explainer'] = explainer
+                        df['seed'] = seed
+                        df['config_type'] = 'path'
+                        df['config_value'] = swing_path
+                        all_data.append(df)
+                        print(f"Found path={swing_path}, seed={seed}: {filename}")
+                    else:
+                        print(f"Missing path={swing_path}, seed={seed}: {base_filename}")
+    
+    # 4. N samples ablation (10, 20, 30, 50, 100)
+    swing_baseline = "carry_forward"
+    swing_path = "dual"
+    swing_n_samples_list = ["10", "20", "30", "50", "100"]
+    swing_td = 1
+    
+    print("Checking N samples ablation files...")
+    for swing_n_samples in swing_n_samples_list:
+        for data in data_list:
+            for explainer in explainer_list:
+                for seed in seed_list:
+                    base_filename = f"../output/iclr/{modeltype}_{data}_{explainer}_{swing_baseline}_{swing_path}_{swing_n_samples}_{swing_td}_{seed}_samples_{num_samples_per_instance}_td_{time_difference}_top_points_{top_points}_top_ratio_{top_ratio}_use_top_points_{use_top_points}/{data}/results.csv"
+                    
+                    filename = find_result_file(base_filename)
+                    if filename:
+                        df = pd.read_csv(filename)
+                        df['data'] = data
+                        df['explainer'] = explainer
+                        df['seed'] = seed
+                        df['config_type'] = 'n_samples'
+                        df['config_value'] = swing_n_samples
+                        all_data.append(df)
+                        print(f"Found N_samples={swing_n_samples}, seed={seed}: {filename}")
+                    else:
+                        print(f"Missing N_samples={swing_n_samples}, seed={seed}: {base_filename}")
+    
+    # 5. TD ablation - SKIPPED for now
+    print("Skipping TD ablation...")
+    
+    # 6. SWINGOLD experiments (same structure)
+    explainer_list = ["SWINGOLD"]
+    
+    # SWINGOLD overall path
+    swing_overall_path_list = ["near", "far"]
+    swing_baseline = "carry_forward"
+    swing_path = "dual"
+    swing_n_samples = 50
+    swing_td = 1
+    
+    for swing_overall_path in swing_overall_path_list:
+        for data in data_list:
+            for explainer in explainer_list:
+                for seed in seed_list:
+                    filename = f"../output/iclr/{modeltype}_{data}_{explainer}_{swing_overall_path}_{swing_baseline}_{swing_path}_{swing_n_samples}_{swing_td}_{seed}_samples_{num_samples_per_instance}_td_{time_difference}_top_points_{top_points}_top_ratio_{top_ratio}_use_top_points_{use_top_points}/{data}/results.csv"
+                    
+                    if os.path.exists(filename):
+                        df = pd.read_csv(filename)
+                        df['data'] = data
+                        df['explainer'] = explainer
+                        df['seed'] = seed
+                        df['config_type'] = 'overall_path'
+                        df['config_value'] = swing_overall_path
+                        all_data.append(df)
+    
+    # SWINGOLD baseline
+    swing_baseline = "zero"
+    swing_path = "linear"
+    swing_n_samples = 50
+    swing_td = 1
+    
+    for data in data_list:
+        for explainer in explainer_list:
+            for seed in seed_list:
+                filename = f"../output/iclr/{modeltype}_{data}_{explainer}_{swing_baseline}_{swing_path}_{swing_n_samples}_{swing_td}_{seed}_samples_{num_samples_per_instance}_td_{time_difference}_top_points_{top_points}_top_ratio_{top_ratio}_use_top_points_{use_top_points}/{data}/results.csv"
+                
+                if os.path.exists(filename):
+                    df = pd.read_csv(filename)
+                    df['data'] = data
+                    df['explainer'] = explainer
+                    df['seed'] = seed
+                    df['config_type'] = 'baseline'
+                    df['config_value'] = f"{swing_baseline}_{swing_path}"
+                    all_data.append(df)
+    
+    # SWINGOLD path ablation
+    swing_baseline = "carry_forward"
+    swing_path_list = ["linear", "old", "new", "dual"]
+    swing_n_samples = 50
+    swing_td = 1
+    
+    for swing_path in swing_path_list:
+        for data in data_list:
+            for explainer in explainer_list:
+                for seed in seed_list:
+                    filename = f"../output/iclr/{modeltype}_{data}_{explainer}_{swing_baseline}_{swing_path}_{swing_n_samples}_{swing_td}_{seed}_samples_{num_samples_per_instance}_td_{time_difference}_top_points_{top_points}_top_ratio_{top_ratio}_use_top_points_{use_top_points}/{data}/results.csv"
+                    
+                    if os.path.exists(filename):
+                        df = pd.read_csv(filename)
+                        df['data'] = data
+                        df['explainer'] = explainer
+                        df['seed'] = seed
+                        df['config_type'] = 'path'
+                        df['config_value'] = swing_path
+                        all_data.append(df)
+    
+    # SWINGOLD n_samples ablation (note: different output path)
+    swing_baseline = "carry_forward"
+    swing_path = "dual"
+    swing_n_samples_list = ["10", "20", "30", "50", "100"]
+    swing_td = 1
+    
+    for swing_n_samples in swing_n_samples_list:
+        for data in data_list:
+            for explainer in explainer_list:
+                for seed in seed_list:
+                    filename = f"../output/{modeltype}_{data}_{explainer}_{swing_baseline}_{swing_path}_{swing_n_samples}_{swing_td}_{seed}_samples_{num_samples_per_instance}_td_{time_difference}_top_points_{top_points}_top_ratio_{top_ratio}_use_top_points_{use_top_points}/{data}/results.csv"
+                    
+                    if os.path.exists(filename):
+                        df = pd.read_csv(filename)
+                        df['data'] = data
+                        df['explainer'] = explainer
+                        df['seed'] = seed
+                        df['config_type'] = 'n_samples'
+                        df['config_value'] = swing_n_samples
+                        all_data.append(df)
+    
+    # SWINGOLD td ablation
+    swing_baseline = "carry_forward"
+    swing_path = "dual"
+    swing_n_samples = 50
+    swing_td_list = ["0", "1", "2", "3", "5", "10"]
+    
+    for swing_td in swing_td_list:
+        for data in data_list:
+            for explainer in explainer_list:
+                for seed in seed_list:
+                    filename = f"../output/iclr/{modeltype}_{data}_{explainer}_{swing_baseline}_{swing_path}_{swing_n_samples}_{swing_td}_{seed}_samples_{num_samples_per_instance}_td_{time_difference}_top_points_{top_points}_top_ratio_{top_ratio}_use_top_points_{use_top_points}/{data}/results.csv"
+                    
+                    if os.path.exists(filename):
+                        df = pd.read_csv(filename)
+                        df['data'] = data
+                        df['explainer'] = explainer
+                        df['seed'] = seed
+                        df['config_type'] = 'swing_td'
+                        df['config_value'] = swing_td
+                        all_data.append(df)
+    
+    if not all_data:
+        print("No ablation study data found")
+        return
+    
+    # Combine all results
+    combined_df = pd.concat(all_data, ignore_index=True)
+    
+    # All metrics
+    metrics = [
+        'Prediction Difference', 
+        'Area Under Prediction Difference', 
+        'Macro Prediction Difference', 
+        'Area Under Macro Prediction Difference', 
+        'Prediction Preservation', 
+        'Area Under Prediction Preservation', 
+        'Macro Prediction Preservation', 
+        'Area Under Macro Prediction Preservation', 
+        'Correlation Coefficient in All Importances', 
+        'Correlation Coefficient in Top Importances', 
+        'Correlation Coefficient in Bottom Importances', 
+        'Avg. Mask Count', 
+        'Elapsed Real Time', 
+        'Peak Memory'
+    ]
+    
+    # Generate summaries for each config type
+    config_types = combined_df['config_type'].unique()
+    
+    for config_type in config_types:
+        print(f"\n{'='*60}")
+        print(f"ABLATION STUDY: {config_type.upper()}")
+        print(f"{'='*60}")
+        
+        config_df = combined_df[combined_df['config_type'] == config_type]
+        
+        summary_data = []
+        for (explainer, config_value), group in config_df.groupby(['explainer', 'config_value']):
+            row = {'Explainer': explainer, 'Configuration': config_value}
+            
+            for metric in metrics:
+                if metric in group.columns:
+                    values = group[metric].dropna()
+                    if len(values) > 0:
+                        mean_val = values.mean()
+                        se_val = values.std() / (len(values) ** 0.5) if len(values) > 1 else 0
+                        
+                        if metric in ["Elapsed Real Time", "Peak Memory", "Avg. Mask Count"]:
+                            row[metric] = f"{mean_val:.3f}±{se_val:.3f}"
+                        else:
+                            row[metric] = f"{mean_val*1000:.2f}±{se_val*1000:.2f}"
+            
+            summary_data.append(row)
+        
+        summary_df = pd.DataFrame(summary_data)
+        
+        # Sort by explainer and config value
+        if config_type in ['n_samples', 'swing_td']:
+            # Numeric sorting for these
+            summary_df['config_sort'] = summary_df['Configuration'].astype(int)
+            summary_df = summary_df.sort_values(['Explainer', 'config_sort']).drop('config_sort', axis=1)
+        else:
+            summary_df = summary_df.sort_values(['Explainer', 'Configuration'])
+        
+        summary_df = summary_df.reset_index(drop=True)
+        
+        print(f"\n{config_type.upper()} ABLATION SUMMARY:")
+        print(summary_df.to_csv(index=False))
+        
+        # Save individual summaries
+        summary_df.to_csv(f"ablation_{config_type}_summary.csv", index=False)
+    
+    # Save combined raw data
+    combined_df.to_csv("ablation_all_raw_results.csv", index=False)
+    
+    print(f"\n{'='*60}")
+    print("ABLATION ANALYSIS COMPLETE!")
+    print("Files generated:")
+    for config_type in config_types:
+        print(f"  - ablation_{config_type}_summary.csv")
+    print("  - ablation_all_raw_results.csv")
+    print(f"{'='*60}")
+
+aggregate_ablation_studies()

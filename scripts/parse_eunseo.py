@@ -36,21 +36,22 @@ elapsed_time = np.array([
     0.3460207612]) * 30973 // 2
 
 area_under_prediction_difference  = np.array([
-    1.62,
-    8.78,
-    8.75,
-    9.13,
-    9.59,
-    9.07,
-    2.58,
-    11.77,
-    7.85,
-    0.04,
-    8.73,
-    1.55,
-    1.65,
-    9.44,
-    19.60 ])
+1.72,
+9.05,
+9.10,
+9.42,
+9.92,
+9.30,
+2.70,
+12.25,
+7.56,
+10.47,
+8.69,
+11.45,
+7.00,
+9.71,
+16.23,
+])
 
 # Convert elapsed time to log scale
 log_elapsed_time = np.log10(elapsed_time)
@@ -63,7 +64,7 @@ plt.figure(figsize=(7, 7))  # Make the figure square
 for i, method in enumerate(methods):
     plt.scatter(log_elapsed_time[i], area_under_prediction_difference[i], marker='o', s=150, color=colors[i], edgecolors='black', zorder=5)
     # 점 옆에 이름
-    # plt.annotate(method, (log_elapsed_time[i], area_under_prediction_difference[i]), fontproperties=times_new_roman_caption_font, fontsize=12, xytext=(5,5), textcoords='offset points')
+    plt.annotate(method, (log_elapsed_time[i], area_under_prediction_difference[i]), fontproperties=times_new_roman_caption_font, fontsize=12, xytext=(5,5), textcoords='offset points')
 
 # Label
 plt.xlabel("Elapsed Real Time (sec/sample)", fontproperties=times_new_roman_font)
@@ -73,7 +74,7 @@ plt.ylabel("Area Under Prediction Difference", fontproperties=times_new_roman_fo
 tick_locs_x = [1, 2, 3, 4, 5, 6]
 plt.xticks(tick_locs_x, [f"{t}" for t in tick_locs_x], fontsize=fontsize, fontproperties=times_new_roman_font)
 
-# y axis
+# y axisAF
 tick_locs_y = [0, 5, 10, 15, 20]
 plt.yticks(tick_locs_y, [f"{t}" for t in tick_locs_y], fontsize=fontsize, fontproperties=times_new_roman_font)
 
@@ -110,7 +111,23 @@ times_new_roman_caption_font = FontProperties(fname=font_path, size=captionsize)
 methods = ["LIME", "GradSHAP", "IG", "DeepLIFT", "FO", "AFO", "FIT", "WinIT", "Dynamsk", "Extrmask", "ContraLSP", "TimeX", "TimeXPP", "TIMING", "SWING"]
 peak_memory = np.array([
     374, 438, 448, 438, 392, 392, 522, 449, 438, 442, 440, 376, 380, 448, 448])
-area_under_prediction_difference = np.array([1.62, 8.78, 8.75, 9.13, 9.59, 9.07, 2.58, 11.77, 7.85, 0.04, 8.73, 1.55, 1.65, 9.44, 19.60])
+area_under_prediction_difference = np.array([
+1.72,
+9.05,
+9.10,
+9.42,
+9.92,
+9.30,
+2.70,
+12.25,
+7.56,
+10.47,
+8.69,
+11.45,
+7.00,
+9.71,
+16.23,
+])
 
 # Color
 colors = ['#1871DE'] * (len(methods) - 1) + ['#A020F0']
@@ -122,10 +139,10 @@ for i, method in enumerate(methods):
     plt.scatter(peak_memory[i], area_under_prediction_difference[i], marker='o', s=150, color=colors[i], edgecolors='black', zorder=5)
 
     # # Label position
-    # txt = plt.text(peak_memory[i] + 1, area_under_prediction_difference[i] + 0.3,
-    #                f"{method} ({peak_memory[i]:.0f}, {area_under_prediction_difference[i]:.2f})",
-    #                fontproperties=times_new_roman_caption_font, fontsize=12)
-    # texts.append(txt)
+    txt = plt.text(peak_memory[i] + 1, area_under_prediction_difference[i] + 0.3,
+                   f"{method} ({peak_memory[i]:.0f}, {area_under_prediction_difference[i]:.2f})",
+                   fontproperties=times_new_roman_caption_font, fontsize=12)
+    texts.append(txt)
 
 # adjust_text(texts, expand_text=(1.2, 1.2), expand_points=(1.5, 1.5),
             # arrowprops=dict(arrowstyle='-', color='gray', lw=0.5))
@@ -193,4 +210,63 @@ for spine in ax.spines.values():
 plt.tight_layout()
 plt.show()
 
+# %%
+from adjustText import adjust_text
+import matplotlib.pyplot as plt
+import numpy as np
+import matplotlib as mpl
+from matplotlib.font_manager import FontProperties
+
+
+# Font settings
+fontsize = 24
+captionsize = 12
+font_path = "./Times New Roman.ttf"
+times_new_roman_font = FontProperties(fname=font_path, size=fontsize)
+times_new_roman_caption_font = FontProperties(fname=font_path, size=captionsize)
+
+# Data
+methods = ["LIME", "GradSHAP", "IG", "DeepLIFT", "FO", "AFO", "FIT", "WinIT", "Dynamsk", "Extrmask", "ContraLSP", "TimeX", "TimeXPP", "TIMING", "SWING"]
+peak_memory = np.array([374, 438, 448, 438, 392, 392, 522, 449, 438, 442, 440, 376, 380, 448, 448])
+area_under_prediction_difference = np.array([1.62, 8.78, 8.75, 9.13, 9.59, 9.07, 2.58, 11.77, 7.85, 0.04, 8.73, 1.55, 1.65, 9.44, 19.60])
+
+# Color
+colors = ['#1871DE'] * (len(methods) - 1) + ['#A020F0']
+
+# Label
+plt.figure(figsize=(7, 7))
+texts = []
+for i, method in enumerate(methods):
+    plt.scatter(peak_memory[i], area_under_prediction_difference[i], marker='o', s=150, color=colors[i], edgecolors='black', zorder=5)
+
+    # Label position
+    txt = plt.text(peak_memory[i] + 1, area_under_prediction_difference[i] + 0.3,
+                   f"{method} ({peak_memory[i]:.0f}, {area_under_prediction_difference[i]:.2f})",
+                   fontproperties=times_new_roman_caption_font, fontsize=12)
+    texts.append(txt)
+
+adjust_text(texts, expand_text=(1.2, 1.2), expand_points=(1.5, 1.5),
+            arrowprops=dict(arrowstyle='-', color='gray', lw=0.5))
+
+# Label
+plt.xlabel("Peak Memory (MB/sample)", fontproperties=times_new_roman_font)
+plt.ylabel("Area Under Prediction Difference", fontproperties=times_new_roman_font)
+
+# x axis
+plt.xlim(350, 550)
+plt.xticks([350, 400, 450, 500, 550], fontsize=fontsize, fontproperties=times_new_roman_font)
+
+# y axis
+plt.yticks([0, 5, 10, 15, 20], fontsize=fontsize, fontproperties=times_new_roman_font)
+
+# Grid
+plt.grid(which='major', axis='both', color='gray', linestyle='dotted', linewidth=0.5)
+
+# border 두께
+ax = plt.gca()
+for spine in ax.spines.values():
+    spine.set_linewidth(2)
+
+plt.tight_layout()
+plt.show()
 # %%

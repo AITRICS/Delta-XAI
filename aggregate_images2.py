@@ -13,12 +13,12 @@ if __name__=='__main__':
                            'Dynamask', 'Extrmask', 'ContraLSP', 'TIMING', 'SWING']
     explainer_list = ['FIT', 'WinIT', 'TimeX', 'TimeXPP']
     '''
-    original_input = 'output/LSTM_mimic3o_LIME_0_samples_5_td_1_top_points_50_top_ratio_0.01_use_top_points_True/Original_Input/'
+    original_input = 'output/iclr/LSTM_mimic3o_LIME_0_samples_5_td_1_top_points_50_top_ratio_0.01_use_top_points_True/Original_Input/'
     '''
     explainer_zero_paths = [os.path.join('output', f'LSTM_mimic3o_{exp}_0_samples_5_td_1_top_points_50_top_ratio_0.01_use_top_points_True', f'{exp}_zero') for exp in explainer_zero_list]
     explainer_paths = [os.path.join('output', f'LSTM_mimic3o_{exp}_0_samples_5_td_1_top_points_50_top_ratio_0.01_use_top_points_True', exp) for exp in explainer_list]
     '''
-    explainer_zero_paths = [os.path.join('output', f'LSTM_mimic3o_{exp}_0_samples_5_td_1_top_points_50_top_ratio_0.01_use_top_points_True', f'{exp}_zero') for exp in ['SWING']]
+    explainer_zero_paths = [os.path.join('output/iclr', f'LSTM_mimic3o_{exp}_0_samples_5_td_1_top_points_50_top_ratio_0.01_use_top_points_True', f'{exp}_zero') for exp in ['SWING']]
 
     #final_path_list = [original_input] + explainer_zero_paths[:6] + explainer_paths[:3] + \
     #                  explainer_zero_paths[6:9] + eoxplainer_paths[3:] + explainer_zero_paths[9:]

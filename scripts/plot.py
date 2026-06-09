@@ -446,5 +446,3 @@ plt.tight_layout()
 plt.show()
 
 plt.savefig('sample2.png')
-
-# %%

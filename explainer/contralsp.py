@@ -25,7 +25,7 @@ from explainer.base import BaseExplainer, ExplainerConfig
 class GateMaskNetwork(nn.Module):
     def __init__(self):
         super().__init__()
-        self.mask = None
+        self.mask_generator = None
         self.perturbation_net = None
         self.win_size = None
         self.sigma = None
@@ -40,9 +40,18 @@ class GateMaskNetwork(nn.Module):
         self.sigma = sigma
         self.n_epochs = n_epochs
 
-        # Initialize mask with batch dimension included
-        self.mask = nn.Parameter(torch.zeros(input_size))  # Keep full input size including batch
+        # Create a network to generate masks based on input
         hidden_size = input_size[-1]
+        self.mask_generator = nn.Sequential(
+            RNN(
+                input_size=input_size[-1],
+                hidden_size=hidden_size,
+                rnn="gru",
+                bidirectional=True,
+            ),
+            MLP([2 * hidden_size, input_size[-1]]),
+        )
+        
         self.perturbation_net = nn.Sequential(
             RNN(
                 input_size=input_size[-1],
@@ -56,15 +65,15 @@ class GateMaskNetwork(nn.Module):
     def forward(self, x, baseline=None):
         if baseline is None:
             baseline = torch.zeros_like(x)
-        # Use the mask directly without expansion since it now has batch dimension
-        mask = torch.sigmoid(self.mask[:x.shape[0]])  # Slice to match actual batch size
+        # Generate sample-specific masks
+        mask = torch.sigmoid(self.mask_generator(x))
         perturbation = self.perturbation_net(x)
         perturbed = mask * x + (1 - mask) * perturbation
         return perturbed
 
     def representation(self, x):
-        # Use the mask directly without expansion since it now has batch dimension
-        mask = torch.sigmoid(self.mask[:x.shape[0]])  # Slice to match actual batch size
+        # Generate sample-specific masks
+        mask = torch.sigmoid(self.mask_generator(x))
         return mask
 
 
@@ -113,10 +122,11 @@ class GateMaskNet(LightningModule):
                 original_pred = original_pred[:, target]
                 perturbed_pred = perturbed_pred[:, target]
         pred_loss = self._loss(perturbed_pred, original_pred)
-        mask = torch.sigmoid(self.net.mask)
+        # Generate mask from input x using the mask_generator
+        mask = torch.sigmoid(self.net.mask_generator(x))
         sparsity_loss = mask.abs().mean()
         if len(mask.shape) > 1:  # For time series
-            smoothness_loss = torch.abs(mask[1:] - mask[:-1]).mean()
+            smoothness_loss = torch.abs(mask[:, 1:] - mask[:, :-1]).mean()
         else:
             smoothness_loss = 0.0
         loss = pred_loss + 0.1 * sparsity_loss + 0.2 * smoothness_loss

@@ -169,7 +169,7 @@ def generate_ablation_summaries(parsed_results: Dict[str, pd.DataFrame], output_
                     se_val = param_df[metric].std(ddof=1) / (len(param_df) ** 0.5) if len(param_df) > 0 else 0
                     
                     # Format differently based on metric type
-                    if metric == "Elapsed Real Time":
+                    if metric in ["Elapsed Real Time", "Correlation Coefficient in All Importances"]:
                         row[metric] = f"{mean_val:.2f}±{se_val:.2f}"
                     else:
                         # Multiply by 1000 for better readability for small values
@@ -345,7 +345,7 @@ def main():
     modeltype = "LSTM"
     explainer = "SWING"
     seed_list = ["0", "1", "2", "3", "4"]
-    base_path = "../output"  # Change this to your output directory
+    base_path = "../output/iclr"  # Change this to your output directory
     
     try:
         print(f"Finding SWING ablation files in {base_path}...")
@@ -382,7 +382,7 @@ def main():
         traceback.print_exc()
 
 def parse_zero_dual_config():
-    base_path = "../output"  # Change this to your output directory
+    base_path = "../output/iclr"  # Change this to your output directory
     
     try:
         print(f"Finding SWING files with baseline=zero, path=dual in {base_path}...")
@@ -401,4 +401,5 @@ def parse_zero_dual_config():
 
 if __name__ == "__main__":
     main()
+
 # %%

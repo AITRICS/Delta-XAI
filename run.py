@@ -701,16 +701,16 @@ class ExplanationRunner:
             for i, batch in tqdm(enumerate(dataloader)):
                 batch = [x.to(self.device) for x in batch]
                 start_time = time.time()
-                #cur_batch = [batch[0][:, -48:], batch[1][:, -48:], batch[2], batch[3], batch[4]]
-                #prev_batch = [batch[0][:, -49:-1], batch[1][:, -49:-1], batch[2], batch[3], batch[4]]
+                # cur_batch = [batch[0][:, -48:], batch[1][:, -48:], batch[2], batch[3], batch[4]]
+                # prev_batch = [batch[0][:, -49:-1], batch[1][:, -49:-1], batch[2], batch[3], batch[4]]
 
                 score = self.explainers[cv].attribute(batch).detach().cpu().numpy()
-                #cur_score = self.explainers[cv].attribute(cur_batch).detach().cpu().numpy()
-                #prev_score = self.explainers[cv].attribute(prev_batch).detach().cpu().numpy()
+                # cur_score = self.explainers[cv].attribute(cur_batch).detach().cpu().numpy()
+                # prev_score = self.explainers[cv].attribute(prev_batch).detach().cpu().numpy()
 
-                #score = np.zeros(batch[0].shape)
-                #score[:, -48:] += cur_score
-                #score[:, -49:-1] -= prev_score
+                # score = np.zeros(batch[0].shape)
+                # score[:, -48:] += cur_score
+                # score[:, -49:-1] -= prev_score
 
                 end_time = time.time()
                 total_time += end_time - start_time
@@ -825,6 +825,8 @@ class ExplanationRunner:
             # For top importances (drop metrics)
             flat0_abs = np.abs(imp0).reshape(B, -1)
             sorted_desc = np.sort(flat0_abs, axis=1)[:, ::-1]
+
+            # import pdb; pdb.set_trace()
             
             # For bottom importances (preservation metrics)
             # Use raw importances without abs() to ensure we have variation
@@ -1011,6 +1013,8 @@ class ExplanationRunner:
             cc_pres = np.corrcoef(preserve_imp, pres_vec)[0, 1]
 
             print(f"{drop_means=}\n{pres_means=}")
+            print(f"{remove_imp=}\n{drop_vec=}")
+            print(f"{preserve_imp=}\n{pres_vec=}")
 
             cum_d = np.cumsum(drop_means)
             cum_p = np.cumsum(pres_means)
@@ -1902,6 +1906,90 @@ if __name__ == "__main__":
                     save_failed = True
             display_compact_dataframe(df)
 
-            if parser.vis:
+            if parser.vis:                
+                #########################################################
+                # Save prediction difference heatmap data
+                log.info("Saving heatmap score files...")
+                
+                # Get test data
+                testset = list(runner.dataset.test_loader.dataset)
+                x_test = torch.stack([it[0] for it in testset]).cpu().numpy()
+                mask_test = torch.stack([it[1] for it in testset]).cpu().numpy()
+                pid_test = torch.stack([it[2] for it in testset]).cpu().numpy()
+                interval_test = torch.stack([it[3] for it in testset]).cpu().numpy()
+                y_test = torch.stack([it[4] for it in testset]).cpu().numpy()
+                
+                # Initialize lists to store heatmap scores
+                heatmap_score_diff = []
+                heatmap_score_prev = []
+                heatmap_score_curr = []
+                
+                # Access the PredictionDifferenceWrapper model from the first CV
+                cv0 = runner.dataset.cv_to_use()[0]
+                model_wrapper = runner.model_trainers.model_trainers[cv0].model
+                if hasattr(model_wrapper, 'single_model'):
+                    # Get the underlying model and parameters
+                    single_model = model_wrapper.single_model
+                    window_size = model_wrapper.window_size
+                    td = model_wrapper.td
+                    
+                    # Process test data to get current and previous predictions
+                    model_wrapper.eval()
+                    with torch.no_grad():
+                        for i in range(0, len(x_test), runner.dataset.test_loader.batch_size):
+                            batch_end = min(i + runner.dataset.test_loader.batch_size, len(x_test))
+                            batch_x = torch.from_numpy(x_test[i:batch_end]).to(runner.device)
+                            batch_mask = torch.from_numpy(mask_test[i:batch_end]).to(runner.device)
+                            
+                            B, _, F = batch_x.shape
+                            
+                            # Create current and previous inputs (same as in PredictionDifferenceWrapper)
+                            from models.base import create_cur_and_prev_input
+                            cur_x, prev_x = create_cur_and_prev_input(batch_x, window_size, td)
+                            cur_mask, prev_mask = create_cur_and_prev_input(batch_mask, window_size, td)
+                            
+                            # Get predictions for current and previous windows
+                            cur_prob = single_model.predict(cur_x, cur_mask).detach().cpu().numpy()
+                            prev_prob = single_model.predict(prev_x, prev_mask).detach().cpu().numpy()
+                            prob_diff = cur_prob - prev_prob
+                            
+                            # Store results
+                            for j in range(len(cur_prob)):
+                                curr_score = float(cur_prob[j].item() if hasattr(cur_prob[j], 'item') else cur_prob[j])
+                                prev_score = float(prev_prob[j].item() if hasattr(prev_prob[j], 'item') else prev_prob[j])
+                                diff_score = float(prob_diff[j].item() if hasattr(prob_diff[j], 'item') else prob_diff[j])
+                                
+                                heatmap_score_curr.append((curr_score,))
+                                heatmap_score_prev.append((prev_score,))
+                                heatmap_score_diff.append(diff_score)
+                else:
+                    # Fallback: just get the prediction differences that are already calculated
+                    log.warning("PredictionDifferenceWrapper not found, using regular predictions")
+                    pred_diff = runner.run_inference(runner.dataset.test_loader)
+                    for i in range(len(pred_diff)):
+                        diff_score = float(pred_diff[i].item() if hasattr(pred_diff[i], 'item') else pred_diff[i])
+                        heatmap_score_diff.append(diff_score)
+                        heatmap_score_curr.append((0.0,))  # Placeholder
+                        heatmap_score_prev.append((0.0,))  # Placeholder
+                
+                result_path = pathlib.Path(".")
+                
+                # Save the pickle files
+                with open(result_path / 'heatmap_score_diff.pkl', 'wb') as f:
+                    pickle.dump(heatmap_score_diff, f)
+                
+                with open(result_path / 'heatmap_score_prev.pkl', 'wb') as f:
+                    pickle.dump(heatmap_score_prev, f)
+                
+                with open(result_path / 'heatmap_score_curr.pkl', 'wb') as f:
+                    pickle.dump(heatmap_score_curr, f)
+                
+                log.info(f"Saved heatmap score files to {result_path}")
+                log.info(f"  - heatmap_score_diff.pkl: {len(heatmap_score_diff)} entries")
+                log.info(f"  - heatmap_score_prev.pkl: {len(heatmap_score_prev)} entries") 
+                log.info(f"  - heatmap_score_curr.pkl: {len(heatmap_score_curr)} entries")
+                #########################################################
+
                 runner.visualize()
+
     log.info(f"All done! Time elapsed: {time.time() - start_time}")

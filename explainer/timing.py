@@ -51,7 +51,7 @@ class TIMING(BaseExplainer):
             num_segments=num_segments,
             max_seg_len=max_seg_len,
             min_seg_len=min_seg_len,
-        )
+        ).nan_to_num()
 
         self.cleanup_attribution()
         return score
