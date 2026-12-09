@@ -1,0 +1,21 @@
+{
+  "mimic3o": {
+    "explain": {
+      "test": "389e5251cfc040bb7686c2ce1878374b51e29fc1b61645dabe89f9cd26b89e3b",
+      "train": "4e939eb1cd9d3be5317dc18c39889156f6be1d16f43531357009e4e38ec4f29d",
+      "val": "447aeb2fd3a2930f34626ecb7d1814e247b7ada084a8c7809932af4b5e369d7a"
+    }
+  },
+  "physionet19": {
+    "classifier": {
+      "test": "a7d92dec2119ad0ede98128340401892a91ca07f6925a1666ca4e98130bee8ea",
+      "train": "7c33454e9446b5eca3f9ae6e501eab6eea934ec52707d6e397db431783eee334",
+      "val": "9526dfc0501a92800317ffe70d9df99879370cdccbcc07245005554dec80dd4a"
+    },
+    "explain": {
+      "test": "6a8e54fb51a1c7c618b6f2ecd260dee981f24db2a55a71b31b6fc29842226996",
+      "train": "fe890e7db3281454bd8a587ddfa6962dce35db2d874bb62cb2974bc8139fb3b8",
+      "val": "21e6224c668802fbf310ac19921f41254b8591d7d652a507bb0470c2f0367522"
+    }
+  }
+}

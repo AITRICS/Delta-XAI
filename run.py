@@ -41,8 +41,21 @@ from data.dataloader import (
 from explainer.base import BaseExplainer, ExplainerConfig, BaselineType
 from explainer.fit import FIT
 from explainer.winit import WinIT
-from explainer.timex import TimeX
-from explainer.timexpp import TimeXPP
+try:  # TimeX / TimeX++ need the optional `txai` package; every other explainer works without it
+    from explainer.timex import TimeX
+    from explainer.timexpp import TimeXPP
+    from txai.models.bc_model import AblationParameters, transformer_default_args
+except ImportError as _txai_error:
+    _TXAI_ERROR = _txai_error
+
+    class TimeX:  # placeholder so isinstance() checks keep working
+        def __init__(self, *args, **kwargs):
+            raise ImportError("TimeX/TimeXPP need the TimeX++ package (txai); see README") from _TXAI_ERROR
+
+    class TimeXPP(TimeX):
+        pass
+
+    AblationParameters = transformer_default_args = TimeX
 from models.generator import GeneratorTrainingResults
 from modeltrainer import ModelTrainerWithCv
 from utils.masker import Masker
@@ -54,7 +67,6 @@ from utils.plot import (
 from utils.utils import aggregate_scores, append_df_to_csv, set_seed
 from utils.config import get_args, FEATURE_MAP
 
-from txai.models.bc_model import AblationParameters, transformer_default_args
 
 
 class Params:

@@ -145,7 +145,14 @@ class SWING(BaseExplainer):
         elif self.swing_overall_path == "far":
             swing_attribution[:, current_window_slice, :] += current_attr_far
             swing_attribution[:, previous_window_slice, :] -= previous_attr_far
-            
+
+        elif self.swing_overall_path == "cross":
+            # Ablation "w/o DPI (gamma_11, gamma_22)", Eq. (29): keep only the cross-window paths, i.e. the
+            # current window integrated from the far baseline through the previous windows (gamma_21) and
+            # the previous window integrated from the near baseline through the later windows (gamma_12).
+            swing_attribution[:, current_window_slice, :] += current_attr_far
+            swing_attribution[:, previous_window_slice, :] -= previous_attr_near
+
         else:  # Combined/averaged path
             current_combined = (current_attr_far + current_attr_near) / 2
             previous_combined = (previous_attr_far + previous_attr_near) / 2
